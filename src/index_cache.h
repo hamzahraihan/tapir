@@ -12,6 +12,8 @@ struct Record {
     std::wstring name;
     std::wstring key;
     std::wstring target;
+    std::wstring iconKey;
+    std::wstring shortLabel;
     std::wstring arguments;
     std::wstring workingDirectory;
     std::wstring aumid;

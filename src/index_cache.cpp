@@ -7,7 +7,7 @@
 namespace tapir::index_cache {
 namespace {
 
-constexpr std::uint32_t kVersion = 1;
+constexpr std::uint32_t kVersion = 2;
 constexpr std::size_t kMaxBytes = 16u * 1024u * 1024u;
 constexpr std::uint32_t kMaxUnits = 65536;
 constexpr std::uint32_t kMaxRecords = 100000;
@@ -65,9 +65,11 @@ std::string Encode(std::span<const Record> records) {
         appendString(out, record.name);
         appendString(out, record.key);
         appendString(out, record.target);
+        appendString(out, record.shortLabel);
         appendString(out, record.arguments);
         appendString(out, record.workingDirectory);
         appendString(out, record.aumid);
+        appendString(out, record.iconKey);
     }
     return out;
 }
@@ -86,7 +88,7 @@ bool Decode(std::string_view bytes, std::vector<Record>& out) {
         return false;
     }
     std::vector<Record> decoded;
-    const std::size_t maxBySize = (bytes.size() - position) / 28;
+    const std::size_t maxBySize = (bytes.size() - position) / 32;
     decoded.reserve(std::min<std::size_t>(count, maxBySize));
     for (std::uint32_t i = 0; i < count; ++i) {
         Record record;
@@ -94,9 +96,11 @@ bool Decode(std::string_view bytes, std::vector<Record>& out) {
             !readString(bytes, position, record.name) ||
             !readString(bytes, position, record.key) ||
             !readString(bytes, position, record.target) ||
+            !readString(bytes, position, record.shortLabel) ||
             !readString(bytes, position, record.arguments) ||
             !readString(bytes, position, record.workingDirectory) ||
-            !readString(bytes, position, record.aumid)) {
+            !readString(bytes, position, record.aumid) ||
+            !readString(bytes, position, record.iconKey)) {
             return false;
         }
         decoded.push_back(std::move(record));

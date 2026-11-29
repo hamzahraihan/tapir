@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -18,11 +19,47 @@ using HWND = HWND__*;
 
 namespace tapir::index {
 
+namespace detail {
+struct AliasRow {
+  const wchar_t* foldedName;
+  const wchar_t* alias;
+};
+inline constexpr AliasRow kAliasRows[] = {
+    {L"visual studio code", L"vscode"},
+    {L"google chrome", L"chr"},
+    {L"powershell 7", L"powershell"},
+    {L"windows powershell", L"powershell"},
+    {L"windows terminal", L"terminal"},
+    {L"file explorer", L"explorer"},
+};
+}  // namespace detail
+
+// Pure lookup: returns the alias for a well-known app display name
+// (case-insensitive), or an empty view when the name has none. No I/O, no
+// allocation, so it is safe on the per-keystroke path.
+inline std::wstring_view AliasFor(std::wstring_view name) noexcept {
+  for (const detail::AliasRow& row : detail::kAliasRows) {
+    const std::wstring_view foldedName = row.foldedName;
+    if (name.size() != foldedName.size()) continue;
+    bool match = true;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+      if (fuzzy::Fold(name[i]) != foldedName[i]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return row.alias;
+  }
+  return {};
+}
+
 struct App {
   std::wstring name;
   std::wstring key;
   std::wstring folded;
   std::wstring target;
+  std::wstring iconKey;
+  std::wstring shortLabel;
   std::wstring arguments;
   std::wstring workingDirectory;
   std::wstring aumid;
@@ -46,10 +83,14 @@ class Index {
   void Restart(const tapir::Settings& settings, HWND notifyWindow,
                unsigned int notifyMessage);
   void LoadCached();
+  void LoadDemo();
   bool Ready() const;
   std::shared_ptr<const Snapshot> Current() const;
   static bool Launch(const App& app, HWND owner);
   void RecordLaunch(const App& app);
+
+  // Pure: the curated demo app list. No I/O.
+  static std::vector<App> DemoApps();
 
  private:
    std::thread worker_;

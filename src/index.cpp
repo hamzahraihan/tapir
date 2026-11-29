@@ -34,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+#include <windows.h>
+
 #include "config.h"
 
 using Microsoft::WRL::ComPtr;
@@ -188,6 +190,8 @@ void CollectAppsFolder(std::vector<App>& apps,
     App app;
     app.aumid = aumid;
     app.target = L"shell:AppsFolder\\" + app.aumid;
+    app.iconKey = app.target;
+    app.shortLabel = L"AppsFolder";
     app.name = DisplayName(folder.Get(), child.get());
     if (app.name.empty()) app.name = app.aumid;
     const std::wstring dedupeKey = AumidDedupeKey(aumid);
@@ -242,6 +246,8 @@ void AddShortcut(const std::wstring& path, std::vector<App>& apps,
   App app;
   app.name = ShortcutName(path);
   app.target = rawTarget;
+  app.iconKey = path;
+  app.shortLabel = L"Start Menu";
 
   wchar_t buffer[MAX_PATH]{};
   if (SUCCEEDED(link->GetArguments(buffer, MAX_PATH))) app.arguments = buffer;
@@ -286,22 +292,35 @@ void CollectStartMenu(std::vector<App>& apps,
 }
 
 void FinalizeSnapshot(Snapshot& snapshot) {
+  constexpr std::size_t kNoAlias = std::size_t(-1);
   std::size_t total = 0;
   for (App& app : snapshot.apps) {
     fuzzy::FoldInto(app.name, app.folded);
-    total += app.name.size() + app.folded.size();
+    total += app.name.size() + app.folded.size() + AliasFor(app.name).size();
   }
 
   snapshot.storage.reserve(total);
   std::vector<std::size_t> nameOffsets;
   std::vector<std::size_t> foldedOffsets;
+  std::vector<std::size_t> aliasOffsets;
   nameOffsets.reserve(snapshot.apps.size());
   foldedOffsets.reserve(snapshot.apps.size());
+  aliasOffsets.reserve(snapshot.apps.size());
   for (const App& app : snapshot.apps) {
     nameOffsets.push_back(snapshot.storage.size());
     snapshot.storage.append(app.name);
     foldedOffsets.push_back(snapshot.storage.size());
     snapshot.storage.append(app.folded);
+    // Store the folded alias in storage and point Entry::alias at it.
+    const std::wstring_view alias = AliasFor(app.name);
+    if (alias.empty()) {
+      aliasOffsets.push_back(kNoAlias);
+    } else {
+      aliasOffsets.push_back(snapshot.storage.size());
+      std::wstring foldedAlias;
+      fuzzy::FoldInto(alias, foldedAlias);
+      snapshot.storage.append(foldedAlias);
+    }
   }
 
   // Views are created only after every append is complete: a growing wstring
@@ -309,12 +328,18 @@ void FinalizeSnapshot(Snapshot& snapshot) {
   snapshot.entries.reserve(snapshot.apps.size());
   for (std::size_t i = 0; i < snapshot.apps.size(); ++i) {
     const App& app = snapshot.apps[i];
-    snapshot.entries.push_back(fuzzy::Entry{
+    fuzzy::Entry entry{
         std::wstring_view(snapshot.storage.data() + nameOffsets[i],
                           app.name.size()),
         std::wstring_view(snapshot.storage.data() + foldedOffsets[i],
                           app.folded.size()),
-        app.launchCount});
+        {},
+        app.launchCount};
+    if (aliasOffsets[i] != kNoAlias) {
+      entry.alias = std::wstring_view(snapshot.storage.data() + aliasOffsets[i],
+                                      AliasFor(app.name).size());
+    }
+    snapshot.entries.push_back(std::move(entry));
   }
 }
 
@@ -371,9 +396,11 @@ void Persist(const Snapshot& snapshot) {
     record.name = app.name;
     record.key = app.key;
     record.target = app.target;
+    record.shortLabel = app.shortLabel;
     record.arguments = app.arguments;
     record.workingDirectory = app.workingDirectory;
     record.aumid = app.aumid;
+    record.iconKey = app.iconKey;
     record.launchCount = app.launchCount;
     records.push_back(std::move(record));
   }
@@ -427,9 +454,11 @@ void Index::LoadCached() {
     app.name = record.name;
     app.key = record.key;
     app.target = record.target;
+    app.shortLabel = record.shortLabel;
     app.arguments = record.arguments;
     app.workingDirectory = record.workingDirectory;
     app.aumid = record.aumid;
+    app.iconKey = record.iconKey;
     app.launchCount = record.launchCount;
     snapshot.apps.push_back(std::move(app));
   }
@@ -483,6 +512,47 @@ void Index::Restart(const tapir::Settings& settings, HWND notifyWindow,
 std::shared_ptr<const Snapshot> Index::Current() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return snapshot_;
+}
+
+std::vector<App> Index::DemoApps() {
+  std::vector<App> apps;
+  apps.reserve(10);
+
+  auto addApp = [&](const wchar_t* name, const wchar_t* slug,
+                    const wchar_t* iconPath) {
+    App app;
+    app.name = name;
+    fuzzy::FoldInto(app.name, app.folded);
+    app.target = std::wstring(L"demo://apps/") + slug;
+    app.iconKey = iconPath != nullptr ? iconPath : L"";
+    app.shortLabel = L"App";
+    app.key = L"demo:" + std::wstring(slug);
+    app.launchCount = 0;
+    apps.push_back(std::move(app));
+  };
+
+  addApp(L"Visual Studio Code", L"vscode", L"shell:AppsFolder\\Microsoft.VisualStudioCode");
+  addApp(L"Google Chrome", L"chrome", L"shell:AppsFolder\\Chrome");
+  addApp(L"Windows Terminal", L"terminal",
+         L"shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App");
+  addApp(L"Microsoft Copilot", L"copilot", nullptr);
+  addApp(L"Notion", L"notion", nullptr);
+  addApp(L"PowerShell 7", L"powershell",
+         L"shell:AppsFolder\\Microsoft.PowerShell_8wekyb3d8bbwe!App");
+  addApp(L"File Explorer", L"explorer", L"shell:AppsFolder\\Microsoft.Windows.Explorer");
+  addApp(L"Spotify", L"spotify", nullptr);
+  addApp(L"Discord", L"discord", L"shell:AppsFolder\\com.squirrel.Discord.Discord");
+  addApp(L"Command Prompt", L"cmd",
+         L"shell:AppsFolder\\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\cmd.exe");
+  return apps;
+}
+
+void Index::LoadDemo() {
+  Snapshot snapshot;
+  snapshot.apps = DemoApps();
+  FinalizeSnapshot(snapshot);
+  std::lock_guard<std::mutex> lock(mutex_);
+  snapshot_ = std::make_shared<Snapshot>(std::move(snapshot));
 }
 
 bool Index::Launch(const App& app, HWND owner) {
@@ -591,6 +661,66 @@ struct HdcGuard {
     if (dc != nullptr) DeleteDC(dc);
   }
 };
+
+struct HIconGuard {
+  HICON icon = nullptr;
+
+  ~HIconGuard() {
+    if (icon != nullptr) DestroyIcon(icon);
+  }
+};
+
+// Generic application tile for keys the shell cannot resolve (an empty key or
+// a failed image factory): a 32bpp DIB section filled with an opaque neutral
+// background with the SIID_APPLICATION stock icon drawn on top, so the tile is
+// never blank and the premultiplied-alpha conversion downstream stays lossless.
+HBITMAP GenericApplicationIcon(unsigned dpi) {
+  const int px = std::max(1, 32 * static_cast<int>(dpi) / 96);
+
+  SHSTOCKICONINFO info{};
+  info.cbSize = sizeof(info);
+  if (FAILED(::SHGetStockIconInfo(SIID_APPLICATION, SHGSI_ICON | SHGSI_SMALLICON,
+                                  &info))) {
+    return nullptr;
+  }
+  HIconGuard stock{info.hIcon};
+  if (stock.icon == nullptr) return nullptr;
+
+  BITMAPINFO dib{};
+  dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  dib.bmiHeader.biWidth = px;
+  dib.bmiHeader.biHeight = -px;  // top-down
+  dib.bmiHeader.biPlanes = 1;
+  dib.bmiHeader.biBitCount = 32;
+  dib.bmiHeader.biCompression = BI_RGB;
+
+  void* pixels = nullptr;
+  HBITMAP bitmap = ::CreateDIBSection(nullptr, &dib, DIB_RGB_COLORS, &pixels,
+                                      nullptr, 0);
+  if (bitmap == nullptr) return nullptr;
+  HBitmapGuard guard{bitmap};
+
+  HDC screen = ::GetDC(nullptr);
+  if (screen == nullptr) return nullptr;
+  HdcGuard memory{::CreateCompatibleDC(screen)};
+  ::ReleaseDC(nullptr, screen);
+  if (memory.dc == nullptr) return nullptr;
+
+  const HGDIOBJ oldBitmap = ::SelectObject(memory.dc, bitmap);
+  const HBRUSH brush = ::CreateSolidBrush(RGB(0x2b, 0x2b, 0x2b));
+  if (brush != nullptr) {
+    const HGDIOBJ oldBrush = ::SelectObject(memory.dc, brush);
+    const RECT fill{0, 0, px, px};
+    ::FillRect(memory.dc, &fill, brush);
+    ::SelectObject(memory.dc, oldBrush);
+    ::DeleteObject(brush);
+  }
+  const SIZE size{px, px};
+  ::DrawIconEx(memory.dc, 0, 0, stock.icon, size.cx, size.cy, 0, nullptr, DI_NORMAL);
+  ::SelectObject(memory.dc, oldBitmap);
+  guard.bitmap = nullptr;
+  return bitmap;
+}
 
 ComPtr<ID2D1Bitmap> createBitmapFromHBitmap(ID2D1RenderTarget* target,
                                             HBITMAP hbitmap) {
@@ -702,18 +832,19 @@ void Loader::DrainReady() {
 
 HBITMAP Loader::Extract(std::wstring_view parsingName, unsigned dpi) {
   const std::wstring path(parsingName);
+  if (path.empty()) return GenericApplicationIcon(dpi);
   ComPtr<IShellItem> item;
   if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr,
                                          IID_PPV_ARGS(&item)))) {
-    return nullptr;
+    return GenericApplicationIcon(dpi);
   }
   ComPtr<IShellItemImageFactory> factory;
-  if (FAILED(item.As(&factory))) return nullptr;
+  if (FAILED(item.As(&factory))) return GenericApplicationIcon(dpi);
 
   const int px = std::max(1, 32 * static_cast<int>(dpi) / 96);
   HBITMAP raw = nullptr;
   if (FAILED(factory->GetImage(SIZE{px, px}, SIIGBF_ICONONLY, &raw))) {
-    return nullptr;
+    return GenericApplicationIcon(dpi);
   }
   // Guard raw for the remainder of Extract (the failure path would release it);
   // transfer ownership to the caller so the guard no-ops on release.
