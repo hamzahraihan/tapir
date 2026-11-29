@@ -17,6 +17,10 @@ inline constexpr std::size_t kMaxMatched = 64;
 struct Entry {
   std::wstring_view name;
   std::wstring_view folded;
+  // Case-folded alias (for example "vscode" for Visual Studio Code), or an
+  // empty view when the entry has none. Scored with the same
+  // case-insensitive exact/prefix rules as the name.
+  std::wstring_view alias;
   std::uint32_t launchCount = 0;
 };
 

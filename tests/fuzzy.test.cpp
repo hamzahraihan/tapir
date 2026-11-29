@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "fuzzy.h"
+#include "index.h"
 
 namespace {
 
@@ -21,9 +22,9 @@ std::size_t ScoreAll(std::array<Entry, N>& entries, std::wstring_view query,
 }
 
 Result ScoreOne(std::wstring_view name, std::wstring_view folded,
-                std::wstring_view query, std::uint32_t launches = 0) {
+                 std::wstring_view query, std::uint32_t launches = 0) {
   Result result;
-  const Entry entry{name, folded, launches};
+  const Entry entry{name, folded, {}, launches};
   REQUIRE(tapir::fuzzy::Score(entry, query, result));
   return result;
 }
@@ -66,7 +67,7 @@ TEST_CASE("fuzzy: folds non-ASCII uppercase by code unit") {
 
 TEST_CASE("fuzzy: a missing subsequence is not a match") {
   Result result;
-  const Entry entry{L"Visual Studio 2022", L"visual studio 2022", 0};
+  const Entry entry{L"Visual Studio 2022", L"visual studio 2022", {}, 0};
   CHECK_FALSE(tapir::fuzzy::Score(entry, L"vsc", result));
 }
 
@@ -79,8 +80,8 @@ TEST_CASE("fuzzy: launch count gives a capped additive boost") {
 
 TEST_CASE("fuzzy: vsc ranks Visual Studio Code first") {
   std::array<Entry, 2> entries{{
-      {L"Visual Studio Code", L"visual studio code", 0},
-      {L"Visual Studio 2022", L"visual studio 2022", 0},
+      {L"Visual Studio Code", L"visual studio code", {}, 0},
+      {L"Visual Studio 2022", L"visual studio 2022", {}, 0},
   }};
   std::array<Result, 2> out{};
   const std::size_t count = ScoreAll(entries, L"vsc", out);
@@ -90,8 +91,8 @@ TEST_CASE("fuzzy: vsc ranks Visual Studio Code first") {
 
 TEST_CASE("fuzzy: vs ranks Visual Studio Code above Visual Studio 2022") {
   std::array<Entry, 2> entries{{
-      {L"Visual Studio Code", L"visual studio code", 0},
-      {L"Visual Studio 2022", L"visual studio 2022", 0},
+      {L"Visual Studio Code", L"visual studio code", {}, 0},
+      {L"Visual Studio 2022", L"visual studio 2022", {}, 0},
   }};
   std::array<Result, 2> out{};
   REQUIRE_EQ(ScoreAll(entries, L"vs", out), 2);
@@ -101,9 +102,9 @@ TEST_CASE("fuzzy: vs ranks Visual Studio Code above Visual Studio 2022") {
 
 TEST_CASE("fuzzy: ties resolve by launch count, then name length, then index") {
   std::array<Entry, 3> entries{{
-      {L"zzzz", L"aa", 0},
-      {L"aa", L"aa", 0},
-      {L"bb", L"aa", 3},
+      {L"zzzz", L"aa", {}, 0},
+      {L"aa", L"aa", {}, 0},
+      {L"bb", L"aa", {}, 3},
   }};
   std::array<Result, 3> out{};
   REQUIRE_EQ(ScoreAll(entries, L"aa", out), 3);
@@ -119,7 +120,7 @@ TEST_CASE("fuzzy: result indices address the entry array, not the output span") 
   std::vector<Entry> entries;
   entries.reserve(names.size());
   for (std::uint32_t i = 0; i < names.size(); ++i) {
-    entries.push_back(Entry{names[i], names[i], i});
+    entries.push_back(Entry{names[i], names[i], {}, i});
   }
   std::array<Result, 8> out{};
   REQUIRE_EQ(tapir::fuzzy::Rank(entries, L"app", out), 8);
@@ -132,9 +133,9 @@ TEST_CASE("fuzzy: result indices address the entry array, not the output span") 
 
 TEST_CASE("fuzzy: an empty query ranks by launch count") {
   std::array<Entry, 3> entries{{
-      {L"alpha", L"alpha", 0},
-      {L"beta", L"beta", 5},
-      {L"gamma", L"gamma", 0},
+      {L"alpha", L"alpha", {}, 0},
+      {L"beta", L"beta", {}, 5},
+      {L"gamma", L"gamma", {}, 0},
   }};
   std::array<Result, 3> out{};
   REQUIRE_EQ(ScoreAll(entries, L"", out), 3);
@@ -152,8 +153,8 @@ TEST_CASE("fuzzy: a heavily launched app overtakes a modestly better match") {
   CHECK_EQ(ScoreOne(L"xacbd", L"xacbd", L"ab", UINT32_MAX).score, 37);
 
   std::array<Entry, 2> entries{{
-      {L"xabcd", L"xabcd", 0},
-      {L"xacbd", L"xacbd", 1000},
+      {L"xabcd", L"xabcd", {}, 0},
+      {L"xacbd", L"xacbd", {}, 1000},
   }};
   std::array<Result, 2> out{};
   REQUIRE_EQ(ScoreAll(entries, L"ab", out), 2);
@@ -168,8 +169,8 @@ TEST_CASE("fuzzy: launch boost cannot overtake a clearly superior exact match") 
   CHECK_EQ(frequent.score, 37);
 
   std::array<Entry, 2> entries{{
-      {L"xacbd", L"xacbd", UINT32_MAX},
-      {L"ab", L"ab", 0},
+      {L"xacbd", L"xacbd", {}, UINT32_MAX},
+      {L"ab", L"ab", {}, 0},
   }};
   std::array<Result, 2> out{};
   REQUIRE_EQ(ScoreAll(entries, L"ab", out), 2);
@@ -179,12 +180,204 @@ TEST_CASE("fuzzy: launch boost cannot overtake a clearly superior exact match") 
 
 TEST_CASE("fuzzy: launch count modestly overtakes a better structural match") {
   std::array<Entry, 2> entries{{
-      {L"xa b", L"xa b", 0},
-      {L"xab", L"xab", 7},
+      {L"xa b", L"xa b", {}, 0},
+      {L"xab", L"xab", {}, 7},
   }};
   std::array<Result, 2> out{};
   REQUIRE_EQ(ScoreAll(entries, L"ab", out), 2);
   CHECK_EQ(entries[out[0].index].name, L"xab");
   CHECK_EQ(entries[out[1].index].name, L"xa b");
   CHECK_EQ(out[0].score - out[1].score, 4);
+}
+
+TEST_CASE("fuzzy: vscode ranks Visual Studio Code above scattered matches") {
+  std::array<Entry, 4> entries{{
+      {L"VLC media player - reset preferences and cache files",
+       L"vlc media player - reset preferences and cache files", {}, 0},
+      {L"V S C O D E", L"v s c o d e", {}, 0},
+      {L"Visual Studio Code", L"visual studio code", L"vscode", 0},
+      {L"VLC media player - reset preferences and cache folder",
+       L"vlc media player - reset preferences and cache folder", {}, 0},
+  }};
+  std::array<Result, 4> out{};
+  const std::size_t count = ScoreAll(entries, L"vscode", out);
+  REQUIRE_EQ(count, 2);
+  CHECK_EQ(entries[out[0].index].name, L"Visual Studio Code");
+  CHECK_EQ(entries[out[1].index].name, L"V S C O D E");
+}
+
+TEST_CASE("fuzzy: word-start bonus is capped so a long name cannot farm it") {
+  const Result farmed = ScoreOne(L"V S C O D E", L"v s c o d e", L"vscode");
+  CHECK_EQ(farmed.score, 120);
+}
+
+TEST_CASE("fuzzy: sparse penalty grows with the matched span") {
+  const Result tight = ScoreOne(L"xvscodex", L"xvscodex", L"vscode");
+  const Result spread =
+      ScoreOne(L"xvscxxxxxxxxxxxxxxxxxode", L"xvscxxxxxxxxxxxxxxxxxode", L"vscode");
+  CHECK_EQ(tight.score, 104);
+  CHECK_EQ(spread.score, 16);
+  CHECK_EQ(tight.score - spread.score, 88);
+}
+
+TEST_CASE("fuzzy: Rank drops weak scattered matches but an empty query keeps them") {
+  const std::wstring scattered =
+      L"zzzzzzzzzzzzzzzzzvzzzzzzzzzzzzzzzzzszzzzzzzzzzzzzzzzzc";
+  std::array<Entry, 2> entries{{
+      {L"vsc", L"vsc", {}, 0},
+      {scattered, scattered, {}, 0},
+  }};
+  std::array<Result, 2> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"vsc", out), 1);
+  CHECK_EQ(entries[out[0].index].name, L"vsc");
+
+  REQUIRE_EQ(ScoreAll(entries, L"", out), 2);
+}
+
+TEST_CASE("fuzzy: a contiguous prefix still outranks a scattered match") {
+  std::array<Entry, 2> entries{{
+      {L"V S C O D E X", L"v s c o d e x", {}, 0},
+      {L"vscodex", L"vscodex", {}, 0},
+  }};
+  std::array<Result, 2> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"vscode", out), 2);
+  CHECK_EQ(entries[out[0].index].name, L"vscodex");
+  CHECK_EQ(entries[out[1].index].name, L"V S C O D E X");
+}
+
+TEST_CASE("fuzzy: a sparse vscode match falls below the minimum score") {
+  std::array<Entry, 2> entries{{
+      {L"V____________________S____________________C____________________O____________________D____________________E",
+       L"v____________________s____________________c____________________o____________________d____________________e", {}, 0},
+      {L"Visual Studio Code", L"visual studio code", L"vscode", 0},
+  }};
+  std::array<Result, 2> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"vscode", out), 1);
+  CHECK_EQ(entries[out[0].index].name, L"Visual Studio Code");
+}
+
+TEST_CASE("fuzzy: an empty query still returns entries after the ranking fix") {
+  std::array<Entry, 3> entries{{
+      {L"VLC media player - reset preferences and cache files",
+       L"vlc media player - reset preferences and cache files", {}, 0},
+      {L"V S C O D E", L"v s c o d e", {}, 0},
+      {L"Visual Studio Code", L"visual studio code", L"vscode", 0},
+  }};
+  std::array<Result, 3> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"", out), 3);
+}
+
+TEST_CASE("fuzzy: an empty alias changes nothing") {
+  const std::wstring name = L"Visual Studio Code";
+  const std::wstring folded = L"visual studio code";
+  const Entry plain{name, folded, {}, 0};
+  const Entry aliased{name, folded, {}, 0};
+  Result withPlain, withAliased;
+  REQUIRE(tapir::fuzzy::Score(plain, L"vscode", withPlain));
+  REQUIRE(tapir::fuzzy::Score(aliased, L"vscode", withAliased));
+  CHECK_EQ(withPlain.score, withAliased.score);
+
+  // Identical entries with and without an empty alias rank identically and
+  // keep their index order on the tie.
+  std::array<Entry, 2> entries{plain, aliased};
+  std::array<Result, 2> out{};
+  const std::size_t count = ScoreAll(entries, L"vscode", out);
+  REQUIRE_EQ(count, 2);
+  CHECK_EQ(out[0].index, 0);
+  CHECK_EQ(out[1].index, 1);
+  CHECK_EQ(out[0].score, out[1].score);
+}
+
+TEST_CASE("fuzzy: alias exact and prefix bonuses use case-insensitive rules") {
+  const std::wstring name = L"Visual Studio Code";
+  const std::wstring folded = L"visual studio code";
+  const Entry plain{name, folded, {}, 0};
+  const Entry aliased{name, folded, L"vscode", 0};
+  Result baseExact, aliasedExact, basePrefix, aliasedPrefix;
+  REQUIRE(tapir::fuzzy::Score(plain, L"vscode", baseExact));
+  REQUIRE(tapir::fuzzy::Score(aliased, L"vscode", aliasedExact));
+  REQUIRE(tapir::fuzzy::Score(plain, L"vsc", basePrefix));
+  REQUIRE(tapir::fuzzy::Score(aliased, L"vsc", aliasedPrefix));
+  CHECK_EQ(aliasedExact.score, baseExact.score + 150);
+  CHECK_EQ(aliasedPrefix.score, basePrefix.score + 70);
+  // An alias that is a scattered subsequence of the query gives no bonus.
+  const Entry reversed{name, folded, L"ecodsv", 0};
+  Result baseScattered, aliasedScattered;
+  REQUIRE(tapir::fuzzy::Score(plain, L"vscode", baseScattered));
+  REQUIRE(tapir::fuzzy::Score(reversed, L"vscode", aliasedScattered));
+  CHECK_EQ(aliasedScattered.score, baseScattered.score);
+}
+
+TEST_CASE("fuzzy: vscode ranks Visual Studio Code above scattered matches via alias") {
+  std::array<Entry, 4> entries{{
+      {L"vscodex", L"vscodex", {}, 0},
+      {L"V S C O D E", L"v s c o d e", {}, 0},
+      {L"Visual Studio Code", L"visual studio code", {}, 0},
+      {L"VLC media player - reset preferences and cache files",
+       L"vlc media player - reset preferences and cache files", {}, 0},
+  }};
+  // "vscodex" (245) outranks the aliased-less "Visual Studio Code" (127) on
+  // name structure alone; the exact alias bonus (277) flips the order.
+  entries[2].alias = L"vscode";
+  std::array<Result, 4> out{};
+  const std::size_t count = ScoreAll(entries, L"vscode", out);
+  REQUIRE_EQ(count, 3);  // the VLC row carries no "o" and drops out
+  CHECK_EQ(entries[out[0].index].name, L"Visual Studio Code");
+  CHECK_EQ(entries[out[1].index].name, L"vscodex");
+}
+
+TEST_CASE("fuzzy: chr ranks Google Chrome first via alias") {
+  std::array<Entry, 2> entries{{
+      {L"Chromium", L"chromium", {}, 0},
+      {L"Google Chrome", L"google chrome", {}, 0},
+  }};
+  // "Chromium" (200) outranks "google chrome" (78) on name structure alone;
+  // the exact alias bonus (228) flips the order.
+  entries[1].alias = L"chr";
+  std::array<Result, 2> out{};
+  const std::size_t count = ScoreAll(entries, L"chr", out);
+  REQUIRE_EQ(count, 2);
+  CHECK_EQ(entries[out[0].index].name, L"Google Chrome");
+  CHECK_EQ(entries[out[1].index].name, L"Chromium");
+}
+
+TEST_CASE("fuzzy: empty alias does not regress existing ranking") {
+  std::array<Entry, 2> entries{{
+      {L"Visual Studio Code", L"visual studio code", L"", 0},
+      {L"V S C O D E", L"v s c o d e", L"", 0},
+  }};
+  std::array<Result, 2> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"vscode", out), 2);
+  CHECK_EQ(entries[out[0].index].name, L"Visual Studio Code");
+  CHECK_EQ(entries[out[1].index].name, L"V S C O D E");
+}
+
+TEST_CASE("fuzzy: alias exact match dominates scattered matches") {
+  std::array<Entry, 4> entries{{
+      {L"VLC media player - reset preferences and cache files",
+       L"vlc media player - reset preferences and cache files",
+       L"", 0},
+      {L"V S C O D E", L"v s c o d e", L"", 0},
+      {L"Visual Studio Code", L"visual studio code", L"vscode", 0},
+      {L"VLC media player - reset preferences and cache folder",
+       L"vlc media player - reset preferences and cache folder",
+       L"", 0},
+  }};
+  std::array<Result, 4> out{};
+  const std::size_t count = ScoreAll(entries, L"vscode", out);
+  REQUIRE_EQ(count, 2);
+  CHECK_EQ(entries[out[0].index].name, L"Visual Studio Code");
+  CHECK_EQ(entries[out[1].index].name, L"V S C O D E");
+}
+
+TEST_CASE("fuzzy: alias prefix match beats scattered matches") {
+  std::array<Entry, 3> entries{{
+      {L"Chrome Cleanup Tool", L"chrome cleanup tool", L"", 0},
+      {L"Google Chrome", L"google chrome", L"chr", 0},
+      {L"C h r o m e C a c h e C l e a n u p", L"chrome cache cleanup", L"", 0},
+  }};
+  std::array<Result, 3> out{};
+  const std::size_t count = ScoreAll(entries, L"chr", out);
+  REQUIRE_EQ(count, 3);
+  CHECK_EQ(entries[out[0].index].name, L"Google Chrome");
 }

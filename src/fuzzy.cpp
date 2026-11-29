@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <string_view>
 
 namespace tapir::fuzzy {
 namespace {
@@ -18,7 +19,12 @@ constexpr int kLeadingPenalty = -1;
 constexpr int kLeadingCap = -15;
 constexpr int kExact = 200;
 constexpr int kPrefix = 100;
+constexpr int kAliasExact = 150;
+constexpr int kAliasPrefix = 70;
 constexpr int kLaunchCap = 20;
+constexpr int kMinScore = 30;
+constexpr int kSparsePenaltyPerChar = -4;
+constexpr int kMaxWordStartTotal = 50;
 
 bool IsSeparator(char16_t c) noexcept {
   return c == L' ' || c == L'-' || c == L'_' || c == L'.';
@@ -107,6 +113,7 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
   std::size_t searchFrom = 0;
   int gapTotal = 0;
   int consecutiveTotal = 0;
+  int wordStartTotal = 0;
 
   for (std::size_t queryIndex = 0; queryIndex < query.size(); ++queryIndex) {
     std::size_t fallback = folded.size();
@@ -139,15 +146,22 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
         consecutiveTotal = std::min(kConsecutiveCap, consecutiveTotal + kConsecutive);
       }
     }
-    if (IsWordStart(entry.name, match)) out.score += kWordStart;
+    if (IsWordStart(entry.name, match)) {
+      wordStartTotal = std::min(kMaxWordStartTotal, wordStartTotal + kWordStart);
+    }
     previousMatch = match;
     searchFrom = match + 1;
   }
 
   if (firstMatch == 0) out.score += kStart;
+  out.score += wordStartTotal;
   out.score += static_cast<int>(query.size()) * kMatchedChar;
   out.score += consecutiveTotal;
   out.score += std::max(kGapCap, static_cast<int>(std::min(0, gapTotal * kGapPenalty)));
+  if (query.size() >= 3 && out.matchedCount != 0) {
+    const std::size_t span = previousMatch - firstMatch + 1;
+    out.score += kSparsePenaltyPerChar * static_cast<int>(span - query.size());
+  }
   if (firstMatch != folded.size()) {
     out.score += std::max(kLeadingCap, static_cast<int>(firstMatch) * kLeadingPenalty);
   }
@@ -159,6 +173,10 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
     out.score += kPrefix;
   }
   out.score += LaunchBoost(entry.launchCount);
+  if (!entry.alias.empty() && !query.empty()) {
+    if (EqualsFolded(entry.alias, query)) out.score += kAliasExact;
+    else if (StartsWithFolded(entry.alias, query)) out.score += kAliasPrefix;
+  }
   return true;
 }
 
@@ -179,6 +197,7 @@ std::size_t Rank(std::span<const Entry> entries, std::wstring_view query,
                      std::chrono::steady_clock::now() - scoreStart).count();
     }
     if (!matched) continue;
+    if (!query.empty() && candidate.score < kMinScore) continue;
     candidate.index = i;
 
     const auto selectStart = marks != nullptr

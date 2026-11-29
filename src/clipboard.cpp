@@ -360,7 +360,7 @@ void History::Rebuild() {
   fuzzy_.reserve(entries_.size());
   for (const Entry& entry : entries_) {
     fuzzy_.push_back(fuzzy::Entry{
-        std::wstring_view(entry.preview), std::wstring_view(entry.folded), 0});
+        std::wstring_view(entry.preview), std::wstring_view(entry.folded), {}, 0});
   }
 }
 
