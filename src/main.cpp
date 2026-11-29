@@ -8,6 +8,7 @@
 #include "window.h"
 
 #include <string>
+#include <string_view>
 #include <windows.h>
 #include <winrt/base.h>
 
@@ -15,32 +16,84 @@ using tapir::kAppName;
 
 namespace {
 
+constexpr std::wstring_view kDemoQueryPrefix = L"--demo-query=";
+constexpr std::wstring_view kDemoModePrefix = L"--demo-mode=";
+
 std::wstring instanceName(std::wstring_view suffix) {
     return std::wstring(kAppName) + L"-" + std::wstring(suffix);
+}
+
+struct DemoArgs {
+    bool demo = false;
+    std::wstring demoQuery = L"code";
+    bool clipboardMode = false;
+};
+
+DemoArgs parseDemoArgs() {
+    DemoArgs args;
+    int argCount = 0;
+    LPWSTR* argv = CommandLineToArgvW(::GetCommandLineW(), &argCount);
+    if (argv == nullptr) return args;
+
+    for (int i = 1; i < argCount; ++i) {
+        const std::wstring arg(argv[i]);
+        if (arg == L"--demo") {
+            args.demo = true;
+        } else if (arg.rfind(kDemoQueryPrefix, 0) == 0) {
+            args.demo = true;
+            args.demoQuery = arg.substr(kDemoQueryPrefix.size());
+        } else if (arg.rfind(kDemoModePrefix, 0) == 0) {
+            args.clipboardMode = arg.substr(kDemoModePrefix.size()) == L"clipboard";
+        }
+    }
+    LocalFree(reinterpret_cast<HLOCAL>(argv));
+    return args;
 }
 
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
-    HANDLE showEvent = CreateEventW(nullptr, FALSE, FALSE, instanceName(L"show").c_str());
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, instanceName(L"single-instance").c_str());
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (showEvent != nullptr) SetEvent(showEvent);
-        if (mutex != nullptr) CloseHandle(mutex);
-        if (showEvent != nullptr) CloseHandle(showEvent);
-        return 0;
+    const DemoArgs demoArgs = parseDemoArgs();
+
+    HANDLE showEvent = nullptr;
+    HANDLE mutex = nullptr;
+    if (!demoArgs.demo) {
+        showEvent = CreateEventW(nullptr, FALSE, FALSE, instanceName(L"show").c_str());
+        mutex = CreateMutexW(nullptr, TRUE, instanceName(L"single-instance").c_str());
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            if (showEvent != nullptr) SetEvent(showEvent);
+            if (mutex != nullptr) CloseHandle(mutex);
+            if (showEvent != nullptr) CloseHandle(showEvent);
+            return 0;
+        }
     }
 
     tapir::AppState app;
-    app.configWatcher.start(app.settings);
-    app.settings = app.configWatcher.settings();
-    tapir::util::startup::applyFromSettings(app.settings.general.startWithWindows);
-    app.appIndex = std::make_unique<tapir::index::Index>();
-    app.appIndex->LoadCached();
-    app.clipboard = std::make_unique<tapir::clipboard::History>(app.settings.history);
-    app.clipboard->Load(tapir::history_store::Load());
-    app.clipboardRevision = app.clipboard->revision();
+    app.demoMode = demoArgs.demo;
+    app.demoQuery = demoArgs.demoQuery;
+
+    if (demoArgs.demo) {
+        app.appIndex = std::make_unique<tapir::index::Index>();
+        app.appIndex->LoadDemo();
+        app.clipboard = std::make_unique<tapir::clipboard::History>(app.settings.history);
+        app.clipboard->Push(L"curl https://example.com -o data.bin");
+        app.clipboard->Push(L"git rebase -i HEAD~3");
+        app.clipboard->Push(L"#include <vector>");
+        app.clipboard->Push(L"SELECT * FROM users WHERE active = 1");
+        app.clipboard->Push(L"const auto x = std::make_optional(42);");
+        app.clipboard->Push(L"https://github.com/hamzahraihan/tapir");
+        app.clipboardRevision = app.clipboard->revision();
+    } else {
+        app.configWatcher.start(app.settings);
+        app.settings = app.configWatcher.settings();
+        tapir::util::startup::applyFromSettings(app.settings.general.startWithWindows);
+        app.appIndex = std::make_unique<tapir::index::Index>();
+        app.appIndex->LoadCached();
+        app.clipboard = std::make_unique<tapir::clipboard::History>(app.settings.history);
+        app.clipboard->Load(tapir::history_store::Load());
+        app.clipboardRevision = app.clipboard->revision();
+    }
     app.rankedQuery.reserve(256);
     const DWORD initialDpi = GetDpiForSystem();
     if (!tapir::window::create(app, initialDpi)) {
@@ -48,17 +101,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (showEvent != nullptr) CloseHandle(showEvent);
         return 1;
     }
-    app.appIndex->Start(app.settings, app.popup, tapir::kIndexReadyMessage);
-
-    const std::wstring& hotkeyText = app.settings.general.hotkey;
-    const auto combo = tapir::hotkey::parse(hotkeyText);
-    if (!combo.has_value() ||
-        !tapir::hotkey::registerHotkey(app.popup, app.hotkeyId, *combo)) {
-        const std::wstring message =
-            std::wstring(kAppName) + L": the hotkey " + hotkeyText +
-            L" is already in use by another application. " +
-            L"Close that application or change the hotkey in config.toml.";
-        MessageBoxW(nullptr, message.c_str(), kAppName.data(), MB_OK | MB_ICONWARNING);
+    if (demoArgs.demo) {
+        app.appsMode = !demoArgs.clipboardMode;
+        app.text.replace(app.demoQuery);
+        tapir::window::show(app);
+    } else {
+        app.appIndex->Start(app.settings, app.popup, tapir::kIndexReadyMessage);
+        const std::wstring& hotkeyText = app.settings.general.hotkey;
+        const auto combo = tapir::hotkey::parse(hotkeyText);
+        if (!combo.has_value() ||
+            !tapir::hotkey::registerHotkey(app.popup, app.hotkeyId, *combo)) {
+            const std::wstring message =
+                std::wstring(kAppName) + L": the hotkey " + hotkeyText +
+                L" is already in use by another application. " +
+                L"Close that application or change the hotkey in config.toml.";
+            MessageBoxW(nullptr, message.c_str(), kAppName.data(), MB_OK | MB_ICONWARNING);
+        }
     }
 
     bool running = true;
@@ -72,8 +130,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (result >= WAIT_OBJECT_0 && result < WAIT_OBJECT_0 + count) {
             HANDLE signalled = waits[result - WAIT_OBJECT_0];
             if (signalled == app.configWatcher.handle()) {
-                // Re-arm before debouncing: a still-signaled change notification
-                // would keep resetting the reload timer forever.
                 app.configWatcher.acknowledge();
                 PostMessageW(app.popup, tapir::kSettingsChangedMessage, 0, 0);
             } else {
@@ -94,7 +150,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
     }
 
-    tapir::hotkey::unregisterHotkey(app.popup, app.hotkeyId);
+    if (!demoArgs.demo) tapir::hotkey::unregisterHotkey(app.popup, app.hotkeyId);
     tapir::window::destroy(app);
     if (mutex != nullptr) CloseHandle(mutex);
     if (showEvent != nullptr) CloseHandle(showEvent);

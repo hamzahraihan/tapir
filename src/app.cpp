@@ -148,8 +148,7 @@ void app::scrollResults(AppState& app, int notches) {
 }
 
 bool app::launchSelected(AppState& app) {
-    // Clipboard activation (paste) is a later milestone; guarding here stops a
-    // clipboard-row click from launching the app at the same index in apps mode.
+    if (app.demoMode) return false;
     if (!app.appsMode) return false;
     const index::App* selected = appAtResult(app, app.selected);
     if (selected == nullptr) return false;

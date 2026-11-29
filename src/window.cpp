@@ -306,14 +306,15 @@ void draw(AppState& app) {
     for (std::size_t i = 0; i < visible; ++i) {
         const fuzzy::Result* result = app::resultAtRow(app, i);
         if (result == nullptr) continue;
+        const bool isSelected = i == app.selected - app.scrollOffset;
         if (app.appsMode) {
             const index::App* found = app::appAtRow(app, i);
             if (found == nullptr) continue;
             rows[i].title = found->name;
-            rows[i].subtitle = found->target;
+            rows[i].subtitle = isSelected ? found->target : found->shortLabel;
             rows[i].typeLabel = L"App";
             if (view.listVisible && app.gfx != nullptr && app.gfx->iconLoader) {
-                rows[i].icon = app.gfx->iconLoader->Get(found->target, app.dpi).Get();
+                rows[i].icon = app.gfx->iconLoader->Get(found->iconKey, app.dpi).Get();
             }
         } else {
             const clipboard::Entry* entry = app::clipboardEntryAtRow(app, i);
@@ -323,7 +324,7 @@ void draw(AppState& app) {
         }
         rows[i].matched = result->matched;
         rows[i].matchedCount = result->matchedCount;
-        rows[i].selected = i == app.selected - app.scrollOffset;
+        rows[i].selected = isSelected;
         rows[i].hovered = static_cast<int>(i) == app.hoveredRow;
     }
     view.rows = rows.data();
@@ -363,7 +364,7 @@ void flushHistory(AppState& app) {
         KillTimer(app.popup, kHistorySaveTimerId);
         app.historySaveTimerActive = false;
     }
-    if (app.clipboard == nullptr) return;
+    if (app.demoMode || app.clipboard == nullptr) return;
     history_store::Save(app.settings.privacy.encryptHistory, app.clipboard->ToRecords());
 }
 
@@ -568,6 +569,14 @@ void refreshSize(AppState& app, bool drawContent = true) {
 
 void applySettings(AppState& app) {
     if (app.popup == nullptr) return;
+    if (app.demoMode) {
+        if (app.gfx != nullptr) gfx::applySettings(*app.gfx, app.popup, app.settings);
+        snapActive(app);
+        app::refreshResults(app);
+        reposition(app, desiredHeightDip(app));
+        refreshSize(app);
+        return;
+    }
     hotkey::unregisterHotkey(app.popup, app.hotkeyId);
     const auto combo = hotkey::parse(app.settings.general.hotkey);
     if (!combo || !hotkey::registerHotkey(app.popup, app.hotkeyId, *combo)) {
@@ -597,6 +606,7 @@ void applySettings(AppState& app) {
 }
 
 void reloadSettings(AppState& app) {
+    if (app.demoMode) return;
     const auto loaded = app.configWatcher.refresh();
     if (!loaded.changed) return;
     app.settings = loaded.settings;
@@ -625,6 +635,7 @@ bool writeConfigText(const std::wstring& path, const std::string& text) {
 AppState* g_settingsOwner = nullptr;
 
 void commitConfig(AppState& app, std::span<const config_writer::Value> values) {
+    if (app.demoMode) return;
     const std::wstring path = util::config::configPath();
     const std::string original = readConfigText(path);
     const std::string patched = config_writer::patch(original, values);
@@ -873,6 +884,7 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
 
 void activateSelected(AppState& app, bool copyOnly) {
     if (app.pasteActive) return;
+    if (app.demoMode) return;
     if (!app.appsMode) {
         runPasteFlow(app, copyOnly ? paste::Mode::CopyOnly : paste::Mode::Paste);
         return;
@@ -881,6 +893,7 @@ void activateSelected(AppState& app, bool copyOnly) {
 }
 
 void togglePinSelected(AppState& app) {
+    if (app.demoMode) return;
     if (app.clipboard == nullptr || app.selected >= app.resultCount) return;
     const std::size_t index = app.results[app.selected].index;
     const clipboard::Entry* entry = app.clipboard->EntryAt(index);
@@ -890,6 +903,7 @@ void togglePinSelected(AppState& app) {
 }
 
 void deleteSelected(AppState& app) {
+    if (app.demoMode) return;
     if (app.clipboard == nullptr || app.selected >= app.resultCount) return;
     if (app.clipboard->Remove(app.results[app.selected].index)) markHistoryChanged(app);
 }
@@ -901,6 +915,7 @@ void closeMoreMenu(AppState& app) {
 
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
     closeMoreMenu(app);
+    if (app.demoMode) return;
     const index::App* selected = app.appsMode ? app::appAtResult(app, app.selected) : nullptr;
     switch (action) {
     case popup::MoreAction::Open:
@@ -1011,7 +1026,7 @@ bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         if (app.appsMode) {
             app.text.deleteForward();
         } else if (ctrl && shift) {
-            if (app.clipboard != nullptr && app.clipboard->ClearUnpinned()) {
+            if (!app.demoMode && app.clipboard != nullptr && app.clipboard->ClearUnpinned()) {
                 markHistoryChanged(app);
             }
         } else {
@@ -1215,7 +1230,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     case kSettingsChangedMessage:
-        if (app && app->popup != nullptr) {
+        if (app && !app->demoMode && app->popup != nullptr) {
             KillTimer(hwnd, kReloadTimerId);
             SetTimer(hwnd, kReloadTimerId, kReloadDebounceMs, nullptr);
         }
@@ -1227,7 +1242,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     case tray::kNotifyMessage:
-        if (app) {
+        if (app && !app->demoMode) {
             const tray::Event event = tray::handleNotify(wParam, lParam);
             if (event == tray::Event::LeftClick) {
                 if (app->visible) {
@@ -1240,7 +1255,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     case tray::kCommandMessage:
-        if (app) {
+        if (app && !app->demoMode) {
             switch (static_cast<tray::Command>(wParam)) {
             case tray::Command::Animations: {
                 const bool next = !app->settings.general.animations;
@@ -1265,7 +1280,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     case WM_CLIPBOARDUPDATE:
-        if (app != nullptr && app->clipboard != nullptr &&
+        if (app != nullptr && !app->demoMode && app->clipboard != nullptr &&
             clipboard::CaptureUpdate(app->settings.history, *app->clipboard)) {
             markHistoryChanged(*app);
             if (app->visible && !app->appsMode) onContentChanged(*app);
@@ -1282,7 +1297,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wParam) == WA_INACTIVE) {
-            if (app) {
+            if (app && !app->demoMode) {
                 if (app->visible && cursorOverTaskbar()) {
                     app->deactivationTick = GetTickCount64();
                 }
@@ -1421,7 +1436,7 @@ bool create(AppState& app, unsigned dpi) {
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
         nullptr, nullptr, GetModuleHandleW(nullptr), &app);
     if (app.popup == nullptr) return false;
-    ::AddClipboardFormatListener(app.popup);
+    if (!app.demoMode) ::AddClipboardFormatListener(app.popup);
 
     reposition(app, maxHeightDip(app));
     RECT rect{};
@@ -1430,12 +1445,14 @@ bool create(AppState& app, unsigned dpi) {
                           app.settings);
     app.backdrop = backdrop::create(app.popup);
     if (app.backdrop) backdrop::position(*app.backdrop, rect);
-    const HICON icon = LoadIconW(GetModuleHandleW(nullptr),
-                                 MAKEINTRESOURCEW(kIconResourceId));
-    if (!tray::create(app.popup, icon)) {
-        diagnostics::append(util::config::logPath(), "tray icon registration failed");
+    if (!app.demoMode) {
+        const HICON icon = LoadIconW(GetModuleHandleW(nullptr),
+                                     MAKEINTRESOURCEW(kIconResourceId));
+        if (!tray::create(app.popup, icon)) {
+            diagnostics::append(util::config::logPath(), "tray icon registration failed");
+        }
+        tray::setAnimationsChecked(app.settings.general.animations);
     }
-    tray::setAnimationsChecked(app.settings.general.animations);
     ShowWindow(app.popup, SW_HIDE);
     return true;
 }
@@ -1447,9 +1464,9 @@ void destroy(AppState& app) {
     app.showAnimation.reset();
     app.compactAnimation.reset();
     settings::close();
-    tray::destroy();
+    if (!app.demoMode) tray::destroy();
     if (app.popup != nullptr) {
-        ::RemoveClipboardFormatListener(app.popup);
+        if (!app.demoMode) ::RemoveClipboardFormatListener(app.popup);
         DestroyWindow(app.popup);
         app.popup = nullptr;
     }

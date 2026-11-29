@@ -46,6 +46,8 @@ struct AppState {
     config_file::Watcher configWatcher;
     bool visible = false;
     Settings settings = defaultSettings();
+    bool demoMode = false;
+    std::wstring demoQuery;
     std::unique_ptr<gfx::Context> gfx;
     std::unique_ptr<backdrop::Backdrop> backdrop;
     input::TextBuffer text;
