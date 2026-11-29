@@ -7,8 +7,16 @@
 Press `Ctrl+Space`. Find an app or paste from clipboard history. tapir is a Spotlight-style launcher for Windows 10 and 11 with exactly two features: fuzzy app search and searchable clipboard history. It ships as one executable, with an optional installer, no network access, and no telemetry.
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="tapir searching for Visual Studio Code" width="720">
+  <img src="assets/hero.gif" alt="tapir filtering apps as you type" width="800">
 </p>
+
+## See it
+
+| App search | Acronym search | Clipboard history |
+|---|---|---|
+| ![tapir app search results](assets/screenshots/apps-code.png) | ![tapir acronym search for chr](assets/screenshots/apps-chr.png) | ![tapir clipboard history](assets/screenshots/clipboard.png) |
+
+The images use `tapir.exe --demo`, a curated, side-effect-free mode for reproducible captures. It does not read your app index or clipboard history.
 
 ## Why tapir
 
@@ -153,7 +161,7 @@ You need Visual Studio Build Tools with the C++ workload, CMake 3.24 or newer, a
 	cmake -S . -B build
 	cmake --build build --config Release
 
-The Release configuration enables link-time code generation and writes a separate PDB. The executable is written to `build\Release\tapir.exe`. Measured numbers are in [the budget report](docs/budget-report.md). To repeat them, run `tools/measure.ps1` from PowerShell 7 on Windows after a Release build. The harness uses local performance counters and screen capture only.
+The Release configuration enables link-time code generation and writes a separate PDB. The executable is written to `build\Release\tapir.exe`. Measured numbers are in [the budget report](docs/budget-report.md). To repeat them, run `tools/measure.ps1` from PowerShell 7 on Windows after a Release build. The harness uses local performance counters and screen capture only. To regenerate the README images, run `tools/capture.ps1` from PowerShell 7 after a Release build; it uses `ffmpeg` and the curated `--demo` mode.
 
 Build and run the tests with:
 
