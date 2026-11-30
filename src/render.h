@@ -1,5 +1,6 @@
 #pragma once
 
+#include "clipboard.h"
 #include "config.h"
 #include "util/details_layout.h"
 
@@ -15,8 +16,8 @@
 
 namespace tapir::render {
 
-inline constexpr float kSearchRowHeightDip = 56.0f;
-inline constexpr float kSectionHeaderHeightDip = 20.0f;
+inline constexpr float kSearchRowHeightDip = 62.0f;
+inline constexpr float kSectionHeaderHeightDip = 28.0f;
 inline constexpr float kResultRowHeightDip = 48.0f;
 inline constexpr float kCommandBarHeightDip = 40.0f;
 inline constexpr float kMoreMenuRowHeightDip = 36.0f;
@@ -27,8 +28,11 @@ struct SearchRowView {
     std::wstring_view text;
     std::wstring_view placeholder;
     std::wstring_view ghost;
-    std::wstring_view hint;
-    std::wstring_view hintKey;
+    std::wstring_view activeModeLabel;
+    std::wstring_view inactiveModeLabel;
+    std::wstring_view modeKey;
+    // 0: activeModeLabel is the current mode, 1: inactiveModeLabel is.
+    std::size_t activeModeIndex = 0;
     std::size_t caret = 0;
     std::pair<std::size_t, std::size_t> selection{0, 0};
     bool focused = false;
@@ -41,12 +45,23 @@ struct SearchRowView {
 struct ResultRowView {
     std::wstring_view title;
     std::wstring_view subtitle;
-    std::wstring_view typeLabel;
+    clipboard::ClipboardKind kind = clipboard::ClipboardKind::Text;
+    std::wstring_view timestampLabel;
     const std::uint32_t* matched = nullptr;
     std::size_t matchedCount = 0;
     bool selected = false;
     bool hovered = false;
+    // DIP offset of the selection pill while it slides from the previous row.
+    float pillOffsetDip = 0.0f;
+    // Opt in to path/URL-aware tail ellipsis (keeps the last path component).
+    bool tailEllipsis = false;
     ID2D1Bitmap* icon = nullptr;
+};
+
+struct SectionView {
+    std::wstring_view text;
+    std::size_t firstRow = 0;
+    std::size_t rowCount = 0;
 };
 
 struct MenuRowView {
@@ -60,12 +75,12 @@ struct MoreMenuView {
 };
 
 struct CommandBarView {
-    std::wstring_view modeLabel;
     std::wstring_view primaryKey;
     std::wstring_view primaryLabel;
     std::wstring_view moreKey;
     std::wstring_view moreLabel;
     bool showMore = true;
+    bool showFilter = false;
     wchar_t filterGlyph = 0;
 };
 
@@ -74,7 +89,12 @@ struct DetailsView {
     std::wstring_view text;
     std::wstring_view label;
     std::wstring_view emptyLabel;
+    std::wstring_view footerType;
+    std::wstring_view footerCharCount;
+    std::wstring_view footerCopied;
     float scrollDip = 0;
+    bool monospace = false;
+    bool showScrollHint = false;
     float widthDip = kDetailsPaneWidthDip;
     float heightDip = 400.0f;
 };
@@ -83,7 +103,9 @@ struct PaletteView {
     SearchRowView search;
     const ResultRowView* rows = nullptr;
     std::size_t rowCount = 0;
-    std::wstring_view sectionHeader;
+    // Up to two headers; firstRow is the index of the first row in that section.
+    const SectionView* sections = nullptr;
+    std::size_t sectionCount = 0;
     std::wstring_view emptyLabel;
     bool showEmptyState = false;
     bool listVisible = false;

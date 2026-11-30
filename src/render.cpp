@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cwctype>
 #include <optional>
 #include <string>
 #include <utility>
@@ -41,7 +42,26 @@ void configureFormat(IDWriteTextFormat* format) noexcept {
 void configureWrappedFormat(IDWriteTextFormat* format) noexcept {
     format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_WHOLE_WORD);
+}
+
+std::wstring_view trimLeading(std::wstring_view text) noexcept {
+    while (!text.empty() && (text.front() == L' ' || text.front() == L'\t')) {
+        text.remove_prefix(1);
+    }
+    return text;
+}
+
+std::wstring_view uppercase(std::wstring_view text, std::wstring& buffer) {
+    buffer.assign(text);
+    for (wchar_t& ch : buffer) {
+        ch = static_cast<wchar_t>(std::towupper(ch));
+    }
+    return buffer;
+}
+
+wchar_t tailDelimiter(std::wstring_view text) noexcept {
+    return text.find(L"://") == std::wstring_view::npos ? L'\\' : L'/';
 }
 
 } // namespace
@@ -64,9 +84,11 @@ struct Painter::Impl {
     ComPtr<ID2D1SolidColorBrush> backgroundTint;
     ComPtr<ID2D1SolidColorBrush> foreground;
     ComPtr<ID2D1SolidColorBrush> muted;
+    ComPtr<ID2D1SolidColorBrush> mutedSubtle;
     ComPtr<ID2D1SolidColorBrush> accent;
     ComPtr<ID2D1SolidColorBrush> selection;
     ComPtr<ID2D1SolidColorBrush> hover;
+    ComPtr<ID2D1SolidColorBrush> border;
     ComPtr<ID2D1SolidColorBrush> surface;
     ComPtr<ID2D1SolidColorBrush> separator;
     ComPtr<ID2D1SolidColorBrush> detailsBackground;
@@ -78,7 +100,10 @@ struct Painter::Impl {
     ComPtr<IDWriteTextFormat> subtitleFormat;
     ComPtr<IDWriteTextFormat> labelFormat;
     ComPtr<IDWriteTextFormat> keyFormat;
+    ComPtr<IDWriteTextFormat> sectionFormat;
+    ComPtr<IDWriteTextFormat> modeFormat;
     ComPtr<IDWriteTextFormat> detailsFormat;
+    ComPtr<IDWriteTextFormat> detailsMonoFormat;
     tapir::util::BoundedTextLayoutCache<CachedLayout> layoutCache;
     CachedLayout scratchLayout;
 };
@@ -118,7 +143,7 @@ const CachedLayout* layoutFor(Impl& p, tapir::util::TextFormatId id,
 
     ComPtr<IDWriteTextLayout> layout;
     if (FAILED(p.write->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()),
-                                         format, maxWidth, height, &layout))) {
+                                          format, maxWidth, height, &layout))) {
         return nullptr;
     }
     if (trim) {
@@ -142,6 +167,37 @@ const CachedLayout* layoutFor(Impl& p, tapir::util::TextFormatId id,
     return p.layoutCache.find(*key);
 }
 
+// Uncached layout for the few formats that have no TextFormatId slot (section
+// headers, mode pills, monospace details) and for tail-preserving trimming.
+// The caller draws immediately, before the next custom layout is made.
+const CachedLayout* customLayout(Impl& p, IDWriteTextFormat* format,
+                                 std::wstring_view text, float maxWidth, float height,
+                                 bool trim, wchar_t delimiter = 0) {
+    if (format == nullptr || text.empty() || maxWidth <= 0.0f || height <= 0.0f) {
+        return nullptr;
+    }
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(p.write->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()),
+                                          format, maxWidth, height, &layout))) {
+        return nullptr;
+    }
+    if (trim) {
+        DWRITE_TRIMMING trimming{};
+        trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
+        trimming.delimiter = delimiter;
+        trimming.delimiterCount = 1;
+        if (FAILED(layout->SetTrimming(&trimming, nullptr))) return nullptr;
+    }
+    if (FAILED(layout->SetMaxWidth(maxWidth))) return nullptr;
+
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics))) return nullptr;
+
+    p.scratchLayout.layout = std::move(layout);
+    p.scratchLayout.width = std::min(metrics.widthIncludingTrailingWhitespace, maxWidth);
+    return &p.scratchLayout;
+}
+
 float measurePrefix(Impl& p, tapir::util::TextFormatId id,
                     std::wstring_view text, float maxWidth, float height,
                     std::size_t upto) {
@@ -154,16 +210,18 @@ bool recreateBrushes(Impl& p) {
     const auto& t = p.theme;
     return SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.background), &p.background)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(
-                toColor(t.background, tapir::config::glassTintAlpha(t.backdropOpacity)),
-                &p.backgroundTint)) &&
+                 toColor(t.background, tapir::config::glassTintAlpha(t.backdropOpacity)),
+                 &p.backgroundTint)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.foreground), &p.foreground)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.muted), &p.muted)) &&
+           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.muted, 0.50f), &p.mutedSubtle)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.accent), &p.accent)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.selection, 0.30f), &p.selection)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.selection, 0.14f), &p.hover)) &&
+           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.selection, 0.10f), &p.selection)) &&
+           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.selection, 0.05f), &p.hover)) &&
+           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.foreground, 0.10f), &p.border)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.surface), &p.surface)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.surface, 0.55f),
-                                                     &p.detailsBackground)) &&
+                                                      &p.detailsBackground)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.muted, 0.35f), &p.separator));
 }
 
@@ -171,11 +229,12 @@ bool createFormats(Impl& p) {
     const std::wstring textFamily =
         pickFont(p.write.Get(), p.theme.font.c_str(), L"Segoe UI");
     const std::wstring glyphFamily = pickFont(p.write.Get(), L"Segoe Fluent Icons",
-                                              L"Segoe MDL2 Assets");
+                                               L"Segoe MDL2 Assets");
+    const std::wstring monoFamily = pickFont(p.write.Get(), L"Cascadia Mono", L"Consolas");
 
     const auto makeFormat = [&](const std::wstring& family, float size,
-                                DWRITE_FONT_WEIGHT weight,
-                                ComPtr<IDWriteTextFormat>& out) {
+                                 DWRITE_FONT_WEIGHT weight,
+                                 ComPtr<IDWriteTextFormat>& out) {
         return SUCCEEDED(p.write->CreateTextFormat(
             family.c_str(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL, size, L"en-US", &out));
@@ -184,12 +243,15 @@ bool createFormats(Impl& p) {
     if (!makeFormat(textFamily, 19.0f, DWRITE_FONT_WEIGHT_NORMAL, p.textFormat) ||
         !makeFormat(textFamily, 19.0f, DWRITE_FONT_WEIGHT_NORMAL, p.placeholderFormat) ||
         !makeFormat(glyphFamily, 20.0f, DWRITE_FONT_WEIGHT_NORMAL, p.glyphFormat) ||
-        !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_NORMAL, p.titleFormat) ||
+        !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_MEDIUM, p.titleFormat) ||
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.titleStrongFormat) ||
-        !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, p.subtitleFormat) ||
-        !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, p.labelFormat) ||
-        !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, p.keyFormat) ||
-        !makeFormat(textFamily, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsFormat)) {
+        !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.subtitleFormat) ||
+        !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.labelFormat) ||
+        !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.keyFormat) ||
+        !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.sectionFormat) ||
+        !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.modeFormat) ||
+        !makeFormat(textFamily, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsFormat) ||
+        !makeFormat(monoFamily, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsMonoFormat)) {
         return false;
     }
     configureFormat(p.textFormat.Get());
@@ -200,22 +262,35 @@ bool createFormats(Impl& p) {
     configureFormat(p.subtitleFormat.Get());
     configureFormat(p.labelFormat.Get());
     configureFormat(p.keyFormat.Get());
+    configureFormat(p.sectionFormat.Get());
+    configureFormat(p.modeFormat.Get());
     configureWrappedFormat(p.detailsFormat.Get());
+    configureWrappedFormat(p.detailsMonoFormat.Get());
     return true;
 }
 
 float drawSegment(Impl& p, tapir::util::TextFormatId id, ID2D1Brush* brush,
-                   std::wstring_view text, float x, float y, float maxW, float h,
-                   bool trim = true) {
+                    std::wstring_view text, float x, float y, float maxW, float h,
+                    bool trim = true) {
     const CachedLayout* cached = layoutFor(p, id, text, maxW, h, trim);
     if (cached == nullptr || cached->layout == nullptr) return 0.0f;
     p.target->DrawTextLayout(D2D1::Point2F(x, y), cached->layout.Get(), brush,
-                              D2D1_DRAW_TEXT_OPTIONS_NONE);
+                               D2D1_DRAW_TEXT_OPTIONS_NONE);
+    return cached->width;
+}
+
+float drawSegmentCustom(Impl& p, IDWriteTextFormat* format, ID2D1Brush* brush,
+                        std::wstring_view text, float x, float y, float maxW, float h,
+                        bool trim = true, wchar_t delimiter = 0) {
+    const CachedLayout* cached = customLayout(p, format, text, maxW, h, trim, delimiter);
+    if (cached == nullptr || cached->layout == nullptr) return 0.0f;
+    p.target->DrawTextLayout(D2D1::Point2F(x, y), cached->layout.Get(), brush,
+                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
     return cached->width;
 }
 
 float textWidth(Impl& p, tapir::util::TextFormatId id, std::wstring_view text,
-                 float maxW, float h) {
+                  float maxW, float h) {
     const CachedLayout* cached = layoutFor(p, id, text, maxW, h, true);
     return cached == nullptr ? 0.0f : cached->width;
 }
@@ -226,6 +301,28 @@ void fillRounded(Impl& p, const D2D1_RECT_F& rect, float radius, ID2D1Brush* bru
 
 float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale);
 
+// Segoe Fluent Icons code points, with Segoe MDL2 Assets fallbacks chosen where
+// the older font has the same glyph. No image assets and no D2D geometry needed.
+wchar_t kindGlyph(clipboard::ClipboardKind kind) noexcept {
+    switch (kind) {
+        case clipboard::ClipboardKind::Link:   return 0xE71B; // Link
+        case clipboard::ClipboardKind::Code:   return 0xE943; // Code
+        case clipboard::ClipboardKind::Path:   return 0xE8B7; // Folder
+        case clipboard::ClipboardKind::Image:  return 0xE8B9; // Picture
+        default:                               return 0xE8A5; // Document
+    }
+}
+
+void drawKindGlyph(Impl& p, clipboard::ClipboardKind kind,
+                   const D2D1_RECT_F& tile, float scale) {
+    const wchar_t glyph = kindGlyph(kind);
+    drawSegmentCustom(p, p.glyphFormat.Get(), p.muted.Get(),
+                      std::wstring_view(&glyph, 1),
+                      tile.left + 2.0f * scale, tile.top + 2.0f * scale,
+                      tile.right - tile.left - 4.0f * scale,
+                      tile.bottom - tile.top - 4.0f * scale, false);
+}
+
 void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const float width = view.widthDip * scale;
     const float height = view.heightDip * scale;
@@ -233,16 +330,27 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const float glyphW = 20.0f * scale;
     const float textX = 52.0f * scale;
 
-    const float hintW = view.hint.empty()
-                            ? 0.0f
-                            : textWidth(p, tapir::util::TextFormatId::label, view.hint,
-                                        160.0f * scale, height);
-    const float keyW = view.hintKey.empty()
+    std::wstring_view active = view.activeModeLabel;
+    std::wstring_view inactive = view.inactiveModeLabel;
+    std::wstring_view modeKey = view.modeKey;
+    if (view.activeModeIndex == 1) std::swap(active, inactive);
+
+    const float activeW = active.empty()
+                              ? 0.0f
+                              : textWidth(p, tapir::util::TextFormatId::key, active,
+                                          120.0f * scale, 24.0f * scale) + 16.0f * scale;
+    const float inactiveW = inactive.empty()
+                                ? 0.0f
+                                : textWidth(p, tapir::util::TextFormatId::label, inactive,
+                                            120.0f * scale, 24.0f * scale) + 12.0f * scale;
+    const float keyW = modeKey.empty()
                            ? 0.0f
-                           : textWidth(p, tapir::util::TextFormatId::key, view.hintKey,
-                                       160.0f * scale, 22.0f * scale) + 12.0f * scale;
-    const bool hasHint = hintW > 0.0f || keyW > 0.0f;
-    const float slotW = hasHint ? hintW + 8.0f * scale + keyW + 16.0f * scale : 0.0f;
+                           : textWidth(p, tapir::util::TextFormatId::key, modeKey,
+                                       80.0f * scale, 22.0f * scale) + 12.0f * scale;
+    const float slotW = activeW + inactiveW + keyW +
+                        (keyW > 0.0f && (activeW > 0.0f || inactiveW > 0.0f)
+                             ? 8.0f * scale : 0.0f);
+
     float textW = width - textX - slotW - 12.0f * scale;
     if (textW <= 0.0f || width <= 0.0f || height <= 0.0f) return;
 
@@ -253,130 +361,156 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
 
     if (view.text.empty()) {
         drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(), view.placeholder,
-                    textX, 0.0f, textW, height);
+                     textX, 0.0f, textW, height);
     } else {
         drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), view.text,
-                    textX, 0.0f, textW, height);
+                     textX, 0.0f, textW, height);
         const std::size_t n = view.text.size();
         std::size_t first = view.selection.first < n ? view.selection.first : n;
         std::size_t last = view.selection.second < n ? view.selection.second : n;
         if (first > last) std::swap(first, last);
         if (first != last) {
             const float x1 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                   view.text, textW, height, first);
+                                                    view.text, textW, height, first);
             const float x2 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                   view.text, textW, height, last);
-            p.target->FillRectangle(D2D1::RectF(x1, 8.0f * scale, x2, height - 8.0f * scale),
-                                    p.selection.Get());
+                                                    view.text, textW, height, last);
+            p.target->FillRectangle(D2D1::RectF(x1, 12.0f * scale, x2,
+                                                 height - 12.0f * scale),
+                                     p.selection.Get());
         }
     }
 
     if (!view.text.empty() && !view.ghost.empty() &&
         view.selection.first == view.selection.second && view.caret == view.text.size()) {
         const float caretX = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                   view.text, textW, height, view.caret);
+                                                    view.text, textW, height, view.caret);
         drawSegment(p, tapir::util::TextFormatId::text, p.muted.Get(), view.ghost, caretX, 0.0f,
-                    std::max(0.0f, textX + textW - caretX), height);
+                     std::max(0.0f, textX + textW - caretX), height);
     }
 
     if (view.focused) {
         const float caretX = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                   view.text, textW, height, view.caret);
-        p.target->FillRectangle(D2D1::RectF(caretX, 8.0f * scale,
-                                            caretX + scale, height - 8.0f * scale),
-                                p.accent.Get());
+                                                    view.text, textW, height, view.caret);
+        p.target->FillRectangle(D2D1::RectF(caretX, 12.0f * scale,
+                                             caretX + scale, height - 12.0f * scale),
+                                 p.accent.Get());
     }
 
-    if (hasHint) {
-        const float capY = (height - 22.0f * scale) * 0.5f;
-        const float capX = width - 16.0f * scale - keyW;
-        if (!view.hintKey.empty()) keyCap(p, view.hintKey, capX, capY, scale);
-        if (!view.hint.empty()) {
-            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.hint,
-                        capX - 8.0f * scale - hintW, 0.0f, hintW + scale, height);
-        }
+    float x = width - 16.0f * scale - slotW;
+    if (!active.empty()) {
+        const float pillTop = (height - 24.0f * scale) * 0.5f;
+        const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + activeW,
+                                             pillTop + 24.0f * scale);
+        fillRounded(p, pill, 12.0f * scale, p.selection.Get());
+        drawSegmentCustom(p, p.modeFormat.Get(), p.accent.Get(), active,
+                          x + 8.0f * scale, pillTop, activeW - 16.0f * scale,
+                          24.0f * scale, false);
+        x += activeW;
+    }
+    if (!inactive.empty()) {
+        drawSegmentCustom(p, p.labelFormat.Get(), p.muted.Get(), inactive,
+                          x + 6.0f * scale, 0.0f, inactiveW - 12.0f * scale,
+                          height, false);
+        x += inactiveW;
+    }
+    if (!modeKey.empty()) {
+        x += 8.0f * scale;
+        keyCap(p, modeKey, x, (height - 22.0f * scale) * 0.5f, scale);
     }
 }
 
 float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
-                           float maxW, float h) {
+                            float maxW, float h) {
     float used = 0.0f;
     std::size_t pos = 0;
+    const wchar_t delimiter = row.tailEllipsis ? tailDelimiter(row.title) : 0;
     const auto drawPart = [&](tapir::util::TextFormatId id, ID2D1Brush* brush,
-                               std::wstring_view part) {
-        used += drawSegment(p, id, brush, part, x + used, y,
-                            std::max(0.0f, maxW - used), h);
+                               std::wstring_view part, bool tail) {
+        const float remaining = std::max(0.0f, maxW - used);
+        if (tail) {
+            used += drawSegmentCustom(p, formatFor(p, id), brush, part, x + used, y,
+                                       remaining, h, true, delimiter);
+        } else {
+            used += drawSegment(p, id, brush, part, x + used, y, remaining, h);
+        }
     };
+    // viaAlias sets matchedCount to 0, so alias matches draw a plain title.
     for (std::size_t i = 0; i < row.matchedCount && used < maxW; ++i) {
         const std::size_t match = row.matched[i];
         if (match < pos || match >= row.title.size()) continue;
         if (match > pos) {
             drawPart(tapir::util::TextFormatId::title, p.foreground.Get(),
-                     row.title.substr(pos, match - pos));
+                      row.title.substr(pos, match - pos), false);
         }
         drawPart(tapir::util::TextFormatId::titleStrong, p.accent.Get(),
-                 row.title.substr(match, 1));
+                 row.title.substr(match, 1), false);
         pos = match + 1;
     }
     if (pos < row.title.size() && used < maxW) {
-        drawPart(tapir::util::TextFormatId::title, p.foreground.Get(), row.title.substr(pos));
+        drawPart(tapir::util::TextFormatId::title, p.foreground.Get(),
+                 row.title.substr(pos), row.tailEllipsis);
     }
     return used;
 }
 
 void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
-                   float height, float scale) {
+                    float height, float scale) {
     const D2D1_RECT_F area = D2D1::RectF(8.0f * scale, y + 2.0f * scale,
-                                         width - 8.0f * scale, y + height - 2.0f * scale);
+                                          width - 8.0f * scale, y + height - 2.0f * scale);
     if (row.selected) {
-        fillRounded(p, area, 6.0f * scale, p.selection.Get());
-        p.target->FillRectangle(D2D1::RectF(12.0f * scale, y + 8.0f * scale,
-                                            15.0f * scale, y + height - 8.0f * scale),
-                                p.accent.Get());
+        fillRounded(p, area, 8.0f * scale, p.selection.Get());
+        const float slide = row.pillOffsetDip * scale;
+        fillRounded(p, D2D1::RectF(14.0f * scale, y + 8.0f * scale + slide,
+                                   17.0f * scale, y + height - 8.0f * scale + slide),
+                    1.5f * scale, p.accent.Get());
     } else if (row.hovered) {
-        fillRounded(p, area, 6.0f * scale, p.hover.Get());
+        fillRounded(p, area, 8.0f * scale, p.hover.Get());
     }
 
     const D2D1_RECT_F tile = D2D1::RectF(24.0f * scale, y + 8.0f * scale,
-                                         56.0f * scale, y + 40.0f * scale);
+                                          56.0f * scale, y + 40.0f * scale);
     fillRounded(p, tile, 6.0f * scale, p.surface.Get());
     if (row.icon != nullptr) {
         p.target->DrawBitmap(row.icon, tile, 1.0f,
-                             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-    } else if (!row.title.empty()) {
-        drawSegment(p, tapir::util::TextFormatId::title, p.muted.Get(), row.title.substr(0, 1),
-                    tile.left + 9.0f * scale, y + 8.0f * scale, 20.0f * scale,
-                    24.0f * scale);
+                              D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    } else {
+        drawKindGlyph(p, row.kind, tile, scale);
     }
 
     const float textX = 68.0f * scale;
-    const float labelW = row.typeLabel.empty()
-                             ? 0.0f
-                             : textWidth(p, tapir::util::TextFormatId::label,
-                                         row.typeLabel, 80.0f * scale, height);
-    const float textW = std::max(1.0f, width - textX - labelW - 32.0f * scale);
-    const float textY = y + 12.0f * scale;
-    const float titleW = drawHighlightedTitle(p, row, textX, textY, textW, 24.0f * scale);
-    if (!row.subtitle.empty() && titleW + 8.0f * scale < textW) {
-        drawSegment(p, tapir::util::TextFormatId::subtitle, p.muted.Get(), row.subtitle,
-                    textX + titleW + 8.0f * scale, textY,
-                    textW - titleW - 8.0f * scale, 24.0f * scale);
+    const float textW = std::max(1.0f, width - textX - 16.0f * scale);
+    drawHighlightedTitle(p, row, textX, y + 6.0f * scale, textW, 20.0f * scale);
+
+    float subtitleW = textW;
+    if (!row.timestampLabel.empty()) {
+        const float stampW = textWidth(p, tapir::util::TextFormatId::label,
+                                        row.timestampLabel, 100.0f * scale,
+                                        16.0f * scale);
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
+                     row.timestampLabel, width - 16.0f * scale - stampW,
+                     y + 26.0f * scale, stampW + scale, 16.0f * scale);
+        subtitleW = std::max(1.0f, textW - stampW - 8.0f * scale);
     }
-    if (!row.typeLabel.empty()) {
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), row.typeLabel,
-                    width - 16.0f * scale - labelW, textY,
-                    labelW + scale, 24.0f * scale);
+    if (!row.subtitle.empty()) {
+        if (row.tailEllipsis) {
+            drawSegmentCustom(p, p.subtitleFormat.Get(), p.mutedSubtle.Get(), row.subtitle,
+                              textX, y + 26.0f * scale, subtitleW, 16.0f * scale,
+                              true, tailDelimiter(row.subtitle));
+        } else {
+            drawSegment(p, tapir::util::TextFormatId::subtitle, p.mutedSubtle.Get(),
+                         row.subtitle, textX, y + 26.0f * scale, subtitleW, 16.0f * scale);
+        }
     }
 }
 
 float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
     const float capHeight = 22.0f * scale;
     const float labelW = textWidth(p, tapir::util::TextFormatId::key, label,
-                                   160.0f * scale, capHeight);
+                                    160.0f * scale, capHeight);
     const float capW = labelW + 12.0f * scale;
     fillRounded(p, D2D1::RectF(x, y, x + capW, y + capHeight), 4.0f * scale, p.surface.Get());
     drawSegment(p, tapir::util::TextFormatId::key, p.foreground.Get(), label,
-                x + 6.0f * scale, y, labelW + scale, capHeight);
+                 x + 6.0f * scale, y, labelW + scale, capHeight);
     return capW;
 }
 
@@ -394,13 +528,13 @@ void drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
     const D2D1_RECT_F card = D2D1::RectF(x, y, x + menuWidth, y + menuHeight);
     fillRounded(p, card, 8.0f * scale, p.surface.Get());
     p.target->DrawRoundedRectangle(D2D1::RoundedRect(card, 8.0f * scale, 8.0f * scale),
-                                   p.muted.Get(), scale);
+                                    p.muted.Get(), scale);
 
     for (std::size_t i = 0; i < count; ++i) {
         const float rowY = y + 6.0f * scale + static_cast<float>(i) * rowHeight;
         const D2D1_RECT_F row = D2D1::RectF(x + 4.0f * scale, rowY,
-                                            x + menuWidth - 4.0f * scale,
-                                            rowY + rowHeight - 2.0f * scale);
+                                             x + menuWidth - 4.0f * scale,
+                                             rowY + rowHeight - 2.0f * scale);
         const bool selected = !empty && menu.rows[i].selected;
         if (selected) {
             fillRounded(p, row, 5.0f * scale, p.selection.Get());
@@ -413,34 +547,39 @@ void drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
         const tapir::util::TextFormatId labelFormat =
             empty ? tapir::util::TextFormatId::subtitle : tapir::util::TextFormatId::title;
         drawSegment(p, labelFormat, p.foreground.Get(), label, x + 20.0f * scale, rowY,
-                    menuWidth - 32.0f * scale, rowHeight - 2.0f * scale);
+                     menuWidth - 32.0f * scale, rowHeight - 2.0f * scale);
     }
 }
 
 void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float width,
-                     float height, float scale) {
+                      float height, float scale) {
     if (width <= 0.0f || height <= 0.0f) return;
 
     p.target->FillRectangle(D2D1::RectF(x, y, x + width, y + height),
-                            p.detailsBackground.Get());
+                             p.detailsBackground.Get());
     p.target->FillRectangle(D2D1::RectF(x, y, x + scale, y + height), p.separator.Get());
 
     const float pad = 16.0f * scale;
     const float contentX = x + pad;
     const float contentW = width - 2.0f * pad;
-    const float contentBottom = y + height - pad;
+    const bool hasFooter = !view.footerType.empty() || !view.footerCharCount.empty() ||
+                           !view.footerCopied.empty();
+    const float footerH = hasFooter ? 24.0f * scale : 0.0f;
+    const float contentBottom = y + height - pad - footerH;
     if (contentW <= 0.0f || contentBottom <= y + pad) return;
 
     p.target->PushAxisAlignedClip(D2D1::RectF(contentX, y + pad,
-                                              contentX + contentW, contentBottom),
-                                  D2D1_ANTIALIAS_MODE_ALIASED);
+                                               contentX + contentW, contentBottom),
+                                   D2D1_ANTIALIAS_MODE_ALIASED);
 
     const float labelH = 20.0f * scale;
     drawSegment(p, tapir::util::TextFormatId::subtitle, p.muted.Get(), view.label,
-                contentX, y + pad, contentW, labelH);
+                 contentX, y + pad, contentW, labelH);
 
     const float textY = y + pad + labelH + 8.0f * scale;
     const float textH = contentBottom - textY;
+    DWRITE_TEXT_METRICS metrics{};
+    bool hasMetrics = false;
     if (textH > 0.0f) {
         bool hasText = false;
         for (const wchar_t ch : view.text) {
@@ -450,55 +589,108 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
             }
         }
         if (hasText) {
-            const bool cacheable = view.text.size() <= kMaxCachedDetailsChars;
-            const CachedLayout* cached = layoutFor(p, tapir::util::TextFormatId::details,
-                                                   view.text, contentW, 1.0e6f, false,
-                                                   cacheable);
+            const CachedLayout* cached = nullptr;
+            if (view.monospace) {
+                cached = customLayout(p, p.detailsMonoFormat.Get(), view.text,
+                                       contentW, 1.0e6f, false);
+            } else {
+                const bool cacheable = view.text.size() <= kMaxCachedDetailsChars;
+                cached = layoutFor(p, tapir::util::TextFormatId::details,
+                                    view.text, contentW, 1.0e6f, false, cacheable);
+            }
             if (cached != nullptr && cached->layout != nullptr) {
-                DWRITE_TEXT_METRICS metrics{};
                 float scroll = view.scrollDip * scale;
                 if (SUCCEEDED(cached->layout->GetMetrics(&metrics))) {
+                    hasMetrics = true;
                     scroll = std::clamp(scroll, 0.0f,
-                                        std::max(0.0f, metrics.height - textH));
+                                         std::max(0.0f, metrics.height - textH));
                 }
                 p.target->DrawTextLayout(D2D1::Point2F(contentX, textY - scroll),
-                                         cached->layout.Get(), p.foreground.Get());
+                                          cached->layout.Get(), p.foreground.Get(),
+                                          D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         } else {
             drawSegment(p, tapir::util::TextFormatId::details, p.muted.Get(), view.emptyLabel,
-                        contentX, textY, contentW, textH, false);
+                         contentX, textY, contentW, textH, false);
         }
     }
 
     p.target->PopAxisAlignedClip();
+
+    if (hasFooter) {
+        const float footerY = y + height - pad - 18.0f * scale;
+        p.target->FillRectangle(D2D1::RectF(contentX, footerY - 4.0f * scale,
+                                             contentX + contentW,
+                                             footerY - 3.0f * scale),
+                                 p.separator.Get());
+        const float third = contentW / 3.0f;
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
+                     contentX, footerY, third, 18.0f * scale);
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCharCount,
+                     contentX + third, footerY, third, 18.0f * scale);
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
+                     contentX + 2.0f * third, footerY, third, 18.0f * scale);
+    }
+
+    if (view.showScrollHint || (hasMetrics && metrics.height > textH + scale)) {
+        const float trackX = x + width - 6.0f * scale;
+        const float trackTop = y + pad + labelH + 8.0f * scale;
+        const float trackH = contentBottom - trackTop;
+        if (trackH > 0.0f) {
+            fillRounded(p, D2D1::RectF(trackX, trackTop, trackX + 2.0f * scale,
+                                        trackTop + trackH), scale, p.separator.Get());
+            const float visible = std::clamp(textH / std::max(metrics.height, textH),
+                                              0.05f, 1.0f);
+            const float thumbH = std::max(8.0f * scale, trackH * visible);
+            const float maxScroll = std::max(scale, metrics.height - textH);
+            const float scroll = std::clamp(view.scrollDip * scale, 0.0f, maxScroll);
+            const float thumbY = trackTop + (trackH - thumbH) * (scroll / maxScroll);
+            fillRounded(p, D2D1::RectF(trackX, thumbY, trackX + 2.0f * scale,
+                                        thumbY + thumbH), scale, p.accent.Get());
+        }
+    }
+}
+
+void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
+                     float x, float capY, float height, float scale) {
+    const float capW = keyCap(p, key, x, capY, scale);
+    const std::wstring_view text = trimLeading(label);
+    if (text.empty()) return;
+    const float labelW = textWidth(p, tapir::util::TextFormatId::label, text,
+                                    120.0f * scale, height);
+    drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), text,
+                 x + capW + 6.0f * scale, capY, labelW + scale, 22.0f * scale);
 }
 
 void drawCommandBar(Impl& p, const CommandBarView& bar, float y, float width,
-                    float height, float scale) {
+                     float height, float scale) {
     p.target->FillRectangle(D2D1::RectF(0.0f, y, width, y + scale), p.surface.Get());
     const float capY = y + (height - 22.0f * scale) * 0.5f;
-    if (bar.filterGlyph != 0) {
+    float left = 16.0f * scale;
+    if (bar.showFilter && bar.filterGlyph != 0) {
         drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(),
-                    std::wstring_view(&bar.filterGlyph, 1), 16.0f * scale, y,
-                    20.0f * scale, height);
+                     std::wstring_view(&bar.filterGlyph, 1), left, y,
+                     20.0f * scale, height);
+        left += 24.0f * scale;
     }
+    const auto blockWidth = [&](std::wstring_view key, std::wstring_view label) {
+        const float capW = textWidth(p, tapir::util::TextFormatId::key, key,
+                                      160.0f * scale, 22.0f * scale) + 12.0f * scale;
+        const float labelW = textWidth(p, tapir::util::TextFormatId::label,
+                                        trimLeading(label), 120.0f * scale, height);
+        return capW + 6.0f * scale + labelW;
+    };
 
     float x = width - 16.0f * scale;
-    if (bar.showMore) {
-        const float labelW = textWidth(p, tapir::util::TextFormatId::label, bar.moreLabel,
-                                       80.0f * scale, height);
-        x -= labelW;
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), bar.moreLabel, x, y,
-                    labelW + scale, height);
-        x -= keyCap(p, bar.moreKey, x, capY, scale);
+    if (bar.showMore && !bar.moreKey.empty()) {
+        x -= blockWidth(bar.moreKey, bar.moreLabel);
+        drawActionBlock(p, bar.moreKey, bar.moreLabel, x, capY, height, scale);
         x -= 12.0f * scale;
     }
-    const float labelW = textWidth(p, tapir::util::TextFormatId::label, bar.primaryLabel,
-                                   80.0f * scale, height);
-    x -= labelW;
-    drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), bar.primaryLabel, x, y,
-                labelW + scale, height);
-    x -= keyCap(p, bar.primaryKey, x, capY, scale);
+    if (!bar.primaryKey.empty()) {
+        x -= blockWidth(bar.primaryKey, bar.primaryLabel);
+        drawActionBlock(p, bar.primaryKey, bar.primaryLabel, x, capY, height, scale);
+    }
 }
 
 } // namespace
@@ -509,7 +701,7 @@ Painter& Painter::operator=(Painter&&) noexcept = default;
 Painter::~Painter() = default;
 
 std::optional<Painter> Painter::create(ComPtr<ID2D1RenderTarget> target,
-                                       const Settings& settings) {
+                                        const Settings& settings) {
     if (!target) return std::nullopt;
 
     auto impl = std::make_unique<Impl>();
@@ -517,7 +709,7 @@ std::optional<Painter> Painter::create(ComPtr<ID2D1RenderTarget> target,
 
     IUnknown* rawWrite = nullptr;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                   &rawWrite)) || rawWrite == nullptr) {
+                                    &rawWrite)) || rawWrite == nullptr) {
         return std::nullopt;
     }
     impl->write.Attach(static_cast<IDWriteFactory*>(rawWrite));
@@ -549,7 +741,7 @@ void Painter::draw(const PaletteView& view) {
     const float scale = static_cast<float>(view.dpi) / 96.0f;
     const float listWidth = view.search.widthDip * scale;
     const bool showDetails = view.details.show && view.details.widthDip > 0.0f &&
-                             view.details.heightDip > 0.0f;
+                              view.details.heightDip > 0.0f;
     const float paneWidth = showDetails ? view.details.widthDip * scale : 0.0f;
     const float width = listWidth + paneWidth;
     const float searchHeight = view.search.heightDip * scale;
@@ -558,8 +750,22 @@ void Painter::draw(const PaletteView& view) {
     const float barHeight = kCommandBarHeightDip * scale;
     const bool listVisible = view.listVisible;
     const float shownRows = view.rowCount > 0 ? static_cast<float>(view.rowCount)
-                                              : (view.showEmptyState ? 1.0f : 0.0f);
-    const float listHeight = listVisible ? headerHeight + shownRows * rowHeight + barHeight : 0.0f;
+                                               : (view.showEmptyState ? 1.0f : 0.0f);
+
+    std::size_t headerCount = 0;
+    if (listVisible && view.sections != nullptr && view.sectionCount > 0) {
+        for (std::size_t i = 0; i < std::min<std::size_t>(view.sectionCount, 2); ++i) {
+            if (view.sections[i].firstRow < view.rowCount ||
+                (view.showEmptyState && i == 0)) {
+                ++headerCount;
+            }
+        }
+    }
+
+    const float listHeight = listVisible
+                                 ? static_cast<float>(headerCount) * headerHeight +
+                                       shownRows * rowHeight + barHeight
+                                 : 0.0f;
     const float contentHeight = searchHeight + listHeight;
     const float height = showDetails ? view.details.heightDip * scale : contentHeight;
     if (width <= 0.0f || height <= 0.0f) return;
@@ -578,20 +784,33 @@ void Painter::draw(const PaletteView& view) {
     drawSearchRow(p, view.search, scale);
     if (listVisible) {
         float y = searchHeight;
-        if (!view.sectionHeader.empty() && view.rowCount > 0) {
-            drawSegment(p, tapir::util::TextFormatId::subtitle, p.muted.Get(),
-                        view.sectionHeader, 28.0f * scale, y,
-                        listWidth - 40.0f * scale, headerHeight);
+        std::wstring upper;
+        const auto drawHeader = [&](std::wstring_view text) {
+            drawSegmentCustom(p, p.sectionFormat.Get(), p.muted.Get(),
+                               uppercase(text, upper), 28.0f * scale,
+                               y + 6.0f * scale, listWidth - 40.0f * scale,
+                               headerHeight - 6.0f * scale, false);
             y += headerHeight;
-        }
+        };
+
         if (view.showEmptyState) {
+            if (headerCount > 0 && view.sections != nullptr && view.sectionCount > 0) {
+                drawHeader(view.sections[0].text);
+            }
             drawSegment(p, tapir::util::TextFormatId::subtitle, p.muted.Get(), view.emptyLabel,
-                        0.0f, y + rowHeight * 0.5f - 10.0f * scale, listWidth, 20.0f * scale);
+                         0.0f, y + rowHeight * 0.5f - 10.0f * scale, listWidth, 20.0f * scale);
             y += rowHeight;
-        }
-        for (std::size_t i = 0; i < view.rowCount; ++i) {
-            drawResultRow(p, view.rows[i], y, listWidth, rowHeight, scale);
-            y += rowHeight;
+        } else {
+            std::size_t nextSection = 0;
+            for (std::size_t i = 0; i < view.rowCount; ++i) {
+                if (view.sections != nullptr && nextSection < headerCount &&
+                    view.sections[nextSection].firstRow == i) {
+                    drawHeader(view.sections[nextSection].text);
+                    ++nextSection;
+                }
+                drawResultRow(p, view.rows[i], y, listWidth, rowHeight, scale);
+                y += rowHeight;
+            }
         }
         drawCommandBar(p, view.commands, y, listWidth, barHeight, scale);
     }
@@ -599,6 +818,16 @@ void Painter::draw(const PaletteView& view) {
         drawDetailsPane(p, view.details, listWidth, 0.0f, paneWidth, height, scale);
     }
     drawMoreMenu(p, view.menu, listWidth, scale);
+
+    // In acrylic mode DWM owns the border, rounded corners, and shadow. An app-drawn
+    // stroke lands on top of DWM's corner clipping and shows up as white dashes along
+    // the top edge, so only draw our config-derived border on the solid fallback path.
+    if (!view.acrylic) {
+        const D2D1_RECT_F frame = D2D1::RectF(0.5f * scale, 0.5f * scale,
+                                               width - 0.5f * scale, height - 0.5f * scale);
+        p.target->DrawRoundedRectangle(
+            D2D1::RoundedRect(frame, 10.0f * scale, 10.0f * scale), p.border.Get(), scale);
+    }
     p.target->EndDraw();
 }
 
