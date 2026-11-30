@@ -74,8 +74,8 @@ TEST_CASE("fuzzy: a missing subsequence is not a match") {
 TEST_CASE("fuzzy: launch count gives a capped additive boost") {
   const Result once = ScoreOne(L"code", L"code", L"code", 1);
   const Result heavy = ScoreOne(L"code", L"code", L"code", 1000);
-  CHECK_EQ(once.score, 329); // 325 + 4*log2(2)
-  CHECK_EQ(heavy.score, 345); // 325 + capped 20
+  CHECK_EQ(once.score, 355); // 325 + 30*log2(2): usage now outweighs exact-match bonuses
+  CHECK_EQ(heavy.score, 595); // 325 + 270 (9 levels), still bounded by the 300 cap
 }
 
 TEST_CASE("fuzzy: vsc ranks Visual Studio Code first") {
@@ -144,13 +144,13 @@ TEST_CASE("fuzzy: an empty query ranks by launch count") {
 
 TEST_CASE("fuzzy: a heavily launched app overtakes a modestly better match") {
   // "xabcd" has a 15-point consecutive-match advantage over "xacbd", but the
-  // capped launch boost (20) lets the frequently launched entry move ahead.
+  // log-scaled launch boost (30 per level, capped at 300) moves the frequent entry ahead.
   const Result frequent = ScoreOne(L"xacbd", L"xacbd", L"ab", 1000);
   const Result structural = ScoreOne(L"xabcd", L"xabcd", L"ab", 0);
-  CHECK_EQ(frequent.score, 37);
+  CHECK_EQ(frequent.score, 287); // 17 base + 270 (9 levels): usage now beats structure
   CHECK_EQ(structural.score, 34);
-  CHECK_EQ(ScoreOne(L"xacbd", L"xacbd", L"ab", 1).score, 21);
-  CHECK_EQ(ScoreOne(L"xacbd", L"xacbd", L"ab", UINT32_MAX).score, 37);
+  CHECK_EQ(ScoreOne(L"xacbd", L"xacbd", L"ab", 1).score, 47); // 17 + 30
+  CHECK_EQ(ScoreOne(L"xacbd", L"xacbd", L"ab", UINT32_MAX).score, 317); // 17 + capped 300
 
   std::array<Entry, 2> entries{{
       {L"xabcd", L"xabcd", {}, 0},
@@ -162,11 +162,11 @@ TEST_CASE("fuzzy: a heavily launched app overtakes a modestly better match") {
   CHECK_EQ(entries[out[1].index].name, L"xabcd");
 }
 
-TEST_CASE("fuzzy: launch boost cannot overtake a clearly superior exact match") {
+TEST_CASE("fuzzy: heavy usage overtakes a clearly superior exact match") {
   const Result exact = ScoreOne(L"ab", L"ab", L"ab", 0);
   const Result frequent = ScoreOne(L"xacbd", L"xacbd", L"ab", UINT32_MAX);
   CHECK_EQ(exact.score, 275);
-  CHECK_EQ(frequent.score, 37);
+  CHECK_EQ(frequent.score, 317); // 17 base + capped 300: usage now beats +200 exact
 
   std::array<Entry, 2> entries{{
       {L"xacbd", L"xacbd", {}, UINT32_MAX},
@@ -174,11 +174,22 @@ TEST_CASE("fuzzy: launch boost cannot overtake a clearly superior exact match") 
   }};
   std::array<Result, 2> out{};
   REQUIRE_EQ(ScoreAll(entries, L"ab", out), 2);
-  CHECK_EQ(entries[out[0].index].name, L"ab");
-  CHECK_EQ(entries[out[1].index].name, L"xacbd");
+  CHECK_EQ(entries[out[0].index].name, L"xacbd"); // usage-first policy flips the exact match
+  CHECK_EQ(entries[out[1].index].name, L"ab");
 }
 
-TEST_CASE("fuzzy: launch count modestly overtakes a better structural match") {
+TEST_CASE("fuzzy: a heavily launched passing match outranks a rare exact match") {
+  std::array<Entry, 2> entries{{
+      {L"xacbd", L"xacbd", {}, 1000},
+      {L"ab", L"ab", {}, 0},
+  }};
+  std::array<Result, 2> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"ab", out), 2);
+  CHECK_EQ(entries[out[0].index].name, L"xacbd"); // 287 vs 275: usage beats exact
+  CHECK_EQ(entries[out[1].index].name, L"ab");
+}
+
+TEST_CASE("fuzzy: launch count overtakes a better structural match") {
   std::array<Entry, 2> entries{{
       {L"xa b", L"xa b", {}, 0},
       {L"xab", L"xab", {}, 7},
@@ -187,7 +198,7 @@ TEST_CASE("fuzzy: launch count modestly overtakes a better structural match") {
   REQUIRE_EQ(ScoreAll(entries, L"ab", out), 2);
   CHECK_EQ(entries[out[0].index].name, L"xab");
   CHECK_EQ(entries[out[1].index].name, L"xa b");
-  CHECK_EQ(out[0].score - out[1].score, 4);
+  CHECK_EQ(out[0].score - out[1].score, 82); // 124 (34 + 90) vs 42: usage now dominates structure
 }
 
 TEST_CASE("fuzzy: vscode ranks Visual Studio Code above scattered matches") {
@@ -380,4 +391,64 @@ TEST_CASE("fuzzy: alias prefix match beats scattered matches") {
   const std::size_t count = ScoreAll(entries, L"chr", out);
   REQUIRE_EQ(count, 3);
   CHECK_EQ(entries[out[0].index].name, L"Google Chrome");
+}
+
+TEST_CASE("fuzzy: vsc ranks a natural multi-word name above spaced initials") {
+  std::array<Entry, 2> entries{{
+      {L"V S C O D E", L"v s c o d e", {}, 0},
+      {L"Visual Studio Code", L"visual studio code", {}, 0},
+  }};
+  std::array<Result, 2> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"vsc", out), 2);
+  CHECK_EQ(entries[out[0].index].name, L"Visual Studio Code");
+  CHECK_EQ(entries[out[1].index].name, L"V S C O D E");
+  CHECK_GT(out[0].score, out[1].score);
+  // Spaced initials pay for three unmatched words; the natural name matches all three.
+  CHECK_EQ(out[0].score, 52);
+  CHECK_EQ(out[1].score, 48);
+}
+
+TEST_CASE("fuzzy: vsc still filters the long VLC cache entry") {
+  std::array<Entry, 2> entries{{
+      {L"VLC media player - reset preferences and cache files",
+       L"vlc media player - reset preferences and cache files", {}, 0},
+      {L"Visual Studio Code", L"visual studio code", {}, 0},
+  }};
+  std::array<Result, 2> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"vsc", out), 1);
+  CHECK_EQ(entries[out[0].index].name, L"Visual Studio Code");
+}
+
+TEST_CASE("fuzzy: a dominant alias match suppresses name highlights") {
+  const Entry entry{L"Google Chrome", L"google chrome", L"chr", 0};
+  Result result;
+  REQUIRE(tapir::fuzzy::Score(entry, L"chr", result));
+  CHECK(result.viaAlias);
+  CHECK_EQ(result.matchedCount, 0);
+
+  const Entry plain{L"Google Chrome", L"google chrome", {}, 0};
+  Result plainResult;
+  REQUIRE(tapir::fuzzy::Score(plain, L"chr", plainResult));
+  CHECK_FALSE(plainResult.viaAlias);
+  REQUIRE_EQ(plainResult.matchedCount, 3);
+  CHECK_EQ(plainResult.matched[0], 7);
+  CHECK_EQ(plainResult.matched[1], 8);
+  CHECK_EQ(plainResult.matched[2], 9);
+}
+
+TEST_CASE("fuzzy: a name match keeps its highlight positions") {
+  const Result r = ScoreOne(L"Visual Studio Code", L"visual studio code", L"vsc");
+  CHECK_FALSE(r.viaAlias);
+  REQUIRE_EQ(r.matchedCount, 3);
+  CHECK_EQ(r.matched[0], 0);
+  CHECK_EQ(r.matched[1], 7);
+  CHECK_EQ(r.matched[2], 14);
+}
+
+TEST_CASE("fuzzy: a non-dominant alias bonus keeps name highlights") {
+  const Entry entry{L"chr", L"chr", L"chrome", 0};
+  Result result;
+  REQUIRE(tapir::fuzzy::Score(entry, L"chr", result));
+  CHECK_FALSE(result.viaAlias);
+  CHECK_EQ(result.matchedCount, 3);
 }
