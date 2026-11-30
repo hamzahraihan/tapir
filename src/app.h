@@ -61,6 +61,10 @@ struct AppState {
     anim::Timeline showAnimation;
     bool showTimerActive = false;
     POINT showFinalPos{};
+    anim::Timeline selectionAnimation;
+    bool selectionTimerActive = false;
+    std::size_t selectionFromRow = 0;
+    std::size_t selectionToRow = 0;
     anim::Timeline compactAnimation;
     bool compactTimerActive = false;
     int compactFromHeightDip = 0;
