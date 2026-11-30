@@ -55,6 +55,34 @@ bool needsEmptyState(bool visible, std::size_t rowCount) noexcept {
   return visible && rowCount == 0;
 }
 
+bool resultRowHitTestAllowed(bool moreMenuOpen, bool listVisible) noexcept {
+  return !moreMenuOpen && listVisible;
+}
+
+int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
+                       float searchHeightDip, float menuRowHeightDip) noexcept {
+  constexpr float kMenuLeftDip = 16.0f;
+  constexpr float kMenuTopGapDip = 8.0f;
+  constexpr float kMenuRowPaddingDip = 6.0f;
+  constexpr float kMenuMaxWidthDip = 260.0f;
+  constexpr float kMenuCardSidePaddingDip = 16.0f;
+  constexpr float kMenuRowInsetDip = 4.0f;
+  constexpr float kMenuRowBottomInsetDip = 2.0f;
+  if (rowCount == 0 || rowCount > 8) return -1;
+  const float menuWidth = std::min(kMenuMaxWidthDip, listWidthDip - kMenuCardSidePaddingDip);
+  const float left = kMenuLeftDip + kMenuRowInsetDip;
+  const float right = kMenuLeftDip + menuWidth - kMenuRowInsetDip;
+  if (xDip < left || xDip >= right) return -1;
+  const float top = searchHeightDip + kMenuTopGapDip + kMenuRowPaddingDip;
+  for (std::size_t i = 0; i < rowCount; ++i) {
+    const float rowTop = top + static_cast<float>(i) * menuRowHeightDip;
+    if (yDip >= rowTop && yDip < rowTop + menuRowHeightDip - kMenuRowBottomInsetDip) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept {
   if (query.empty()) return {};
   std::size_t last = 0;

@@ -30,6 +30,10 @@ EnterAction enterAction(bool appsMode, bool shift) noexcept;
 bool hasVisibleQuery(std::wstring_view query) noexcept;
 bool listVisible(bool compact, bool appsMode, std::wstring_view query) noexcept;
 bool needsEmptyState(bool visible, std::size_t rowCount) noexcept;
+// Gates result-row hit-testing while the More menu or compact-collapsed list is not showing rows.
+bool resultRowHitTestAllowed(bool moreMenuOpen, bool listVisible) noexcept;
+int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
+                       float searchHeightDip, float menuRowHeightDip) noexcept;
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept;
 bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexcept;
 int interpolateHeight(int fromDip, int toDip, float progress) noexcept;
