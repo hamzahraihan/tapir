@@ -21,7 +21,9 @@ using tapir::popup::motionAllowed;
 using tapir::popup::MoreAction;
 using tapir::popup::MoreItem;
 using tapir::popup::moreActions;
+using tapir::popup::moreMenuRowAtPoint;
 using tapir::popup::needsEmptyState;
+using tapir::popup::resultRowHitTestAllowed;
 using tapir::popup::tryAcceptGhost;
 
 }  // namespace
@@ -183,6 +185,26 @@ TEST_CASE("non-matching query yields zero actions in both modes") {
     MoreItem out[4]{};
     CHECK_EQ(filterMoreActions(true, L"zzz", out), 0U);
     CHECK_EQ(filterMoreActions(false, L"zzz", out), 0U);
+}
+
+TEST_CASE("result-row hit-testing is disabled while the More menu is open") {
+    CHECK_FALSE(resultRowHitTestAllowed(true, true));
+    CHECK_FALSE(resultRowHitTestAllowed(true, false));
+}
+
+TEST_CASE("result-row hit-testing follows list visibility when the menu is closed") {
+    CHECK(resultRowHitTestAllowed(false, true));
+    CHECK_FALSE(resultRowHitTestAllowed(false, false));
+}
+
+TEST_CASE("more-menu hit-testing maps menu geometry to action rows") {
+    constexpr float search = 62.0f;
+    constexpr float row = 36.0f;
+    constexpr float width = 680.0f;
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 4, search, row), 0);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 50.0f, width, 4, search, row), 1);
+    CHECK_EQ(moreMenuRowAtPoint(600.0f, search + 14.0f, width, 4, search, row), -1);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 0, search, row), -1);
 }
 
 TEST_CASE("filterMoreActions caps output at the span size") {
