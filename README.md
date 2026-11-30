@@ -5,7 +5,7 @@
 <h1 align="center">tapir</h1>
 
 <p align="center">
-  [![Latest release](https://img.shields.io/github/v/release/hamzahraihan/tapir)](https://github.com/hamzahraihan/tapir/releases/latest)
+  ![Latest release](https://img.shields.io/github/v/release/hamzahraihan/tapir)](https://github.com/hamzahraihan/tapir/releases/latest)
   ![Windows](https://img.shields.io/badge/Windows-10%20and%2011-0078D6?logo=windows&logoColor=white)
   ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
 </p>
