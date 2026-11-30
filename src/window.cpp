@@ -11,6 +11,7 @@
 #include "hotkey.h"
 #include "icons.h"
 #include "index.h"
+#include "index_watch_logic.h"
 #include "paste_flow.h"
 #include "popup_logic.h"
 #include "render.h"
@@ -42,6 +43,7 @@ namespace {
 
 using tapir::kIndexReadyMessage;
 using tapir::kProfileMessage;
+using tapir::kStartMenuChangedMessage;
 
 bool motionAllowed(const AppState& app) noexcept;
 void snapShow(AppState& app);
@@ -447,6 +449,7 @@ constexpr UINT_PTR kSelectionTimerId = 6;
 constexpr UINT_PTR kReloadTimerId = 3;
 constexpr UINT_PTR kHistorySaveTimerId = 4;
 constexpr UINT_PTR kTrimTimerId = 5;
+constexpr UINT_PTR kIndexRebuildTimerId = 7;
 constexpr UINT kFrameIntervalMs = 16;
 constexpr UINT kReloadDebounceMs = 300;
 constexpr UINT kHistorySaveDebounceMs = 500;
@@ -1392,6 +1395,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             app->historySaveTimerActive = false;
             flushHistory(*app);
         }
+        else if (app && wParam == kIndexRebuildTimerId) {
+            KillTimer(hwnd, kIndexRebuildTimerId);
+            app->indexRebuildTimerActive = false;
+            if (!app->demoMode && app->appIndex != nullptr) {
+                app->appIndex->Refresh(app->settings, app->popup, kIndexReadyMessage);
+            }
+        }
         else if (wParam == kTrimTimerId) {
             EmptyWorkingSet(GetCurrentProcess());
         }
@@ -1400,6 +1410,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app && !app->demoMode && app->popup != nullptr) {
             KillTimer(hwnd, kReloadTimerId);
             SetTimer(hwnd, kReloadTimerId, kReloadDebounceMs, nullptr);
+        }
+        return 0;
+    case kStartMenuChangedMessage:
+        if (app && !app->demoMode && app->popup != nullptr) {
+            KillTimer(hwnd, kIndexRebuildTimerId);
+            SetTimer(hwnd, kIndexRebuildTimerId,
+                     tapir::indexwatch::kIndexRebuildDebounceMs, nullptr);
+            app->indexRebuildTimerActive = true;
         }
         return 0;
     case kIndexReadyMessage:
@@ -1636,7 +1654,12 @@ void destroy(AppState& app) {
     settings::close();
     if (!app.demoMode) tray::destroy();
     if (app.popup != nullptr) {
+        KillTimer(app.popup, kIndexRebuildTimerId);
         if (!app.demoMode) ::RemoveClipboardFormatListener(app.popup);
+        if (app.startMenuWatcher != nullptr) {
+            app.startMenuWatcher->stop();
+            app.startMenuWatcher.reset();
+        }
         DestroyWindow(app.popup);
         app.popup = nullptr;
     }

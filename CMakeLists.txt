@@ -65,6 +65,8 @@ add_executable(${APP_NAME} WIN32
   src/index.h
   src/index_cache.cpp
   src/index_cache.h
+  src/index_watch_logic.cpp
+  src/index_watch_logic.h
   src/input.cpp
   src/input.h
   src/launches.cpp
@@ -79,6 +81,8 @@ add_executable(${APP_NAME} WIN32
   src/settings_ui.h
   src/tray.cpp
   src/tray.h
+  src/update_check.cpp
+  src/update_check.h
   src/window.cpp
   src/window.h
   src/util/config_path.cpp
@@ -89,8 +93,12 @@ add_executable(${APP_NAME} WIN32
   src/util/monitor_policy.h
   src/util/placement.cpp
   src/util/placement.h
+  src/util/start_menu_watcher.cpp
+  src/util/start_menu_watcher.h
   src/util/startup.cpp
   src/util/startup.h
+  src/util/update_manifest.cpp
+  src/util/update_manifest.h
   ${CMAKE_CURRENT_BINARY_DIR}/app.rc
 )
 target_include_directories(${APP_NAME} PRIVATE src third_party)
@@ -120,12 +128,15 @@ if(TAPIR_BUILD_TESTS)
     tests/fuzzy.test.cpp
     tests/icon_cache.test.cpp
     tests/index_cache.test.cpp
+    tests/index_watch_logic.test.cpp
     tests/launches.test.cpp
     tests/popup_logic.test.cpp
     tests/paste_flow.test.cpp
     tests/details_layout.test.cpp
     tests/monitor_policy.test.cpp
     tests/startup.test.cpp
+    tests/update_check.test.cpp
+    tests/update_manifest.test.cpp
     src/anim.cpp
     src/clipboard.cpp
     src/config.cpp
@@ -138,6 +149,8 @@ if(TAPIR_BUILD_TESTS)
     src/hotkey.cpp
     src/index_cache.cpp
     src/index_cache.h
+    src/index_watch_logic.cpp
+    src/index_watch_logic.h
     src/input.cpp
     src/launches.cpp
     src/paste_flow.cpp
@@ -148,6 +161,10 @@ if(TAPIR_BUILD_TESTS)
     src/util/monitor_policy.cpp
     src/util/placement.cpp
     src/util/startup.cpp
+    src/util/update_manifest.cpp
+    src/util/update_manifest.h
+    src/update_check.cpp
+    src/update_check.h
   )
   target_include_directories(tapir_tests PRIVATE src third_party/doctest third_party)
   target_link_libraries(tapir_tests PRIVATE user32 advapi32)

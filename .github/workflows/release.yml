@@ -39,6 +39,41 @@ jobs:
             "version=" >> $env:GITHUB_OUTPUT
           }
 
+      - name: Generate update manifest
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force 'build\Release' | Out-Null
+          $manifest = 'build\Release\update.toml'
+          if (-not $env:APP_VERSION) {
+            # Keep an empty file so the installer's [Files] entry still resolves.
+            Set-Content -LiteralPath $manifest -Value '' -NoNewline -Encoding utf8
+            return
+          }
+          $version = $env:APP_VERSION -replace '"', '\"'
+          $lines = @(
+            '[update]'
+            'version = "{0}"' -f $version
+            'url = "https://github.com/hamzahraihan/tapir/releases/latest"'
+            'notes = ""'
+          )
+          Set-Content -LiteralPath $manifest -Value $lines -Encoding utf8
+
+      - name: Verify app version constant
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if (-not $env:APP_VERSION) { return }
+          $source = Get-Content -Raw 'src\constants.h'
+          if ($source -notmatch 'kAppVersion\s*=\s*L"([^"]+)"') {
+            throw 'src/constants.h has no kAppVersion constant.'
+          }
+          if ($Matches[1] -ne $env:APP_VERSION) {
+            throw "kAppVersion ($($Matches[1])) does not match release version $($env:APP_VERSION)."
+          }
+
       - name: Configure
         shell: pwsh
         run: |
@@ -88,6 +123,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item 'installer\Output\tapir-setup.exe' 'dist\'
           Copy-Item 'build\Release\tapir.exe' 'dist\'
+          Copy-Item 'build\Release\update.toml' 'dist\'
 
       - uses: actions/upload-artifact@v7
         with:
@@ -121,8 +157,8 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/tapir-setup.exe dist/tapir.exe --clobber
+            gh release upload "$RELEASE_TAG" dist/tapir-setup.exe dist/tapir.exe dist/update.toml --clobber
           else
-            gh release create "$RELEASE_TAG" dist/tapir-setup.exe dist/tapir.exe \
+            gh release create "$RELEASE_TAG" dist/tapir-setup.exe dist/tapir.exe dist/update.toml \
               --title "tapir $RELEASE_TAG" --generate-notes --verify-tag
           fi

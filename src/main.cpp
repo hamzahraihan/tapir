@@ -1,6 +1,8 @@
 #include "app.h"
 #include "clipboard.h"
 #include "constants.h"
+#include "diagnostics.h"
+#include "util/config_path.h"
 #include "util/history_store.h"
 #include "util/startup.h"
 #include "hotkey.h"
@@ -107,6 +109,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         tapir::window::show(app);
     } else {
         app.appIndex->Start(app.settings, app.popup, tapir::kIndexReadyMessage);
+        app.startMenuWatcher = std::make_unique<tapir::util::StartMenuWatcher>();
+        if (!app.startMenuWatcher->start(tapir::index::StartMenuDirectories())) {
+            tapir::diagnostics::append(tapir::util::config::logPath(),
+                                       "warning: start menu change watcher unavailable\n");
+        }
         const std::wstring& hotkeyText = app.settings.general.hotkey;
         const auto combo = tapir::hotkey::parse(hotkeyText);
         if (!combo.has_value() ||
@@ -121,10 +128,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     bool running = true;
     while (running) {
-        HANDLE waits[2] = {nullptr, nullptr};
+        HANDLE waits[4] = {nullptr, nullptr, nullptr, nullptr};
         DWORD count = 0;
         if (showEvent != nullptr) waits[count++] = showEvent;
         if (app.configWatcher.handle() != nullptr) waits[count++] = app.configWatcher.handle();
+        if (app.startMenuWatcher != nullptr) {
+            for (HANDLE handle : app.startMenuWatcher->waitHandles()) {
+                if (count < 4) waits[count++] = handle;
+            }
+        }
         const DWORD result = MsgWaitForMultipleObjects(count, waits, FALSE, INFINITE, QS_ALLINPUT);
 
         if (result >= WAIT_OBJECT_0 && result < WAIT_OBJECT_0 + count) {
@@ -132,6 +144,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             if (signalled == app.configWatcher.handle()) {
                 app.configWatcher.acknowledge();
                 PostMessageW(app.popup, tapir::kSettingsChangedMessage, 0, 0);
+            } else if (app.startMenuWatcher != nullptr &&
+                       app.startMenuWatcher->ownsHandle(signalled)) {
+                if (app.startMenuWatcher->acknowledge(signalled)) {
+                    PostMessageW(app.popup, tapir::kStartMenuChangedMessage, 0, 0);
+                }
             } else {
                 app.previous = GetForegroundWindow();
                 tapir::window::show(app);

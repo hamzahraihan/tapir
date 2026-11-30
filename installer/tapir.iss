@@ -39,6 +39,7 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 
 [Files]
 Source: "..\build\Release\tapir.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\update.toml"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\tapir"; Filename: "{app}\tapir.exe"

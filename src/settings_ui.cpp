@@ -3,10 +3,13 @@
 #include "constants.h"
 #include "hotkey.h"
 #include "themes.h"
+#include "update_check.h"
+#include "util/update_manifest.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
 #include <wrl/client.h>
@@ -24,6 +27,7 @@ namespace tapir::settings {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+using tapir::util::updatemanifest::kReleasesUrl;
 
 enum class Kind { Bool, Int, Float, Text, Hotkey, Color, Cycle, List };
 
@@ -71,6 +75,7 @@ constexpr int kTabCount = static_cast<int>(std::size(kTabs));
 constexpr int kFocusTabs = -1;
 constexpr int kFocusOk = -2;
 constexpr int kFocusCancel = -3;
+constexpr int kHoverReleases = -4;
 constexpr float kRowHeight = 30.0f;
 constexpr float kRowGap = 3.0f;
 
@@ -89,6 +94,9 @@ struct State {
     bool closing = false;
     unsigned dpi = 96;
     std::wstring error;
+    std::wstring versionText;
+    std::wstring updateStatusText;
+    std::wstring url;
 
     ComPtr<ID2D1Factory> factory;
     ComPtr<ID2D1HwndRenderTarget> target;
@@ -389,6 +397,16 @@ D2D1_RECT_F rowRect(const Layout& layout, int row) {
                        y + kRowHeight);
 }
 
+D2D1_RECT_F releasesRect(const Layout& layout, int tab) {
+    const float y = layout.contentY + 44.0f +
+                    rowCount(tab) * (kRowHeight + kRowGap) + 8.0f;
+    return D2D1::RectF(layout.contentX, y + 50.0f, layout.contentX + 180.0f, y + 80.0f);
+}
+
+bool releasesVisible(const Layout& layout, const D2D1_RECT_F& rect) {
+    return rect.bottom <= layout.footerY - 8.0f;
+}
+
 int fieldAtPoint(State& state, float x, float y, const Layout& layout) {
     int row = 0;
     for (int i = 0; i < kFieldCount; ++i) {
@@ -550,6 +568,24 @@ void draw(State& state) {
             break;
         }
         }
+    }
+
+    const D2D1_RECT_F releases = releasesRect(lay, state.tab);
+    if (releasesVisible(lay, releases)) {
+        const float infoY = releases.top - 50.0f;
+        drawText(state.target.Get(), state.valueFormat.Get(), state.versionText,
+                 D2D1::RectF(lay.contentX, infoY, lay.contentX + lay.contentWidth,
+                             infoY + 20.0f),
+                 textBrush.Get());
+        drawText(state.target.Get(), state.smallFormat.Get(), state.updateStatusText,
+                 D2D1::RectF(lay.contentX, infoY + 22.0f, lay.contentX + lay.contentWidth,
+                             infoY + 42.0f),
+                 mutedBrush.Get());
+        const bool hovered = state.hover == kHoverReleases;
+        state.target->FillRoundedRectangle(D2D1::RoundedRect(releases, 5.0f, 5.0f),
+                                           hovered ? accentBrush.Get() : surfaceBrush.Get());
+        drawText(state.target.Get(), state.valueFormat.Get(), L"Open releases page", releases,
+                 hovered ? backgroundBrush.Get() : textBrush.Get());
     }
 
     drawText(state.target.Get(), state.smallFormat.Get(), state.error,
@@ -990,6 +1026,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                         static_cast<float>(state->dpi);
         const float y = static_cast<float>(GET_Y_LPARAM(lParam)) * 96.0f /
                         static_cast<float>(state->dpi);
+        const D2D1_RECT_F releases = releasesRect(lay, state->tab);
+        if (releasesVisible(lay, releases) && x >= releases.left && x <= releases.right &&
+            y >= releases.top && y <= releases.bottom) {
+            ShellExecuteW(nullptr, L"open", state->url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
+        }
         if (y >= lay.footerY && y <= lay.footerY + 32.0f) {
             if (x >= lay.width - 88.0f && x <= lay.width - 16.0f) {
                 accept(*state);
@@ -1053,6 +1095,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         else {
             const int field = fieldAtPoint(*state, x, y, lay);
             if (field >= 0) hover = field;
+            else {
+                const D2D1_RECT_F releases = releasesRect(lay, state->tab);
+                if (releasesVisible(lay, releases) && x >= releases.left &&
+                    x <= releases.right && y >= releases.top && y <= releases.bottom) {
+                    hover = kHoverReleases;
+                }
+            }
         }
         if (hover != state->hover) {
             state->hover = hover;
@@ -1113,6 +1162,15 @@ bool open(HWND parent, const Settings& current, DoneCallback done) {
     state.done = done;
     state.draft = current;
     initializeValues(state);
+
+    const auto manifest = tapir::util::updatemanifest::load();
+    const std::wstring_view available =
+        manifest ? std::wstring_view(manifest->version) : std::wstring_view{};
+    const tapir::update::Status status = tapir::update::evaluate(tapir::kAppVersion, available);
+    state.versionText = L"Version " + std::wstring(tapir::kAppVersion);
+    state.updateStatusText = tapir::update::statusText(status, available);
+    state.url = manifest ? std::wstring(manifest->url) : std::wstring(kReleasesUrl);
+
     state.dpi = dpiForCursorMonitor();
 
     const float scale = static_cast<float>(state.dpi) / 96.0f;

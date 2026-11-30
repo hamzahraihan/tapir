@@ -17,6 +17,7 @@
 #include "input.h"
 #include "popup_logic.h"
 #include "util/latency_probe.h"
+#include "util/start_menu_watcher.h"
 
 namespace tapir {
 
@@ -36,6 +37,7 @@ inline constexpr std::size_t kMaxMoreActions = 4;
 inline constexpr unsigned int kIndexReadyMessage = WM_APP + 1;
 inline constexpr unsigned int kSettingsChangedMessage = WM_APP + 2;
 inline constexpr UINT kProfileMessage = WM_APP + 5;
+inline constexpr unsigned int kStartMenuChangedMessage = WM_APP + 7;
 
 struct AppState {
     ~AppState();
@@ -71,6 +73,8 @@ struct AppState {
     int compactToHeightDip = 0;
 
     std::unique_ptr<index::Index> appIndex;
+    std::unique_ptr<util::StartMenuWatcher> startMenuWatcher;
+    bool indexRebuildTimerActive = false;
     std::shared_ptr<const index::Snapshot> snapshot;
     std::unique_ptr<clipboard::History> clipboard;
     std::uint64_t clipboardRevision = 0;

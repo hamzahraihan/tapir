@@ -1,0 +1,41 @@
+#include "index_watch_logic.h"
+
+namespace tapir::indexwatch {
+namespace {
+
+constexpr wchar_t AsciiLower(wchar_t c) noexcept {
+  return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c;
+}
+
+}  // namespace
+
+bool isShortcutName(std::wstring_view name) noexcept {
+  if (name.size() < 4) return false;
+  const std::wstring_view ext = name.substr(name.size() - 4);
+  return AsciiLower(ext[0]) == L'.' && AsciiLower(ext[1]) == L'l' &&
+         AsciiLower(ext[2]) == L'n' && AsciiLower(ext[3]) == L'k';
+}
+
+bool isRelevantChange(const FileChange& change) noexcept {
+  switch (change.action) {
+    case ChangeAction::Added:
+    case ChangeAction::Removed:
+    case ChangeAction::Modified:
+    case ChangeAction::RenamedOld:
+    case ChangeAction::RenamedNew:
+      return isShortcutName(change.name);
+    case ChangeAction::Other:
+      return false;
+  }
+  return false;
+}
+
+bool needsRebuild(std::span<const FileChange> changes, bool bufferOverflow) noexcept {
+  if (bufferOverflow) return true;
+  for (const FileChange& change : changes) {
+    if (isRelevantChange(change)) return true;
+  }
+  return false;
+}
+
+}  // namespace tapir::indexwatch

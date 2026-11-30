@@ -1,5 +1,6 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -53,6 +54,10 @@ inline std::wstring_view AliasFor(std::wstring_view name) noexcept {
   return {};
 }
 
+// The exact Start Menu folders the index enumerates. Resolves both the
+// per-user and all-users Programs folders, drops empty paths and duplicates.
+std::vector<std::wstring> StartMenuDirectories();
+
 struct App {
   std::wstring name;
   std::wstring key;
@@ -82,6 +87,8 @@ class Index {
              unsigned int notifyMessage);
   void Restart(const tapir::Settings& settings, HWND notifyWindow,
                unsigned int notifyMessage);
+  void Refresh(const tapir::Settings& settings, HWND notifyWindow,
+               unsigned int notifyMessage);
   void LoadCached();
   void LoadDemo();
   bool Ready() const;
@@ -104,6 +111,16 @@ class Index {
   std::wstring LaunchesPath() const;
   void LoadLaunches();
   void PersistLaunches();
+
+  std::thread refreshWorker_;
+  std::mutex refreshMutex_;
+  std::condition_variable refreshCv_;
+  bool refreshPending_ = false;
+  bool refreshStop_ = false;
+  tapir::Settings refreshSettings_;
+  HWND refreshNotifyWindow_ = nullptr;
+  unsigned int refreshNotifyMessage_ = 0;
+  void RefreshWorker();
 };
 
 }  // namespace tapir::index

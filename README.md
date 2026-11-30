@@ -49,6 +49,12 @@ The popup starts hidden. Press `Ctrl+Space` to show it and press `Ctrl+Space` ag
 
 Startup is off by default. To turn it on, set `start_with_windows = true` in `[general]`. tapir then writes an HKCU `Run` value named `tapir` that points at the executable. Setting the key back to `false` removes the value.
 
+### Update information
+
+Settings shows the installed version and whether a newer version is advertised in `update.toml`, a small manifest placed next to `tapir.exe`. Every release ships `update.toml`, and the installer copies it into the install directory beside the executable. The **Open releases page** button opens the releases page in your default browser.
+
+The check is entirely offline: tapir reads the local manifest and compares its version with the version compiled into the app. tapir itself makes no network requests and never downloads anything. If `update.toml` is missing or invalid, Settings says no update information is available.
+
 ## Two features
 
 **Apps** - Type to filter apps from the shell AppsFolder and Start Menu shortcuts. Matching characters are highlighted, frequently launched apps float up, and `Enter` launches the selection. Icons load only for visible rows.
@@ -181,7 +187,7 @@ To build the optional installer, install Inno Setup 6 and run `ISCC.exe installe
 
 ## Release
 
-Push a tag such as `v0.1.0`, or run the `CI and Release` workflow manually with an existing tag. The workflow builds Release, runs the tests, compiles the installer, and publishes `tapir-setup.exe` and `tapir.exe` on the GitHub release. The tag without the leading `v` becomes the installer version.
+Push a tag such as `v0.1.0`, or run the `CI and Release` workflow manually with an existing tag. The workflow builds Release, runs the tests, compiles the installer, and publishes `tapir-setup.exe`, `tapir.exe`, and `update.toml` on the GitHub release. The tag without the leading `v` becomes the installer version and the version written into `update.toml`.
 
 ## Manual checks
 

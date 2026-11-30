@@ -276,17 +276,9 @@ void AddShortcut(const std::wstring& path, std::vector<App>& apps,
 void CollectStartMenu(std::vector<App>& apps,
                        std::unordered_set<std::wstring>& seen,
                        std::unordered_set<std::wstring>& seenNames) {
-  const KNOWNFOLDERID* folders[] = {&FOLDERID_Programs,
-                                    &FOLDERID_CommonPrograms};
-  for (const KNOWNFOLDERID* folder : folders) {
-    PWSTR rawPath = nullptr;
-    if (FAILED(::SHGetKnownFolderPath(*folder, KF_FLAG_DEFAULT, nullptr,
-                                      &rawPath))) {
-      continue;
-    }
-    CoTaskString path(rawPath);
+  for (const std::wstring& directory : StartMenuDirectories()) {
     std::vector<std::wstring> links;
-    FindLinks(path.get(), links);
+    FindLinks(directory, links);
     for (const std::wstring& link : links) AddShortcut(link, apps, seen, seenNames);
   }
 }
@@ -427,11 +419,37 @@ void Persist(const Snapshot& snapshot) {
 
 }  // namespace
 
+std::vector<std::wstring> StartMenuDirectories() {
+  const KNOWNFOLDERID* folders[] = {&FOLDERID_Programs,
+                                    &FOLDERID_CommonPrograms};
+  std::vector<std::wstring> directories;
+  directories.reserve(2);
+  std::unordered_set<std::wstring> seen;
+  for (const KNOWNFOLDERID* folder : folders) {
+    PWSTR rawPath = nullptr;
+    if (FAILED(::SHGetKnownFolderPath(*folder, KF_FLAG_DEFAULT, nullptr,
+                                      &rawPath))) {
+      continue;
+    }
+    CoTaskString path(rawPath);
+    if (path.get() == nullptr || path.get()[0] == L'\0') continue;
+    const std::wstring directory(path.get());
+    if (seen.insert(Lower(directory)).second) directories.push_back(directory);
+  }
+  return directories;
+}
+
 Index::Index() = default;
 
 Index::~Index() {
+  {
+    std::lock_guard<std::mutex> lock(refreshMutex_);
+    refreshStop_ = true;
+  }
+  refreshCv_.notify_all();
   if (restartThread_.joinable()) restartThread_.join();
   if (worker_.joinable()) worker_.join();
+  if (refreshWorker_.joinable()) refreshWorker_.join();
 }
 
 void Index::LoadCached() {
@@ -507,6 +525,52 @@ void Index::Restart(const tapir::Settings& settings, HWND notifyWindow,
     if (worker_.joinable()) worker_.join();
     Start(settings, notifyWindow, notifyMessage);
   });
+}
+
+void Index::Refresh(const tapir::Settings& settings, HWND notifyWindow,
+                    unsigned int notifyMessage) {
+  {
+    std::lock_guard<std::mutex> lock(refreshMutex_);
+    if (refreshStop_) return;
+    refreshSettings_ = settings;
+    refreshNotifyWindow_ = notifyWindow;
+    refreshNotifyMessage_ = notifyMessage;
+    refreshPending_ = true;
+    if (!refreshWorker_.joinable()) {
+      refreshWorker_ = std::thread([this] { RefreshWorker(); });
+    }
+  }
+  refreshCv_.notify_one();
+}
+
+void Index::RefreshWorker() {
+  ComInitializer com;
+  std::unique_lock<std::mutex> lock(refreshMutex_);
+  for (;;) {
+    refreshCv_.wait(lock, [this] { return refreshStop_ || refreshPending_; });
+    if (refreshStop_) break;
+    refreshPending_ = false;
+    const tapir::Settings settings = refreshSettings_;
+    const HWND notifyWindow = refreshNotifyWindow_;
+    const unsigned int notifyMessage = refreshNotifyMessage_;
+    tapir::launches::Table tableCopy;
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      tableCopy = launchTable_;
+    }
+    lock.unlock();
+    ConfigDir();
+    std::shared_ptr<const Snapshot> built = BuildSnapshot(settings, tableCopy);
+    Persist(*built);
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      snapshot_ = std::move(built);
+    }
+    if (notifyWindow != nullptr) {
+      ::PostMessageW(notifyWindow, notifyMessage, 0, 0);
+    }
+    lock.lock();
+  }
 }
 
 std::shared_ptr<const Snapshot> Index::Current() const {
