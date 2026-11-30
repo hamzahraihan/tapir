@@ -15,6 +15,8 @@ namespace {
 
 constexpr const wchar_t* kClassName = L"tapir-backdrop";
 
+bool g_systemBackdropActive = false;
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
@@ -99,7 +101,12 @@ void position(Backdrop& backdrop, const RECT& rect) {
 }
 
 void setVisible(Backdrop& backdrop, bool visible) {
-    ShowWindow(backdrop.hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(backdrop.hwnd,
+               visible && !g_systemBackdropActive ? SW_SHOWNOACTIVATE : SW_HIDE);
+}
+
+void setSystemBackdropActive(bool active) {
+    g_systemBackdropActive = active;
 }
 
 } // namespace tapir::backdrop

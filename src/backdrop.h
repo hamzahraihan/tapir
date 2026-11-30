@@ -27,4 +27,8 @@ std::unique_ptr<Backdrop> create(HWND popup);
 void position(Backdrop& backdrop, const RECT& rect);
 void setVisible(Backdrop& backdrop, bool visible);
 
+// Called by gfx after attempting DWMWA_SYSTEMBACKDROP_TYPE. When a system
+// backdrop is active the custom blur stays hidden so the two never stack.
+void setSystemBackdropActive(bool active);
+
 } // namespace tapir::backdrop
