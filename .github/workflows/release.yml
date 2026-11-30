@@ -58,6 +58,12 @@ jobs:
           & .\build\Release\tapir_tests.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Check UI glyphs
+        shell: pwsh
+        run: |
+          ./tools/check-ui-glyphs.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Install Inno Setup
         shell: pwsh
         run: |
