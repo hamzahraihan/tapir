@@ -21,10 +21,12 @@ constexpr int kExact = 200;
 constexpr int kPrefix = 100;
 constexpr int kAliasExact = 150;
 constexpr int kAliasPrefix = 70;
-constexpr int kLaunchCap = 20;
+constexpr int kLaunchCap = 300;
 constexpr int kMinScore = 30;
 constexpr int kSparsePenaltyPerChar = -4;
 constexpr int kMaxWordStartTotal = 50;
+constexpr int kUnmatchedWordPenalty = -20;
+constexpr int kMaxUnmatchedWordPenalty = -60;
 
 bool IsSeparator(char16_t c) noexcept {
   return c == L' ' || c == L'-' || c == L'_' || c == L'.';
@@ -45,7 +47,7 @@ bool IsWordStart(std::wstring_view name, std::size_t i) noexcept {
 int LaunchBoost(std::uint32_t launchCount) noexcept {
   if (launchCount == 0) return 0;
   const auto levels = std::bit_width(static_cast<std::uint64_t>(launchCount) + 1) - 1;
-  return std::min(kLaunchCap, static_cast<int>(4 * levels));
+  return std::min(kLaunchCap, static_cast<int>(30 * levels));
 }
 
 bool EqualsFolded(std::wstring_view folded, std::wstring_view query) noexcept {
@@ -70,6 +72,38 @@ bool CanMatchRest(std::wstring_view folded, std::wstring_view query,
     if (folded[i] == Fold(query[queryIndex])) ++queryIndex;
   }
   return queryIndex == query.size();
+}
+
+int CountUnmatchedWords(std::wstring_view name, const Result& out,
+                        int& wordCount) noexcept {
+  wordCount = 0;
+  int unmatched = 0;
+  bool inWord = false;
+  bool hasMatch = false;
+  std::size_t next = 0;
+  for (std::size_t i = 0; i < name.size(); ++i) {
+    bool matchedHere = false;
+    if (next < out.matchedCount && out.matched[next] == i) {
+      matchedHere = true;
+      ++next;
+    }
+    if (IsSeparator(name[i])) {
+      if (inWord) {
+        ++wordCount;
+        if (!hasMatch) ++unmatched;
+        inWord = false;
+        hasMatch = false;
+      }
+      continue;
+    }
+    inWord = true;
+    if (matchedHere) hasMatch = true;
+  }
+  if (inWord) {
+    ++wordCount;
+    if (!hasMatch) ++unmatched;
+  }
+  return unmatched;
 }
 
 bool Better(const Result& a, const Result& b) noexcept {
@@ -106,6 +140,7 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
   out.launchCount = entry.launchCount;
   out.nameLength = entry.name.size();
   out.matchedCount = 0;
+  out.viaAlias = false;
 
   const std::wstring_view folded = entry.folded;
   std::size_t firstMatch = folded.size();
@@ -161,6 +196,12 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
   if (query.size() >= 3 && out.matchedCount != 0) {
     const std::size_t span = previousMatch - firstMatch + 1;
     out.score += kSparsePenaltyPerChar * static_cast<int>(span - query.size());
+    int wordCount = 0;
+    const int unmatched = CountUnmatchedWords(entry.name, out, wordCount);
+    const bool letterPerWord = wordCount > static_cast<int>(query.size());
+    if (letterPerWord) {
+      out.score += std::max(kMaxUnmatchedWordPenalty, kUnmatchedWordPenalty * unmatched);
+    }
   }
   if (firstMatch != folded.size()) {
     out.score += std::max(kLeadingCap, static_cast<int>(firstMatch) * kLeadingPenalty);
@@ -173,9 +214,18 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
     out.score += kPrefix;
   }
   out.score += LaunchBoost(entry.launchCount);
+  int aliasBonus = 0;
   if (!entry.alias.empty() && !query.empty()) {
-    if (EqualsFolded(entry.alias, query)) out.score += kAliasExact;
-    else if (StartsWithFolded(entry.alias, query)) out.score += kAliasPrefix;
+    if (EqualsFolded(entry.alias, query)) aliasBonus = kAliasExact;
+    else if (StartsWithFolded(entry.alias, query)) aliasBonus = kAliasPrefix;
+  }
+  if (aliasBonus != 0) {
+    const bool dominant = aliasBonus > out.score;
+    out.score += aliasBonus;
+    if (dominant) {
+      out.viaAlias = true;
+      out.matchedCount = 0;
+    }
   }
   return true;
 }

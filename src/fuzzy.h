@@ -32,6 +32,11 @@ struct Result {
   std::size_t nameLength = 0;
   std::size_t matchedCount = 0;
   std::uint32_t matched[kMaxMatched]{};
+  // True when the alias exact/prefix bonus contributed more than every
+  // name-based component combined. The query matched the alias, not the
+  // displayed name, so matchedCount is set to 0 and matched[] must be ignored:
+  // the renderer draws a plain title instead of misleading name highlights.
+  bool viaAlias = false;
 };
 
 // Case folding is per UTF-16 code unit, with an ASCII fast path. Supplementary
