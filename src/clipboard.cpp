@@ -15,26 +15,77 @@ namespace {
 
 bool ownWritePending = false;
 
-// Single-line display and search form of a copy. Every run of separators (CR,
-// LF, TAB and other C0 controls) collapses to one space and leading/trailing
-// whitespace is trimmed, so a multiline copy shows and matches as one row.
-std::wstring MakePreview(std::wstring_view text) {
-  std::wstring preview;
-  preview.reserve(text.size());
-  bool pendingSpace = false;
-  for (const wchar_t ch : text) {
-    const bool separator = ch == L'\r' || ch == L'\n' || ch == L'\t' || ch < 0x20;
-    if (separator) {
-      if (!preview.empty()) pendingSpace = true;
-      continue;
-    }
-    if (pendingSpace) {
-      preview.push_back(L' ');
-      pendingSpace = false;
-    }
-    preview.push_back(ch);
+bool IsPreviewWhitespace(wchar_t ch) noexcept {
+  if (ch <= 0x20) return true;
+  switch (ch) {
+    case 0x00A0:
+    case 0x1680:
+    case 0x2000:
+    case 0x2001:
+    case 0x2002:
+    case 0x2003:
+    case 0x2004:
+    case 0x2005:
+    case 0x2006:
+    case 0x2007:
+    case 0x2008:
+    case 0x2009:
+    case 0x200A:
+    case 0x2028:
+    case 0x2029:
+    case 0x202F:
+    case 0x205F:
+    case 0x3000:
+      return true;
+    default:
+      return false;
   }
-  return preview;
+}
+
+bool IsAsciiAlpha(wchar_t ch) noexcept {
+  return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z');
+}
+
+bool IsAsciiDigit(wchar_t ch) noexcept {
+  return ch >= L'0' && ch <= L'9';
+}
+
+bool IsWordChar(wchar_t ch) noexcept {
+  return IsAsciiAlpha(ch) || IsAsciiDigit(ch) || ch == L'_';
+}
+
+wchar_t AsciiLower(wchar_t ch) noexcept {
+  return (ch >= L'A' && ch <= L'Z') ? ch + (L'a' - L'A') : ch;
+}
+
+bool StartsWithIgnoreCase(std::wstring_view text, std::wstring_view prefix) noexcept {
+  if (text.size() < prefix.size()) return false;
+  for (std::size_t i = 0; i < prefix.size(); ++i) {
+    if (AsciiLower(text[i]) != AsciiLower(prefix[i])) return false;
+  }
+  return true;
+}
+
+bool ContainsWord(std::wstring_view text, std::wstring_view word) noexcept {
+  for (std::size_t i = 0; i + word.size() <= text.size(); ++i) {
+    bool matched = true;
+    for (std::size_t j = 0; j < word.size(); ++j) {
+      if (AsciiLower(text[i + j]) != word[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (!matched) continue;
+    const bool left = i == 0 || !IsWordChar(text[i - 1]);
+    const std::size_t end = i + word.size();
+    const bool right = end == text.size() || !IsWordChar(text[end]);
+    if (left && right) return true;
+  }
+  return false;
+}
+
+std::wstring MakePreview(std::wstring_view text) {
+  return NormalizePreview(text);
 }
 
 // Owns the clipboard for the duration of one capture. OpenClipboard can fail
@@ -173,6 +224,84 @@ std::wstring ReadUnicodeText() {
 
 }  // namespace
 
+std::wstring NormalizePreview(std::wstring_view text) {
+  std::wstring preview;
+  preview.reserve(text.size());
+  bool pendingSpace = false;
+  for (const wchar_t ch : text) {
+    if (IsPreviewWhitespace(ch)) {
+      if (!preview.empty()) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      preview.push_back(L' ');
+      pendingSpace = false;
+    }
+    preview.push_back(ch);
+  }
+  return preview;
+}
+
+ClipboardKind Classify(std::wstring_view text) noexcept {
+  if (text.empty()) return ClipboardKind::Text;
+
+  if (StartsWithIgnoreCase(text, L"http://") ||
+      StartsWithIgnoreCase(text, L"https://") ||
+      StartsWithIgnoreCase(text, L"www.")) {
+    return ClipboardKind::Link;
+  }
+
+  if (text.size() >= 3 && IsAsciiAlpha(text[0]) && text[1] == L':' &&
+      (text[2] == L'\\' || text[2] == L'/')) {
+    return ClipboardKind::Path;
+  }
+  if (text.size() >= 2 && text[0] == L'\\' && text[1] == L'\\') {
+    return ClipboardKind::Path;
+  }
+
+  if ((text.front() == L'{' || text.front() == L'[') &&
+      text.find(L':') != std::wstring_view::npos) {
+    return ClipboardKind::Code;
+  }
+
+  static constexpr std::wstring_view keywords[] = {
+      L"function", L"const",   L"class",  L"def",     L"import", L"public",
+      L"private",  L"namespace", L"struct", L"enum",  L"template", L"include",
+      L"define",   L"return",  L"void",   L"await",   L"async",   L"var",
+      L"select",
+  };
+  for (const std::wstring_view keyword : keywords) {
+    if (ContainsWord(text, keyword)) return ClipboardKind::Code;
+  }
+
+  if (text.find(L"=>") != std::wstring_view::npos ||
+      (text.find(L';') != std::wstring_view::npos &&
+       (text.find(L'{') != std::wstring_view::npos ||
+        text.find(L'}') != std::wstring_view::npos))) {
+    return ClipboardKind::Code;
+  }
+
+  return ClipboardKind::Text;
+}
+
+std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
+  constexpr std::uint64_t ticksPerSecond = 10'000'000ull;
+  constexpr std::uint64_t ticksPerMinute = 60ull * ticksPerSecond;
+  constexpr std::uint64_t ticksPerHour = 60ull * ticksPerMinute;
+  constexpr std::uint64_t ticksPerDay = 24ull * ticksPerHour;
+
+  if (filetime == 0 || filetime > nowFiletime) return L"just now";
+  const std::uint64_t delta = nowFiletime - filetime;
+  if (delta < ticksPerMinute) return L"just now";
+  if (delta < ticksPerHour) {
+    return std::to_wstring(delta / ticksPerMinute) + L"m ago";
+  }
+  if (delta < ticksPerDay) {
+    return std::to_wstring(delta / ticksPerHour) + L"h ago";
+  }
+  return std::to_wstring(delta / ticksPerDay) + L"d ago";
+}
+
 History::History(const Settings::History& limits)
     : maxEntries_(limits.maxEntries > 0 ? static_cast<std::size_t>(limits.maxEntries)
                                          : 0),
@@ -274,6 +403,7 @@ bool History::Push(std::wstring text, std::uint64_t filetime) {
   entry.text = std::move(text);
   entry.preview = MakePreview(entry.text);
   fuzzy::FoldInto(entry.preview, entry.folded);
+  entry.kind = Classify(entry.preview);
   entry.filetime = filetime;
   entries_.insert(entries_.begin(), std::move(entry));
   ApplyCaps();
@@ -315,6 +445,7 @@ void History::Load(const history::Records& records) {
     entry.text = record.text;
     entry.preview = MakePreview(entry.text);
     fuzzy::FoldInto(entry.preview, entry.folded);
+    entry.kind = Classify(entry.preview);
     entry.filetime = record.filetime;
     entry.pinned = record.pinned;
     entries_.push_back(std::move(entry));
@@ -358,7 +489,8 @@ std::size_t History::Rank(std::wstring_view query,
 void History::Rebuild() {
   fuzzy_.clear();
   fuzzy_.reserve(entries_.size());
-  for (const Entry& entry : entries_) {
+  for (Entry& entry : entries_) {
+    entry.kind = Classify(entry.preview);
     fuzzy_.push_back(fuzzy::Entry{
         std::wstring_view(entry.preview), std::wstring_view(entry.folded), {}, 0});
   }

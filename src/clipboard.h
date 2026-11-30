@@ -13,17 +13,29 @@
 
 namespace tapir::clipboard {
 
+// Display category of a clipboard copy. Image is reserved for future non-text
+// payloads; text-only v1 never produces it.
+enum class ClipboardKind : std::uint8_t { Text, Link, Code, Path, Image };
+
 // One captured clipboard entry. `text` is the raw copy preserved for a future
 // paste; `preview` is the single-line display and search form; `folded` is the
-// case-folded preview used by the fuzzy scorer. `filetime` and `pinned` are the
-// persisted fields from the settled history.dat record format.
+// case-folded preview used by the fuzzy scorer. `kind` is derived from the
+// preview and is not persisted. `filetime` and `pinned` are the persisted fields
+// from the settled history.dat record format.
 struct Entry {
   std::wstring text;
   std::wstring preview;
   std::wstring folded;
+  ClipboardKind kind = ClipboardKind::Text;
   std::uint64_t filetime = 0;
   bool pinned = false;
 };
+
+// Pure helpers shared with the renderer. None of these touch Win32 or the
+// clipboard, and none of them log payload text.
+ClipboardKind Classify(std::wstring_view text) noexcept;
+std::wstring NormalizePreview(std::wstring_view text);
+std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime);
 
 // Privacy-relevant facts observed from a clipboard payload. CanUploadToCloudClipboard
 // is deliberately absent: it never blocks capture and is ignored by design.
