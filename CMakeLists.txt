@@ -10,6 +10,8 @@ set(CMAKE_NINJA_CMCLDEPS_RC 0)
 
 project(tapir LANGUAGES CXX RC)
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 set(APP_NAME tapir)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -150,4 +152,10 @@ if(TAPIR_BUILD_TESTS)
   target_include_directories(tapir_tests PRIVATE src third_party/doctest third_party)
   target_link_libraries(tapir_tests PRIVATE user32 advapi32)
   add_test(NAME tapir_tests COMMAND tapir_tests)
+  find_program(TAPIR_POWERSHELL NAMES pwsh powershell REQUIRED)
+  add_custom_target(check
+                    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
+                    COMMAND ${TAPIR_POWERSHELL} -NoProfile -ExecutionPolicy Bypass
+                            -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-ui-glyphs.ps1
+                    DEPENDS tapir_tests)
 endif()
