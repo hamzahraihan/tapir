@@ -12,12 +12,16 @@
 
 namespace {
 
+using tapir::clipboard::ClipboardKind;
+using tapir::clipboard::Classify;
 using tapir::clipboard::Entry;
 using tapir::clipboard::EvaluatePrivacy;
 using tapir::clipboard::History;
 using tapir::clipboard::IsIgnored;
+using tapir::clipboard::NormalizePreview;
 using tapir::clipboard::Privacy;
 using tapir::clipboard::PrivacyFacts;
+using tapir::clipboard::RelativeTime;
 
 tapir::Settings::History Limits(std::size_t maxEntries, std::size_t maxEntryBytes) {
   tapir::Settings::History limits;
@@ -312,4 +316,144 @@ TEST_CASE("clipboard: recording round-trips through Load") {
   CHECK_EQ(PreviewOf(restored, 0), L"starred");
   CHECK_EQ(PreviewOf(restored, 1), L"plain");
   CHECK(restored.EntryAt(1)->pinned);
+}
+
+TEST_CASE("clipboard: classification separates links, code, paths and plain text") {
+  CHECK(Classify(L"https://example.com/a?b=1") == ClipboardKind::Link);
+  CHECK(Classify(L"http://example.com") == ClipboardKind::Link);
+  CHECK(Classify(L"www.example.com/path") == ClipboardKind::Link);
+
+  CHECK(Classify(L"{\"name\": \"tapir\", \"n\": 1}") == ClipboardKind::Code);
+  CHECK(Classify(L"[{\"a\": 1}]") == ClipboardKind::Code);
+  CHECK(Classify(L"const int answer = 42;") == ClipboardKind::Code);
+  CHECK(Classify(L"function hello() { return 1; }") == ClipboardKind::Code);
+
+  CHECK(Classify(L"C:\\Users\\asep\\file.txt") == ClipboardKind::Path);
+  CHECK(Classify(L"\\\\server\\share\\file.txt") == ClipboardKind::Path);
+
+  CHECK(Classify(L"just some ordinary text") == ClipboardKind::Text);
+  CHECK(Classify(L"") == ClipboardKind::Text);
+
+  CHECK(ClipboardKind::Image != ClipboardKind::Text);
+  CHECK(Classify(L"a picture of a cat") == ClipboardKind::Text);
+}
+
+TEST_CASE("clipboard: entries carry a classification kind through Push, Load and Rebuild") {
+  History history(Limits(10, 1 << 20));
+  history.Push(L"https://example.com");
+  history.Push(L"C:\\temp\\x.txt");
+  history.Push(L"plain words");
+  REQUIRE(history.EntryAt(0) != nullptr);
+  CHECK(history.EntryAt(0)->kind == ClipboardKind::Text);
+  CHECK(history.EntryAt(1)->kind == ClipboardKind::Path);
+  CHECK(history.EntryAt(2)->kind == ClipboardKind::Link);
+
+  REQUIRE(history.Remove(0));
+  REQUIRE(history.EntryAt(0) != nullptr);
+  CHECK(history.EntryAt(0)->kind == ClipboardKind::Path);
+
+  History restored(Limits(10, 1 << 20));
+  restored.Load({{L"{\"a\": 1}", 1, false}, {L"hello", 2, false}});
+  REQUIRE(restored.EntryAt(0) != nullptr);
+  CHECK(restored.EntryAt(0)->kind == ClipboardKind::Code);
+  CHECK(restored.EntryAt(1)->kind == ClipboardKind::Text);
+}
+
+TEST_CASE("clipboard: preview normalization collapses Unicode whitespace and keeps raw text") {
+  CHECK(NormalizePreview(L"a\u00A0\u00A0b") == L"a b");
+  CHECK(NormalizePreview(L"\u2003hello\u2003world\u2003") == L"hello world");
+  CHECK(NormalizePreview(L"  \r\n line\t\tone \u00A0 two  ") == L"line one two");
+  CHECK(NormalizePreview(L"a\u3000\u2028b") == L"a b");
+
+  History history(Limits(500, 1 << 20));
+  const std::wstring raw = L"left\u00A0\u2003right";
+  REQUIRE(history.Push(raw));
+  REQUIRE(history.EntryAt(0) != nullptr);
+  CHECK_EQ(history.EntryAt(0)->text, raw);
+  CHECK_EQ(history.EntryAt(0)->preview, L"left right");
+}
+
+TEST_CASE("clipboard: relative time labels are stable for known tick deltas") {
+  constexpr std::uint64_t tick = 10'000'000;
+  constexpr std::uint64_t now = 100'000'000'000'000ull;
+
+  CHECK(RelativeTime(now, now) == L"just now");
+  CHECK(RelativeTime(now - 5 * tick, now) == L"just now");
+  CHECK(RelativeTime(now - 3 * 60 * tick, now) == L"3m ago");
+  CHECK(RelativeTime(now - 2 * 60 * 60 * tick, now) == L"2h ago");
+  CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * tick, now) == L"3d ago");
+  CHECK(RelativeTime(now + tick, now) == L"just now");
+}
+
+TEST_CASE("clipboard: URLs classify as Link") {
+  CHECK(Classify(L"https://example.com/path?q=1") == ClipboardKind::Link);
+  CHECK(Classify(L"http://example.com") == ClipboardKind::Link);
+  CHECK(Classify(L"www.example.com") == ClipboardKind::Link);
+  CHECK(Classify(L"HTTPS://EXAMPLE.COM") == ClipboardKind::Link);
+}
+
+TEST_CASE("clipboard: JSON and code-looking text classify as Code") {
+  CHECK(Classify(L"{\"name\": \"tapir\", \"ok\": true}") == ClipboardKind::Code);
+  CHECK(Classify(L"const answer = 42;") == ClipboardKind::Code);
+  CHECK(Classify(L"function greet() { return 1; }") == ClipboardKind::Code);
+  CHECK(Classify(L"#include <vector>") == ClipboardKind::Code);
+}
+
+TEST_CASE("clipboard: drive and UNC paths classify as Path") {
+  CHECK(Classify(L"C:\\Users\\Asep\\file.txt") == ClipboardKind::Path);
+  CHECK(Classify(L"D:/build/output") == ClipboardKind::Path);
+  CHECK(Classify(L"\\\\server\\share\\folder") == ClipboardKind::Path);
+}
+
+TEST_CASE("clipboard: ordinary text classifies as Text and never as Image") {
+  CHECK(Classify(L"just some notes about the meeting") == ClipboardKind::Text);
+  CHECK(Classify(L"hello world") == ClipboardKind::Text);
+  CHECK(Classify(L"") == ClipboardKind::Text);
+  CHECK(Classify(L"anything at all") != ClipboardKind::Image);
+  CHECK(static_cast<int>(ClipboardKind::Image) == 4);
+}
+
+TEST_CASE("clipboard: NormalizePreview collapses Unicode whitespace and trims") {
+  CHECK(NormalizePreview(L"a\u00A0\u00A0b\u2003c") == L"a b c");
+  CHECK(NormalizePreview(L"\u00A0hello\u2003") == L"hello");
+  CHECK(NormalizePreview(L"line one\r\nline\ttwo") == L"line one line two");
+  CHECK(NormalizePreview(L"  spaced   out  ") == L"spaced out");
+}
+
+TEST_CASE("clipboard: Push keeps raw text while normalizing the preview and setting kind") {
+  History history(Limits(10, 1 << 20));
+  const std::wstring raw = L"\u00A0https://example.com\u2003path";
+  REQUIRE(history.Push(raw, 100));
+  const Entry* entry = history.EntryAt(0);
+  REQUIRE(entry != nullptr);
+  CHECK_EQ(entry->text, raw);
+  CHECK_EQ(entry->preview, L"https://example.com path");
+  CHECK(entry->kind == ClipboardKind::Link);
+}
+
+TEST_CASE("clipboard: Load reclassifies records without changing the persisted format") {
+  History history(Limits(10, 1 << 20));
+  history.Load({{L"C:\\temp\\file.txt", 1, false}, {L"plain note", 2, true}});
+  REQUIRE_EQ(history.Count(), 2u);
+  REQUIRE(history.EntryAt(0) != nullptr);
+  REQUIRE(history.EntryAt(1) != nullptr);
+  CHECK(history.EntryAt(0)->kind == ClipboardKind::Path);
+  CHECK(history.EntryAt(1)->kind == ClipboardKind::Text);
+  CHECK(history.EntryAt(1)->pinned);
+
+  const tapir::history::Records records = history.ToRecords();
+  REQUIRE_EQ(records.size(), 2u);
+  CHECK_EQ(records[0].text, L"C:\\temp\\file.txt");
+}
+
+TEST_CASE("clipboard: RelativeTime returns stable labels for known tick deltas") {
+  constexpr std::uint64_t ticksPerSecond = 10'000'000ull;
+  constexpr std::uint64_t now = 100'000'000'000'000ull;
+
+  CHECK(RelativeTime(0, now) == L"just now");
+  CHECK(RelativeTime(now + ticksPerSecond, now) == L"just now");
+  CHECK(RelativeTime(now - 30 * ticksPerSecond, now) == L"just now");
+  CHECK(RelativeTime(now - 3 * 60 * ticksPerSecond, now) == L"3m ago");
+  CHECK(RelativeTime(now - 2 * 60 * 60 * ticksPerSecond, now) == L"2h ago");
+  CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * ticksPerSecond, now) == L"3d ago");
 }
