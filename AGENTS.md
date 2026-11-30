@@ -78,6 +78,11 @@ Rules:
 - `anim` easing and timeline math is pure and unit-tested; only the frame timer lives in `window`.
 - All Win32/COM calls are confined to `window`, `gfx`, `render`, `hotkey`, `index`, `clipboard`, and `util`.
 
+Navigation:
+
+- **UI data flow.** `render::PaletteView` is defined in `src/render.h`, assembled in `window.cpp::draw`, and its theme brushes are created in `render.cpp::recreateBrushes`. Read this when changing any Apps or Clipboard screen.
+- **UI verification.** `tapir.exe --demo` with `tools/capture.ps1` captures real-surface screenshots, and README documents the harness. Read this when a change needs visual proof.
+
 ## 4. UI specification
 
 **Reference: PowerToys Command Palette.** Match its Fluent-style look and keyboard-first feel: a frosted, rounded popup with a large search box, a list of icon rows, and a command bar at the bottom. The goal is the same polish at a fraction of the weight, with only two modes (Apps and Clipboard).
@@ -100,13 +105,13 @@ Rules:
 ```
 
 - **Window:** borderless, topmost, `WS_EX_TOOLWINDOW`, about 680 DIP wide (configurable), horizontally centered on the monitor chosen by config (default: monitor with the cursor), placed in the upper third.
-- **Search row:** about 56 DIP tall. Large input text (18 to 20 DIP), muted placeholder (`Search apps...` or `Search clipboard...`), a mode glyph on the left.
-- **Rows:** about 48 DIP tall. Icon 32 DIP, title 14 DIP, subtitle 12 DIP in the muted color, a small right-aligned type label.
+- **Search row:** about 62 DIP tall. Large input text (18 to 20 DIP), muted placeholder (`Search apps...` or `Search clipboard...`), a mode glyph on the left.
+- **Rows:** about 48 DIP tall. Icon 32 DIP, title 14 DIP, subtitle 12 DIP in the muted color, no right-aligned type label on result rows (see ADR-0001).
 - **Selected row:** rounded rectangle (radius about 6 DIP) filled with the accent color at low alpha, plus a thin accent pill (about 3 DIP wide) on the left edge, like Fluent list selection. **Hover:** a subtler fill of the same shape.
 - **Section header (optional):** small muted label such as `Top result` or `Recent` (shown when the query is empty).
 - **Empty state:** centered muted `No results`.
 - **Command bar (footer):** about 40 DIP tall. Left: current mode and the `Tab` hint. Right: the primary action (`Enter  Open` or `Enter  Paste`) and `Ctrl+K  More`. Keys are drawn as small rounded key-cap rectangles.
-- **Details pane (optional, later):** a right-hand pane for clipboard mode that shows the full text of the selected entry. Off by default, milestone 7.
+- **Details pane:** a right-hand pane for clipboard mode that shows the full raw text of the selected entry, wraps long lines, and scrolls with the wheel when the pointer is over it. Enable with `details_pane = true` in `[window]`; off by default.
 - **Compact mode:** with `compact = true` (default), an empty query shows only the search row, like Spotlight. The window animates open to show results on the first keystroke and collapses when the query is cleared. In clipboard mode the list shows immediately.
 - **Icons:** app icons come from the shell (`IShellItemImageFactory`). UI glyphs (search, clipboard, pin) come from the **Segoe Fluent Icons** font, falling back to Segoe MDL2 Assets on Windows 10. **Ship no image assets for UI glyphs.**
 - **Typography:** Segoe UI Variable, falling back to Segoe UI. Use DirectWrite text layouts cached per row, and clip long text with an ellipsis. Matched characters in titles are drawn in the accent color and semibold. Show dimmed **ghost text** for the likely completion in the search box.
@@ -191,7 +196,7 @@ Do not add other actions without asking.
   - bonus for consecutive matched characters
   - penalty for gaps between matches and for late first matches
   - exact and prefix matches rank first
-  - a modest boost from launch count, so frequently used apps float up
+  - a usage-first launch boost (`min(300, 30*floor(log2(n+1)))`), so frequently used apps can outrank better raw-string matches (see ADR-0001)
 - Case-insensitive by default, smart-case optional. Support Unicode via UTF-16 case folding at the boundary; keep an ASCII fast path.
 - **Performance target:** under 1 ms for a few thousand entries on a typical laptop. No heap allocation per keystroke in the hot path: reuse buffers and keep the entries in contiguous arrays.
 - Keep scoring as a pure function with unit tests: ranking examples (`"vsc"` should rank Visual Studio Code above Visual Studio 2022), edge cases (empty query, single character, no match, Unicode names).
@@ -225,60 +230,11 @@ Do not add other actions without asking.
 - History file: protect with DPAPI by default (`encrypt_history = true`). Write atomically (write to a temp file, then replace) and debounce writes so rapid copying does not thrash the disk. A corrupt or unreadable history file must never crash the app: back it up and start fresh.
 - Never store secrets in config. Never log clipboard contents.
 
-## 9. Performance and size budgets
+## 9. Reference docs
 
-| Metric | Target |
-|---|---|
-| Hotkey to fully drawn popup | under 50 ms, ideally one frame |
-| Keystroke to updated results | under 16 ms |
-| Idle CPU | about 0% (no frame loop when nothing changes) |
-| Animation | each under about 150 ms, frame timer runs only while animating, smooth at the display refresh rate |
-| Hidden state | GPU and cache memory trimmed (`IDXGIDevice3::Trim`), measure and report |
-| Idle working set | under 15 MiB (measure and report) |
-| Executable size | under about 2 MB |
-| Startup to hotkey ready | under 500 ms (index builds in the background) |
-
-If a change risks a budget, measure before and after and report the numbers.
-
-## 10. Milestones (one at a time, in this order)
-
-1. **Skeleton.** CMake project, manifest, `wWinMain`, single instance, hidden popup window toggled by the hotkey.
-   *Done when:* the hotkey shows and hides a blank, correctly sized, DPI-aware window instantly, and `Esc` or clicking away hides it.
-2. **Rendering foundation and search row.** D3D11 + DXGI swap chain + DirectComposition + Direct2D/DirectWrite, DWM acrylic backdrop and rounded corners with solid fallback (Windows 10 and high-contrast), drawing helpers (rounded card, selection pill, key cap, text with ellipsis), `anim` easing, show animation, theme from defaults, single-line text field (caret, selection, copy/paste, Home/End, Ctrl+arrows, backspace repeat), ghost text.
-   *Done when:* the popup appears as a frosted rounded window with the search box fully drawn on the first frame, typing and editing work, idle CPU is about 0%, and the fallback look works when the backdrop is unavailable.
-3. **App index, fuzzy search, and the results list.** Background indexing, scorer with tests, result rows (icon, title, subtitle, matched-letter highlight), selection pill with slide animation, hover state, command bar footer, compact mode (search row only until the first keystroke, animated expand and collapse), launching apps.
-   *Done when:* typing a few letters finds and launches the right app, the list and command bar match section 4, and scoring tests pass.
-4. **Ranking and icons.** Launch counts persisted, boosted ranking, lazy icon loading and cache.
-   *Done when:* frequently launched apps rise in results and scrolling does not stutter.
-5. **Clipboard history.** Listener, history store, Apps/Clipboard mode switch, search, paste flow, privacy format checks, ignore-list.
-   *Done when:* copying in other apps fills history, selecting an item pastes into the previously focused window, and password-manager copies are not stored.
-6. **Config, theme, hot reload.** TOML config in the config dir, Catppuccin Mocha default, pin/delete/clear, encrypted history file.
-   *Done when:* editing `config.toml` changes behavior without restart and a broken file does not break the app.
-7. **Polish.** `Ctrl+K` More actions menu, optional clipboard details pane, multi-monitor placement, startup-with-Windows option, high-DPI checks, budget measurements, release build size check, README.
-
-## 11. How to work
-
-- One milestone at a time. Do not start the next until the current one meets its "done when".
-- Small, reviewable commits with clear messages.
-- Modern C++: RAII for every handle, COM pointer, and GDI/D2D resource. No raw `new`/`delete`, no manual `CloseHandle` scattered in code. Prefer `std::string_view`, `std::span`, `std::optional`, and `std::expected`-style error returns (or a small `Result` type) over exceptions in hot paths.
-- Use wide (UTF-16) APIs at the Win32 boundary and UTF-8 internally if you prefer, with conversion in one place (`util`).
-- Compile with `/W4 /WX` and a `/permissive-` conformance mode. Fix warnings, do not suppress them without a comment.
-- Run AddressSanitizer and UBSan builds (where MSVC supports them) and fix what they find. Run `clang-format` and `clang-tidy` if configured.
-- Add unit tests for fuzzy scoring, text input logic, history dedupe/caps, and config parsing. Win32 behavior (hotkey, focus, paste) gets a short manual test checklist in the PR description.
-- When something is ambiguous or needs a decision (new dependency, behavior that changes the spec, anything touching privacy), **ask instead of guessing**.
-- Do not refactor unrelated code or add features outside this document.
-- Release build: `/O2`, `/GL` with `/LTCG`, static CRT, strip debug info into a separate PDB. Report binary size at the end of each milestone.
-- At the end of each task report: what changed, what you tested, measured numbers where relevant, what is left, and any assumptions.
-
-## 12. Definition of done (v0.1)
-
-- Runs on Windows 10 and 11 with correct DPI scaling on multiple monitors.
-- Hotkey popup with instant response, fuzzy app search, and launching.
-- Clipboard history with search, pinning, deleting, and reliable paste into the previous app.
-- Sensitive clipboard content from password managers is not stored, and history is encrypted at rest by default.
-- No network access, no telemetry, no background services.
-- Looks and feels like PowerToys Command Palette (frosted rounded popup, command bar, short smooth animations) with a plain solid fallback on Windows 10 and in high-contrast mode.
-- Meets the budgets in section 9.
+- **Budgets and milestones.** `docs/agents/milestones.md` holds the performance and size budgets and the ordered milestones. Read it when planning scope, sequencing work, or measuring a budget.
+- **Workflow and done criteria.** `docs/agents/workflow.md` holds the working rules and the definition of done. Read it when choosing how to work or judging milestone completion.
+- **Accepted spec deviations.** `docs/adr/0001-design-critique-deviations.md` records the three accepted deviations from the issue #16 spec (usage-first launch boost, 62 DIP search row, no result-row type label). Read it when changing fuzzy scoring, search-row height, or result-row layout.
 
 ## Agent skills
 
