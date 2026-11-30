@@ -1,5 +1,7 @@
 #include "gfx.h"
 
+#include "backdrop.h"
+
 #include <d2d1.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -15,8 +17,9 @@ using Microsoft::WRL::ComPtr;
 constexpr int kCornerPreferenceAttribute = 33;
 constexpr int kCornerRound = 2;
 constexpr int kBackdropTypeAttribute = 38;
-constexpr int kBackdropMica = 2;
-constexpr int kBackdropTransient = 3;
+constexpr int kBackdropNone = 1;      // DWMSBT_NONE
+constexpr int kBackdropMica = 2;      // DWMSBT_MAINWINDOW
+constexpr int kBackdropTransient = 3; // DWMSBT_TRANSIENTWINDOW
 constexpr UINT kGetHighContrast = 0x0042;
 constexpr DWORD kHighContrastOn = 0x00000001;
 
@@ -45,13 +48,27 @@ ComPtr<ID3D11Device> makeDevice() {
 }
 
 void applyBackdrop(HWND hwnd, const Settings& settings, bool& acrylic) {
-    acrylic = false;
-    if (settings.theme.backdrop == Backdrop::None || highContrastActive()) return;
-    const int backdrop = settings.theme.backdrop == Backdrop::Mica ? kBackdropMica : 1;
-    acrylic = SUCCEEDED(DwmSetWindowAttribute(hwnd, kBackdropTypeAttribute,
+    const bool useSystemBackdrop =
+        settings.theme.backdrop != Backdrop::None && !highContrastActive();
+
+    // DWM_SYSTEMBACKDROP_TYPE: 1 = none, 2 = mica (main window),
+    // 3 = transient acrylic. Always send a value so switching to "none" or
+    // entering high contrast clears a previously applied system backdrop.
+    int backdrop = kBackdropNone;
+    if (useSystemBackdrop) {
+        backdrop = settings.theme.backdrop == Backdrop::Mica ? kBackdropMica
+                                                             : kBackdropTransient;
+    }
+    acrylic = useSystemBackdrop &&
+              SUCCEEDED(DwmSetWindowAttribute(hwnd, kBackdropTypeAttribute,
                                               &backdrop, sizeof(backdrop)));
+
     const int corner = kCornerRound;
     DwmSetWindowAttribute(hwnd, kCornerPreferenceAttribute, &corner, sizeof(corner));
+
+    // The custom WinUI blur is a fallback only. When DWM draws the backdrop,
+    // keep the fallback hidden so the two blurs never stack.
+    backdrop::setSystemBackdropActive(acrylic);
 }
 
 bool makeTargetBitmap(ID2D1DeviceContext* context, IDXGISwapChain* swapChain,
