@@ -1,8 +1,14 @@
-# tapir
+<p align="center">
+  <img src="assets/tapir-icon.png" alt="tapir" width="100">
+</p>
 
-[![Latest release](https://img.shields.io/github/v/release/hamzahraihan/tapir)](https://github.com/hamzahraihan/tapir/releases/latest)
-![Windows](https://img.shields.io/badge/Windows-10%20and%2011-0078D6?logo=windows&logoColor=white)
-![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
+<h1 align="center">tapir</h1>
+
+<p align="center">
+  [![Latest release](https://img.shields.io/github/v/release/hamzahraihan/tapir)](https://github.com/hamzahraihan/tapir/releases/latest)
+  ![Windows](https://img.shields.io/badge/Windows-10%20and%2011-0078D6?logo=windows&logoColor=white)
+  ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
+</p>
 
 Press `Ctrl+Space`. Find an app or paste from clipboard history. tapir is a Spotlight-style launcher for Windows 10 and 11 with exactly two features: fuzzy app search and searchable clipboard history. It ships as one executable, with an optional installer, no network access, and no telemetry.
 
