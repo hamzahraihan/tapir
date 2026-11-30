@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -47,6 +48,12 @@ void snapShow(AppState& app);
 
 AppState* stateFromHwnd(HWND hwnd) {
     return reinterpret_cast<AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+}
+
+std::wstring_view appSubtitle(const index::App& app) noexcept {
+    if (!app.aumid.empty()) return L"UWP";
+    if (app.shortLabel == L"AppsFolder" || app.shortLabel == L"App") return L"Win32";
+    return app.shortLabel;
 }
 
 std::filesystem::path probeOutputPath() {
@@ -193,27 +200,44 @@ MonitorChoice syncDpiToMonitor(AppState& app) {
     return choice;
 }
 
+int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) noexcept {
+    if (!reserveMaximum &&
+        (app.moreMenuOpen ||
+         !popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value()))) {
+        return 0;
+    }
+    if (reserveMaximum ||
+        (app.appsMode && !app.text.value().empty() && app::visibleRowCount(app) > 1)) {
+        return 2;
+    }
+    return 1;
+}
+
 int desiredHeightDip(const AppState& app) noexcept {
     if (app.moreMenuOpen) {
         const int rows = app.moreCount > 0 ? static_cast<int>(app.moreCount) : 1;
         return static_cast<int>(render::kSearchRowHeightDip + 8.0f +
-                                static_cast<float>(rows) * render::kMoreMenuRowHeightDip +
-                                12.0f);
+                                 static_cast<float>(rows) * render::kMoreMenuRowHeightDip +
+                                 12.0f);
     }
     const bool listVisible = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
     if (!listVisible) return static_cast<int>(render::kSearchRowHeightDip);
     const int rows = static_cast<int>(app::visibleRowCount(app));
     const int shown = rows > 0 ? rows : 1; // the empty state still occupies one row
-    return static_cast<int>(render::kSearchRowHeightDip + render::kSectionHeaderHeightDip +
-                            static_cast<float>(shown) * render::kResultRowHeightDip +
-                            render::kCommandBarHeightDip);
+    const int headerCount = sectionHeaderCount(app);
+    return static_cast<int>(render::kSearchRowHeightDip +
+                             static_cast<float>(headerCount) * render::kSectionHeaderHeightDip +
+                             static_cast<float>(shown) * render::kResultRowHeightDip +
+                             render::kCommandBarHeightDip);
 }
 
 int maxHeightDip(const AppState& app) noexcept {
     const int rows = std::max(1, app.settings.window.maxVisibleRows);
+    const int headerCount = sectionHeaderCount(app, true);
     const int listHeight = static_cast<int>(
-        render::kSearchRowHeightDip + render::kSectionHeaderHeightDip +
+        render::kSearchRowHeightDip +
+        static_cast<float>(headerCount) * render::kSectionHeaderHeightDip +
         static_cast<float>(rows) * render::kResultRowHeightDip +
         render::kCommandBarHeightDip);
     const int menuHeight = static_cast<int>(
@@ -255,6 +279,16 @@ void draw(AppState& app) {
     if (app.gfx == nullptr) return;
     app::refreshResults(app);
 
+    const std::int64_t nowMs = static_cast<std::int64_t>(GetTickCount64());
+    FILETIME nowFiletime{};
+    GetSystemTimeAsFileTime(&nowFiletime);
+    const std::uint64_t nowTicks =
+        (static_cast<std::uint64_t>(nowFiletime.dwHighDateTime) << 32) |
+        static_cast<std::uint64_t>(nowFiletime.dwLowDateTime);
+    std::wstring footerCharCount;
+    std::wstring footerCopied;
+    std::array<std::wstring, kMaxResults> timestamps{};
+
     const std::wstring_view placeholder = app.moreMenuOpen ? L"Filter actions..."
         : app.appsMode ? L"Search apps..." : L"Search clipboard...";
     const wchar_t glyph = app.appsMode ? static_cast<wchar_t>(0xE721) : static_cast<wchar_t>(0xE723);
@@ -268,6 +302,18 @@ void draw(AppState& app) {
     view.search.glyph = glyph;
     view.search.ghost = app.moreMenuOpen ? L""
         : popup::ghostSuffix(app::ghostTitle(app), app.text.value());
+    if (app.moreMenuOpen) {
+        view.search.activeModeLabel = L"Actions";
+        view.search.inactiveModeLabel = L"";
+        view.search.modeKey = L"";
+        view.search.activeModeIndex = 0;
+    } else {
+        // activeModeIndex selects which label is current; keep label order fixed.
+        view.search.activeModeLabel = L"Apps";
+        view.search.inactiveModeLabel = L"Clipboard";
+        view.search.modeKey = L"Tab";
+        view.search.activeModeIndex = app.appsMode ? 0 : 1;
+    }
     const details_layout::Widths widths = popupWidths(app);
     view.search.widthDip = static_cast<float>(widths.listDip);
     view.search.heightDip = render::kSearchRowHeightDip;
@@ -287,6 +333,31 @@ void draw(AppState& app) {
         view.details.scrollDip = app.detailsScrollDip;
         view.details.widthDip = static_cast<float>(widths.paneDip);
         view.details.heightDip = static_cast<float>(desiredHeightDip(app));
+        if (entry != nullptr) {
+            view.details.monospace = entry->kind == clipboard::ClipboardKind::Code;
+            switch (entry->kind) {
+            case clipboard::ClipboardKind::Link:
+                view.details.footerType = L"Link";
+                break;
+            case clipboard::ClipboardKind::Code:
+                view.details.footerType = L"Code";
+                break;
+            case clipboard::ClipboardKind::Path:
+                view.details.footerType = L"Path";
+                break;
+            case clipboard::ClipboardKind::Image:
+                view.details.footerType = L"Image";
+                break;
+            default:
+                view.details.footerType = L"Text";
+                break;
+            }
+            footerCharCount = std::to_wstring(entry->text.size()) + L" chars";
+            view.details.footerCharCount = footerCharCount;
+            footerCopied = clipboard::RelativeTime(entry->filetime, nowTicks);
+            view.details.footerCopied = footerCopied;
+            view.details.showScrollHint = true;
+        }
     }
 
     view.listVisible = !app.moreMenuOpen && popup::listVisible(
@@ -311,8 +382,7 @@ void draw(AppState& app) {
             const index::App* found = app::appAtRow(app, i);
             if (found == nullptr) continue;
             rows[i].title = found->name;
-            rows[i].subtitle = isSelected ? found->target : found->shortLabel;
-            rows[i].typeLabel = L"App";
+            rows[i].subtitle = appSubtitle(*found);
             if (view.listVisible && app.gfx != nullptr && app.gfx->iconLoader) {
                 rows[i].icon = app.gfx->iconLoader->Get(found->iconKey, app.dpi).Get();
             }
@@ -320,38 +390,60 @@ void draw(AppState& app) {
             const clipboard::Entry* entry = app::clipboardEntryAtRow(app, i);
             if (entry == nullptr) continue;
             rows[i].title = entry->preview;
-            rows[i].typeLabel = L"Text";
+            rows[i].kind = entry->kind;
+            timestamps[i] = clipboard::RelativeTime(entry->filetime, nowTicks);
+            rows[i].timestampLabel = timestamps[i];
+            rows[i].tailEllipsis = entry->kind == clipboard::ClipboardKind::Link ||
+                                   entry->kind == clipboard::ClipboardKind::Path;
         }
         rows[i].matched = result->matched;
         rows[i].matchedCount = result->matchedCount;
         rows[i].selected = isSelected;
         rows[i].hovered = static_cast<int>(i) == app.hoveredRow;
+        if (isSelected && app.selectionAnimation.active()) {
+            const float span = static_cast<float>(app.selectionFromRow) -
+                               static_cast<float>(app.selectionToRow);
+            rows[i].pillOffsetDip =
+                span * render::kResultRowHeightDip * (1.0f - app.selectionAnimation.progress(nowMs));
+        }
     }
     view.rows = rows.data();
     view.rowCount = visible;
-    view.sectionHeader = !app.appsMode ? L"Recent"
-                       : app.text.value().empty() ? L"Top result" : L"Results";
+
+    std::array<render::SectionView, 2> sections{};
+    if (view.listVisible) {
+        if (!app.appsMode) {
+            sections[0] = {L"Recent", 0, visible};
+            view.sectionCount = 1;
+        } else if (app.text.value().empty()) {
+            sections[0] = {L"Top result", 0, visible};
+            view.sectionCount = 1;
+        } else {
+            sections[0] = {L"Best match", 0, 1};
+            sections[1] = {L"Other", 1, visible > 1 ? visible - 1 : 0};
+            view.sectionCount = 2;
+        }
+    }
+    view.sections = sections.data();
     view.emptyLabel = app.appsMode
                           ? (app.appIndex != nullptr && !app.appIndex->Ready()
                                  ? L"Loading apps..."
                                  : L"No results")
                           : L"No clipboard history";
     view.showEmptyState = popup::needsEmptyState(view.listVisible, app.resultCount);
-    view.search.hint = app.moreMenuOpen ? L"Actions"
-                       : app.appsMode ? L"Apps" : L"Clipboard";
-    view.search.hintKey = L"Tab";
-    view.commands.modeLabel = L"";
     view.commands.filterGlyph = static_cast<wchar_t>(0xE71C);
     view.commands.primaryKey = L"Enter";
     view.commands.primaryLabel = app.appsMode ? L" Open" : L" Paste";
     view.commands.moreKey = L"Ctrl+K";
-    view.commands.moreLabel = L" More";
+    view.commands.moreLabel = L" Actions";
     view.commands.showMore = true;
+    view.commands.showFilter = !app.moreMenuOpen && !app.text.value().empty();
     gfx::render(*app.gfx, view);
     app.probe.finishUi();
 }
 
 constexpr UINT_PTR kCompactTimerId = 2;
+constexpr UINT_PTR kSelectionTimerId = 6;
 constexpr UINT_PTR kReloadTimerId = 3;
 constexpr UINT_PTR kHistorySaveTimerId = 4;
 constexpr UINT_PTR kTrimTimerId = 5;
@@ -389,6 +481,51 @@ void stopCompactTimer(AppState& app) {
         KillTimer(app.popup, kCompactTimerId);
         app.compactTimerActive = false;
     }
+}
+
+void stopSelectionTimer(AppState& app) {
+    if (app.selectionTimerActive && app.popup != nullptr) {
+        KillTimer(app.popup, kSelectionTimerId);
+        app.selectionTimerActive = false;
+    }
+}
+
+void snapSelection(AppState& app) {
+    if (!app.selectionAnimation.active() && !app.selectionTimerActive) return;
+    stopSelectionTimer(app);
+    app.selectionAnimation.snap();
+    draw(app);
+}
+
+void beginSelectionSlide(AppState& app, std::size_t fromRow, std::size_t toRow) {
+    app.selectionAnimation.snap();
+    if (fromRow == toRow || app.popup == nullptr || !motionAllowed(app)) return;
+    app.selectionFromRow = fromRow;
+    app.selectionToRow = toRow;
+    const std::int64_t now = static_cast<std::int64_t>(GetTickCount64());
+    app.selectionAnimation.start(now, anim::kSelectionMs);
+    if (SetTimer(app.popup, kSelectionTimerId, kFrameIntervalMs, nullptr) == 0) {
+        app.selectionAnimation.snap();
+        return;
+    }
+    app.selectionTimerActive = true;
+}
+
+void tickSelection(AppState& app) {
+    const std::int64_t now = static_cast<std::int64_t>(GetTickCount64());
+    if (!app.selectionAnimation.update(now)) {
+        stopSelectionTimer(app);
+        draw(app);
+        return;
+    }
+    draw(app);
+}
+
+void moveSelectionWithSlide(AppState& app, int delta) {
+    const std::size_t before = app.selected - app.scrollOffset;
+    app::moveSelection(app, delta);
+    const std::size_t after = app.selected - app.scrollOffset;
+    beginSelectionSlide(app, before, after);
 }
 
 int currentHeightDip(const AppState& app) noexcept {
@@ -442,6 +579,7 @@ void openMoreMenu(AppState& app) {
     app.moreMenuOpen = true;
     app.moreFilter.clear();
     app.moreSelected = 0;
+    app.hoveredRow = -1;
     refreshMoreMenu(app);
 }
 
@@ -485,10 +623,17 @@ void onContentChanged(AppState& app) {
 }
 
 int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
+    if (!popup::resultRowHitTestAllowed(
+            app.moreMenuOpen,
+            popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value()))) {
+        return -1;
+    }
     const float scale = static_cast<float>(app.dpi) / 96.0f;
     const float xDip = static_cast<float>(xPx) / scale;
     const float yDip = static_cast<float>(yPx) / scale;
-    const float firstRow = render::kSearchRowHeightDip + render::kSectionHeaderHeightDip;
+    const float firstRow = render::kSearchRowHeightDip +
+                           static_cast<float>(sectionHeaderCount(app)) *
+                               render::kSectionHeaderHeightDip;
     if (xPx < 0 || yDip < firstRow) return -1;
     const details_layout::Widths widths = popupWidths(app);
     if (xDip >= static_cast<float>(widths.listDip)) return -1;
@@ -536,6 +681,7 @@ void snapShow(AppState& app) {
 
 void snapActive(AppState& app) {
     snapShow(app);
+    snapSelection(app);
     snapCompact(app);
 }
 
@@ -915,7 +1061,10 @@ void closeMoreMenu(AppState& app) {
 
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
     closeMoreMenu(app);
-    if (app.demoMode) return;
+    if (app.demoMode) {
+        onContentChanged(app);
+        return;
+    }
     const index::App* selected = app.appsMode ? app::appAtResult(app, app.selected) : nullptr;
     switch (action) {
     case popup::MoreAction::Open:
@@ -1099,16 +1248,16 @@ bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         }
         break;
     case VK_UP:
-        app::moveSelection(app, -1);
+        moveSelectionWithSlide(app, -1);
         break;
     case VK_DOWN:
-        app::moveSelection(app, 1);
+        moveSelectionWithSlide(app, 1);
         break;
     case VK_PRIOR:
-        app::moveSelection(app, -static_cast<int>(app::visibleRowCount(app)));
+        moveSelectionWithSlide(app, -static_cast<int>(app::visibleRowCount(app)));
         break;
     case VK_NEXT:
-        app::moveSelection(app, static_cast<int>(app::visibleRowCount(app)));
+        moveSelectionWithSlide(app, static_cast<int>(app::visibleRowCount(app)));
         break;
     default:
         return false;
@@ -1180,10 +1329,27 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_LBUTTONDOWN: {
         if (app) {
+            const float scale = static_cast<float>(app->dpi) / 96.0f;
+            const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
+            const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
+            if (app->moreMenuOpen) {
+                const details_layout::Widths widths = popupWidths(*app);
+                const int menuRow = popup::moreMenuRowAtPoint(
+                    xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
+                    render::kSearchRowHeightDip, render::kMoreMenuRowHeightDip);
+                if (menuRow >= 0) {
+                    app->moreSelected = static_cast<std::size_t>(menuRow);
+                    draw(*app);
+                    executeMoreAction(hwnd, *app, app->moreItems[app->moreSelected].action);
+                    return 0;
+                }
+            }
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             if (row >= 0) {
+                const std::size_t before = app->selected - app->scrollOffset;
                 app->selected = app->scrollOffset + static_cast<std::size_t>(row);
                 draw(*app);
+                beginSelectionSlide(*app, before, static_cast<std::size_t>(row));
                 activateSelected(*app, false);
             } else {
                 SetFocus(hwnd);
@@ -1212,6 +1378,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_TIMER:
         if (app && wParam == kShowTimerId) tickShow(*app);
+        else if (app && wParam == kSelectionTimerId) tickSelection(*app);
         else if (app && wParam == kCompactTimerId) tickCompact(*app);
         else if (app && wParam == kReloadTimerId) {
             KillTimer(hwnd, kReloadTimerId);
@@ -1287,7 +1454,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     case WM_SETTINGCHANGE:
-        if (app && !motionAllowed(*app)) snapCompact(*app);
+        if (app && !motionAllowed(*app)) {
+            snapSelection(*app);
+            snapCompact(*app);
+        }
         return 0;
     case WM_SETFOCUS:
         if (app) { app->focused = true; draw(*app); }
@@ -1519,6 +1689,8 @@ void show(AppState& app) {
 void hide(AppState& app) {
     if (app.popup == nullptr || !app.visible) return;
     closeMoreMenu(app);
+    stopSelectionTimer(app);
+    app.selectionAnimation.reset();
     stopShowTimer(app);
     app.showAnimation.snap();
     setWindowTop(app, app.showFinalPos.y);
