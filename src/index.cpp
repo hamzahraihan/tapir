@@ -610,7 +610,7 @@ std::vector<App> Index::DemoApps() {
   apps.reserve(10);
 
   auto addApp = [&](const wchar_t* name, const wchar_t* slug,
-                    const wchar_t* iconPath) {
+                    const wchar_t* iconPath, std::uint32_t launches = 0) {
     App app;
     app.name = name;
     fuzzy::FoldInto(app.name, app.folded);
@@ -618,20 +618,23 @@ std::vector<App> Index::DemoApps() {
     app.iconKey = iconPath != nullptr ? iconPath : L"";
     app.shortLabel = L"App";
     app.key = L"demo:" + std::wstring(slug);
-    app.launchCount = 0;
+    // Curated launch counts so the demo shows a Recent group without touching
+    // the real launches.dat. Apps with a count also get the usage boost, so the
+    // counts are kept off the apps the fuzzy capture queries match.
+    app.launchCount = launches;
     apps.push_back(std::move(app));
   };
 
   addApp(L"Visual Studio Code", L"vscode", L"shell:AppsFolder\\Microsoft.VisualStudioCode");
   addApp(L"Google Chrome", L"chrome", L"shell:AppsFolder\\Chrome");
   addApp(L"Windows Terminal", L"terminal",
-         L"shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App");
+         L"shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", 11);
   addApp(L"Microsoft Copilot", L"copilot", nullptr);
-  addApp(L"Notion", L"notion", nullptr);
+  addApp(L"Notion", L"notion", nullptr, 2);
   addApp(L"PowerShell 7", L"powershell",
-         L"shell:AppsFolder\\Microsoft.PowerShell_8wekyb3d8bbwe!App");
-  addApp(L"File Explorer", L"explorer", L"shell:AppsFolder\\Microsoft.Windows.Explorer");
-  addApp(L"Spotify", L"spotify", nullptr);
+         L"shell:AppsFolder\\Microsoft.PowerShell_8wekyb3d8bbwe!App", 4);
+  addApp(L"File Explorer", L"explorer", L"shell:AppsFolder\\Microsoft.Windows.Explorer", 6);
+  addApp(L"Spotify", L"spotify", nullptr, 1);
   addApp(L"Discord", L"discord", L"shell:AppsFolder\\com.squirrel.Discord.Discord");
   addApp(L"Command Prompt", L"cmd",
          L"shell:AppsFolder\\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\cmd.exe");

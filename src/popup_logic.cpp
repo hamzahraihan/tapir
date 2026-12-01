@@ -94,6 +94,33 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   return -1;
 }
 
+std::size_t recentRowCount(std::span<const std::uint32_t> launchCounts) noexcept {
+  std::size_t count = 0;
+  for (const std::uint32_t launchCount : launchCounts) {
+    if (launchCount == 0) break;
+    ++count;
+  }
+  return count;
+}
+
+int resultRowAtY(float yDip, std::size_t rowCount,
+                 std::span<const std::size_t> headerRows, float searchHeightDip,
+                 float headerHeightDip, float rowHeightDip) noexcept {
+  if (rowCount == 0 || yDip < searchHeightDip) return -1;
+  float y = searchHeightDip;
+  std::size_t nextHeader = 0;
+  for (std::size_t row = 0; row < rowCount; ++row) {
+    if (nextHeader < headerRows.size() && headerRows[nextHeader] == row) {
+      y += headerHeightDip;
+      ++nextHeader;
+      if (yDip < y) return -1;  // the point sits in the header band
+    }
+    if (yDip < y + rowHeightDip) return static_cast<int>(row);
+    y += rowHeightDip;
+  }
+  return -1;
+}
+
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept {
   if (query.empty()) return {};
   std::size_t last = 0;

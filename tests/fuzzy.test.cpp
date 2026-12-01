@@ -142,6 +142,26 @@ TEST_CASE("fuzzy: an empty query ranks by launch count") {
   CHECK_EQ(out[0].index, 1);
 }
 
+TEST_CASE("fuzzy: an empty query groups launched apps ahead of the rest") {
+  // The Apps screen splits the visible rows on this prefix to build the Recent
+  // section, so every launched app has to rank above every unlaunched one.
+  std::array<Entry, 5> entries{{
+      {L"Zulu", L"zulu", {}, 0},
+      {L"Alpha", L"alpha", {}, 0},
+      {L"Mike", L"mike", {}, 12},
+      {L"Bravo", L"bravo", {}, 3},
+      {L"Kilo", L"kilo", {}, 0},
+  }};
+  std::array<Result, 5> out{};
+  REQUIRE_EQ(ScoreAll(entries, L"", out), 5);
+  CHECK_EQ(entries[out[0].index].name, L"Mike");
+  CHECK_EQ(entries[out[1].index].name, L"Bravo");
+  // Unlaunched rows are a tie; they read alphabetically below the Recent group.
+  CHECK_EQ(entries[out[2].index].name, L"Alpha");
+  CHECK_EQ(entries[out[3].index].name, L"Kilo");
+  CHECK_EQ(entries[out[4].index].name, L"Zulu");
+}
+
 TEST_CASE("fuzzy: a heavily launched app overtakes a modestly better match") {
   // "xabcd" has a 15-point consecutive-match advantage over "xacbd", but the
   // log-scaled launch boost (30 per level, capped at 300) moves the frequent entry ahead.

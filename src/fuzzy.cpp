@@ -113,6 +113,33 @@ bool Better(const Result& a, const Result& b) noexcept {
   return a.index < b.index;
 }
 
+bool NameLess(std::wstring_view a, std::wstring_view b) noexcept {
+  const std::size_t common = std::min(a.size(), b.size());
+  for (std::size_t i = 0; i < common; ++i) {
+    const char16_t left = Fold(a[i]);
+    const char16_t right = Fold(b[i]);
+    if (left != right) return left < right;
+  }
+  return a.size() < b.size();
+}
+
+// An empty query scores only by launch count, so every unlaunched entry is a
+// tie. Rank still has to put some order on that tail; name order makes browsing
+// the whole list below the Recent group read predictably.
+void SortUnlaunchedTail(std::span<const Entry> entries,
+                        std::span<Result> results) noexcept {
+  std::size_t first = 0;
+  while (first < results.size() && results[first].launchCount != 0) ++first;
+  std::sort(results.begin() + static_cast<std::ptrdiff_t>(first), results.end(),
+            [entries](const Result& a, const Result& b) {
+              const std::wstring_view left = entries[a.index].name;
+              const std::wstring_view right = entries[b.index].name;
+              if (NameLess(left, right)) return true;
+              if (NameLess(right, left)) return false;
+              return a.index < b.index;
+            });
+}
+
 }  // namespace
 
 char16_t Fold(char16_t c) noexcept {
@@ -264,6 +291,9 @@ std::size_t Rank(std::span<const Entry> entries, std::wstring_view query,
       selectNs += std::chrono::duration_cast<std::chrono::nanoseconds>(
                       std::chrono::steady_clock::now() - selectStart).count();
     }
+  }
+  if (query.empty() && count > 1) {
+    SortUnlaunchedTail(entries, out.first(count));
   }
   if (marks != nullptr) {
     marks->scoreUs += scoreNs / 1000;

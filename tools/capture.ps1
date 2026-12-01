@@ -4,7 +4,8 @@ param(
     [int]$Scale = 2,
     [int]$Fps = 20,
     [double]$DurationSeconds = 7.0,
-    [switch]$KeepFrames
+    [switch]$KeepFrames,
+    [switch]$SkipHero
 )
 
 $ErrorActionPreference = 'Stop'
@@ -294,8 +295,10 @@ function New-Hero([System.Drawing.Bitmap]$background, [string]$heroPath, [string
 }
 
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Executable not found: $Exe" }
-$ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
-if (-not $ffmpeg) { throw 'ffmpeg is required to encode the hero GIF' }
+if (-not $SkipHero) {
+    $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
+    if (-not $ffmpeg) { throw 'ffmpeg is required to encode the hero GIF' }
+}
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $shotsDir = Join-Path $OutDir 'screenshots'
@@ -307,10 +310,16 @@ try {
     Save-Still $background 'co' 'apps' (Join-Path $shotsDir 'apps-code.png')
     Save-Still $background 'chr' 'apps' (Join-Path $shotsDir 'apps-chr.png')
     Save-Still $background '' 'clipboard' (Join-Path $shotsDir 'clipboard.png')
-    $framesDir = Join-Path $PSScriptRoot '..\build\capture-frames'
-    New-Hero $background (Join-Path $OutDir 'hero.gif') $framesDir
-    if (-not $KeepFrames) {
-        Remove-Item -LiteralPath $framesDir -Recurse -Force -ErrorAction SilentlyContinue
+    # Compact mode hides the list for an empty Apps query, so the Recent group
+    # only shows in the expanded variant.
+    Save-Still $background '' 'apps-expanded' (Join-Path $shotsDir 'apps-recent.png')
+    Save-Still $background '' 'apps' (Join-Path $shotsDir 'apps-compact.png')
+    if (-not $SkipHero) {
+        $framesDir = Join-Path $PSScriptRoot '..\build\capture-frames'
+        New-Hero $background (Join-Path $OutDir 'hero.gif') $framesDir
+        if (-not $KeepFrames) {
+            Remove-Item -LiteralPath $framesDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 } finally {
     $background.Dispose()
