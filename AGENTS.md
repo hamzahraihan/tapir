@@ -235,6 +235,7 @@ Do not add other actions without asking.
 - **Budgets and milestones.** `docs/agents/milestones.md` holds the performance and size budgets and the ordered milestones. Read it when planning scope, sequencing work, or measuring a budget.
 - **Workflow and done criteria.** `docs/agents/workflow.md` holds the working rules and the definition of done. Read it when choosing how to work or judging milestone completion.
 - **Accepted spec deviations.** `docs/adr/0001-design-critique-deviations.md` records the three accepted deviations from the issue #16 spec (usage-first launch boost, 62 DIP search row, no result-row type label). Read it when changing fuzzy scoring, search-row height, or result-row layout.
+- **Tray refresh and config-open actions.** `docs/adr/0002-tray-refresh-and-config-open.md` records the issue #31/#32 tray additions (manual index refresh, Open config submenu). Read it when changing tray commands or config-path opening behavior.
 
 ## Agent skills
 

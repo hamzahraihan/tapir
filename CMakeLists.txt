@@ -97,6 +97,7 @@ add_executable(${APP_NAME} WIN32
   src/util/start_menu_watcher.h
   src/util/startup.cpp
   src/util/startup.h
+  src/util/text.h
   src/util/update_manifest.cpp
   src/util/update_manifest.h
   ${CMAKE_CURRENT_BINARY_DIR}/app.rc

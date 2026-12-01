@@ -12,6 +12,11 @@ namespace {
 constexpr UINT kTrayIconId = 1;
 constexpr const wchar_t* kAnimationsLabel = L"Show/Hide animation";
 constexpr const wchar_t* kSettingsLabel = L"Settings";
+constexpr const wchar_t* kRefreshIndexLabel = L"Refresh app index";
+constexpr const wchar_t* kOpenConfigLabel = L"Open config";
+constexpr const wchar_t* kOpenConfigFolderLabel = L"Config folder";
+constexpr const wchar_t* kOpenConfigFileLabel = L"config.toml";
+constexpr const wchar_t* kOpenLogFileLabel = L"tapir.log";
 constexpr const wchar_t* kRestartLabel = L"Restart";
 constexpr const wchar_t* kQuitLabel = L"Quit";
 
@@ -25,17 +30,48 @@ bool appendItem(HMENU menu, Command command, const wchar_t* label, bool checked)
     return AppendMenuW(menu, flags, static_cast<UINT_PTR>(command), label) != 0;
 }
 
+void discardMenu() {
+    if (g_menu != nullptr) DestroyMenu(g_menu);
+    g_menu = nullptr;
+}
+
 bool buildMenu() {
     g_menu = CreatePopupMenu();
     if (g_menu == nullptr) return false;
-    if (appendItem(g_menu, Command::Animations, kAnimationsLabel, g_animationsChecked) &&
-        appendItem(g_menu, Command::Settings, kSettingsLabel, false) &&
-        appendItem(g_menu, Command::Restart, kRestartLabel, false) &&
+
+    // The submenu is owned by g_menu once appended; destroy it only before
+    // that point (and on any failure path).
+    HMENU openConfig = CreatePopupMenu();
+    if (openConfig == nullptr) {
+        discardMenu();
+        return false;
+    }
+    if (!appendItem(openConfig, Command::OpenConfigFolder, kOpenConfigFolderLabel, false) ||
+        !appendItem(openConfig, Command::OpenConfigFile, kOpenConfigFileLabel, false) ||
+        !appendItem(openConfig, Command::OpenLogFile, kOpenLogFileLabel, false)) {
+        DestroyMenu(openConfig);
+        discardMenu();
+        return false;
+    }
+    if (!appendItem(g_menu, Command::Animations, kAnimationsLabel, g_animationsChecked) ||
+        !appendItem(g_menu, Command::Settings, kSettingsLabel, false) ||
+        !appendItem(g_menu, Command::RefreshIndex, kRefreshIndexLabel, false)) {
+        DestroyMenu(openConfig);
+        discardMenu();
+        return false;
+    }
+    // Keep the visible order in sync with README.md's tray menu contract.
+    if (AppendMenuW(g_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(openConfig),
+                    kOpenConfigLabel) == 0) {
+        DestroyMenu(openConfig);
+        discardMenu();
+        return false;
+    }
+    if (appendItem(g_menu, Command::Restart, kRestartLabel, false) &&
         appendItem(g_menu, Command::Quit, kQuitLabel, false)) {
         return true;
     }
-    DestroyMenu(g_menu);
-    g_menu = nullptr;
+    discardMenu();
     return false;
 }
 

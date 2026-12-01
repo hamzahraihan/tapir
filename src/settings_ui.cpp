@@ -4,6 +4,7 @@
 #include "hotkey.h"
 #include "themes.h"
 #include "update_check.h"
+#include "util/text.h"
 #include "util/update_manifest.h"
 
 #include <d2d1.h>
@@ -117,19 +118,6 @@ std::optional<State> g_state;
 
 const wchar_t* class_name() noexcept { return L"tapir-settings-window"; }
 
-std::string toUtf8(std::wstring_view text) {
-    if (text.empty()) return {};
-    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(),
-                                           static_cast<int>(text.size()), nullptr, 0,
-                                           nullptr, nullptr);
-    std::string out(static_cast<std::size_t>(length > 0 ? length : 0), '\0');
-    if (length > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                            out.data(), length, nullptr, nullptr);
-    }
-    return out;
-}
-
 std::wstring trim(std::wstring_view text) {
     std::size_t begin = 0;
     std::size_t end = text.size();
@@ -189,21 +177,21 @@ D2D1_COLOR_F toColor(Rgb rgb, float alpha = 1.0f) {
     return D2D1::ColorF(rgb.r / 255.0f, rgb.g / 255.0f, rgb.b / 255.0f, alpha);
 }
 
-std::string quoted(std::wstring_view text) {
+std::string quotedValue(std::wstring_view text) {
     std::wstring out = L"\"";
     for (const wchar_t c : text) {
         if (c == L'\\' || c == L'"') out += L'\\';
         out += c;
     }
     out += L'"';
-    return toUtf8(out);
+    return util::wideToUtf8(out);
 }
 
 std::string arrayLiteral(const std::vector<std::wstring>& items) {
     std::string out = "[";
     for (std::size_t i = 0; i < items.size(); ++i) {
         if (i != 0) out += ", ";
-        out += quoted(items[i]);
+        out += quotedValue(items[i]);
     }
     out += "]";
     return out;
@@ -770,22 +758,22 @@ void accept(State& state) {
         const std::wstring text = trim(state.values[i]);
         switch (kFields[i].kind) {
         case Kind::Bool:
-            value.text = toUtf8(text);
+            value.text = util::wideToUtf8(text);
             break;
         case Kind::Int:
         case Kind::Float:
-            value.text = toUtf8(text);
+            value.text = util::wideToUtf8(text);
             break;
         case Kind::Hotkey:
         case Kind::Text:
         case Kind::Color:
-            value.text = quoted(text);
+            value.text = quotedValue(text);
             break;
         case Kind::Cycle:
             if (i == 13 && !text.empty() && text.front() >= L'0' && text.front() <= L'9') {
-                value.text = toUtf8(text);
+                value.text = util::wideToUtf8(text);
             } else {
-                value.text = quoted(text);
+                value.text = quotedValue(text);
             }
             break;
         case Kind::List:

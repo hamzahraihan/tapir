@@ -7,7 +7,9 @@
 #include "gfx.h"
 #include "settings_ui.h"
 #include "tray.h"
+#include "util/config_path.h"
 #include "util/history_store.h"
+#include "util/text.h"
 #include "hotkey.h"
 #include "icons.h"
 #include "index.h"
@@ -56,6 +58,34 @@ std::wstring_view appSubtitle(const index::App& app) noexcept {
     if (!app.aumid.empty()) return L"UWP";
     if (app.shortLabel == L"AppsFolder" || app.shortLabel == L"App") return L"Win32";
     return app.shortLabel;
+}
+
+// Opens a config target with its default handler. Missing targets never reach
+// the shell: they produce a reason-only log line instead of an error dialog.
+void openConfigTarget(util::config::OpenTarget target) {
+    const util::config::OpenResolution resolved = util::config::resolveForOpen(target);
+    if (resolved.status != util::config::OpenStatus::Ready) {
+        diagnostics::append(util::config::logPath(), "tray: cannot open " +
+                                                         util::config::describeOpenFailure(resolved) +
+                                                         "\n");
+        return;
+    }
+    const HINSTANCE result =
+        ShellExecuteW(nullptr, L"open", resolved.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<std::uintptr_t>(result) > 32) return;
+
+    // A fresh Windows install often has no default handler for .toml or .log.
+    // Fall back to a known opener so the action still works in that case.
+    const wchar_t* fallback = target == util::config::OpenTarget::ConfigDirectory
+                                  ? L"explorer.exe"
+                                  : L"notepad.exe";
+    const std::wstring quoted = L"\"" + resolved.path + L"\"";
+    const HINSTANCE fallbackResult = ShellExecuteW(
+        nullptr, L"open", fallback, quoted.c_str(), nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<std::uintptr_t>(fallbackResult) <= 32) {
+        diagnostics::append(util::config::logPath(),
+                            "tray: shell could not open " + util::wideToUtf8(resolved.path) + "\n");
+    }
 }
 
 std::filesystem::path probeOutputPath() {
@@ -1453,6 +1483,23 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     g_settingsOwner = app;
     if (app->backdrop) backdrop::setVisible(*app->backdrop, false);
     settings::open(app->popup, app->settings, &onSettingsDone);
+                break;
+            case tray::Command::RefreshIndex:
+                if (app->appIndex != nullptr) {
+                    diagnostics::append(util::config::logPath(),
+                                        "tray: app index refresh requested\n");
+                    app->appIndex->Refresh(app->settings, app->popup, kIndexReadyMessage,
+                                           true);
+                }
+                break;
+            case tray::Command::OpenConfigFolder:
+                openConfigTarget(util::config::OpenTarget::ConfigDirectory);
+                break;
+            case tray::Command::OpenConfigFile:
+                openConfigTarget(util::config::OpenTarget::ConfigFile);
+                break;
+            case tray::Command::OpenLogFile:
+                openConfigTarget(util::config::OpenTarget::LogFile);
                 break;
             case tray::Command::Restart:
                 app->restartRequested = true;

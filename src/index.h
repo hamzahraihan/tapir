@@ -88,7 +88,7 @@ class Index {
   void Restart(const tapir::Settings& settings, HWND notifyWindow,
                unsigned int notifyMessage);
   void Refresh(const tapir::Settings& settings, HWND notifyWindow,
-               unsigned int notifyMessage);
+               unsigned int notifyMessage, bool feedback = false);
   void LoadCached();
   void LoadDemo();
   bool Ready() const;
@@ -103,7 +103,12 @@ class Index {
    std::thread worker_;
    std::thread restartThread_;
    mutable std::mutex mutex_;
+  std::mutex persistMutex_; // serializes cache writes without holding mutex_
   std::shared_ptr<const Snapshot> snapshot_;
+    // A newer Start/Restart/Refresh supersedes any in-flight build, so a slow
+    // older worker cannot publish results over a newer one.
+    std::uint64_t generation_ = 0;
+    bool Publish(std::shared_ptr<const Snapshot> built, std::uint64_t generation);
    tapir::launches::Table launchTable_;
    std::wstring launchesPath_;
    std::vector<std::wstring> sources_;
@@ -117,9 +122,11 @@ class Index {
   std::condition_variable refreshCv_;
   bool refreshPending_ = false;
   bool refreshStop_ = false;
+  std::uint64_t refreshGeneration_ = 0;
   tapir::Settings refreshSettings_;
   HWND refreshNotifyWindow_ = nullptr;
   unsigned int refreshNotifyMessage_ = 0;
+  bool refreshFeedback_ = false;
   void RefreshWorker();
 };
 

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <string>
+#include <string_view>
 
 namespace tapir::util::config {
 
@@ -12,6 +13,22 @@ std::wstring logPath();
 std::wstring historyPath();
 std::wstring historyTempPath();
 std::wstring historyBackupPath();
+
+enum class OpenTarget { ConfigDirectory, ConfigFile, LogFile };
+enum class OpenStatus { Ready, Unresolvable, Missing, Inaccessible };
+
+struct OpenResolution {
+    std::wstring path;
+    OpenStatus status = OpenStatus::Ready;
+    std::string detail; // UTF-8 path for Missing, system error text for Inaccessible
+};
+
+// Resolves a UI "open" target through directory()/configPath()/logPath() and
+// checks that it exists. Pure: no shell calls, so it is unit-testable.
+OpenResolution resolveForOpen(OpenTarget target);
+
+// Formats a reason-only diagnostic for a failed resolution. Pure.
+std::string describeOpenFailure(const OpenResolution& resolution);
 
 class DirectoryWatcher {
 public:

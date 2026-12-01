@@ -25,11 +25,19 @@ bool ensureDefaults() {
     std::filesystem::create_directories(dir, error);
     if (error) return false;
     const std::wstring path = util::config::configPath();
-    if (std::filesystem::exists(path, error)) return true;
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output) return false;
-    output << config::defaultText();
-    return output.good();
+    if (!std::filesystem::exists(path, error)) {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        if (!output) return false;
+        output << config::defaultText();
+        if (!output.good()) return false;
+    }
+    // The log is an "Open config" target, so make it exist on a fresh install.
+    // Failure is non-fatal: diagnostics::append will try again when needed.
+    const std::wstring log = util::config::logPath();
+    if (!log.empty() && !std::filesystem::exists(log, error)) {
+        std::ofstream(log, std::ios::binary | std::ios::app);
+    }
+    return true;
 }
 
 bool Watcher::start(const Settings& initial) {

@@ -2,7 +2,16 @@
 #include <windows.h>
 namespace tapir::tray {
 enum class Event { None, LeftClick };
-enum class Command : WPARAM { Animations = 1, Settings = 2, Restart = 3, Quit = 4 };
+enum class Command : WPARAM {
+    Animations = 1,
+    Settings = 2,
+    Restart = 3,
+    Quit = 4,
+    RefreshIndex = 5,
+    OpenConfigFolder = 6,
+    OpenConfigFile = 7,
+    OpenLogFile = 8,
+};
 inline constexpr UINT kNotifyMessage = WM_APP + 3;   // tray callback -> owner hwnd
 inline constexpr UINT kCommandMessage = WM_APP + 4;  // menu command -> owner hwnd
 bool create(HWND owner, HICON icon);                 // NIM_ADD, tooltip "tapir"

@@ -98,7 +98,7 @@ Set `details_pane = true` in `[window]` to show a pane beside the list in Clipbo
 
 tapir reads `%USERPROFILE%\.config\tapir\config.toml`. On first run it creates the directory and a commented default file. It never overwrites an existing config on startup. Set `TAPIR_CONFIG_DIR` to use a different directory.
 
-The tray icon opens a Settings window. Every key can be edited there, and changes are written to `config.toml` when you press OK. The writer patches values in place, so comments and unknown keys survive. The tray menu toggles animations, restarts tapir, and quits it. Left-clicking the tray icon shows or hides the popup.
+The tray icon opens a Settings window. Every key can be edited there, and changes are written to `config.toml` when you press OK. The writer patches values in place, so comments and unknown keys survive. The tray menu toggles animations, refreshes the app index, opens the config folder, `config.toml`, and `tapir.log`, restarts tapir, and quits it. Left-clicking the tray icon shows or hides the popup.
 
 tapir watches the config directory and applies changes 300 ms after a change. Invalid TOML leaves the last good config in place and writes an error to the log. Missing keys use defaults. Unknown keys produce a warning in the log.
 
@@ -203,7 +203,7 @@ Two areas still need a person at a real desktop: mixed-DPI behavior across monit
 <summary>Tray and settings checklist</summary>
 
 1. Press the hotkey to show the popup, then left-click the tray icon to hide it; left-click again to show it.
-2. Right-click the tray icon. The menu has four items in order: Show/Hide animation, Settings, Restart, Quit. Toggle the animation item, confirm its checkmark follows, then edit `general.animations` in `config.toml` by hand and confirm the checkmark follows the reload.
+2. Right-click the tray icon. The menu has Show/Hide animation, Settings, Refresh app index, Open config (submenu: Config folder, config.toml, tapir.log), Restart, Quit. Toggle the animation item, confirm its checkmark follows, then edit `general.animations` in `config.toml` by hand and confirm the checkmark follows the reload. Choose Refresh app index and confirm results still update without a restart.
 3. Open Settings from the tray. Check all five tabs, edit a value and a hotkey with Record, press Cancel and confirm nothing changed, then press OK and confirm the value persists after a restart. Check that comments and unknown keys remain in `config.toml`.
 4. Flip `privacy.encrypt_history` in Settings with an existing `history.dat`, confirm `history.dat.bak` appears and history still works after restart.
 5. Choose Restart from the tray menu and confirm the popup and tray icon come back. Choose Quit and confirm the process exits and the tray icon disappears.

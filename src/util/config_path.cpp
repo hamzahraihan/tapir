@@ -1,8 +1,11 @@
 #include "config_path.h"
 
 #include "constants.h"
+#include "util/text.h"
 
 #include <filesystem>
+#include <string>
+#include <system_error>
 
 namespace tapir::util::config {
 namespace {
@@ -45,6 +48,51 @@ std::wstring historyTempPath() {
 
 std::wstring historyBackupPath() {
     return (std::filesystem::path(directory()) / L"history.dat.bak").wstring();
+}
+
+OpenResolution resolveForOpen(OpenTarget target) {
+    OpenResolution result;
+    switch (target) {
+    case OpenTarget::ConfigDirectory:
+        result.path = directory();
+        break;
+    case OpenTarget::ConfigFile:
+        result.path = configPath();
+        break;
+    case OpenTarget::LogFile:
+        result.path = logPath();
+        break;
+    }
+    if (result.path.empty()) {
+        result.status = OpenStatus::Unresolvable;
+        return result;
+    }
+    std::error_code error;
+    if (!std::filesystem::exists(result.path, error)) {
+        if (error) {
+            result.status = OpenStatus::Inaccessible;
+            result.detail = error.message();
+        } else {
+            result.status = OpenStatus::Missing;
+            result.detail = util::wideToUtf8(result.path);
+        }
+    }
+    return result;
+}
+
+std::string describeOpenFailure(const OpenResolution& resolution) {
+    switch (resolution.status) {
+    case OpenStatus::Ready:
+        return {};
+    case OpenStatus::Unresolvable:
+        return "config path could not be resolved";
+    case OpenStatus::Missing:
+        return "missing " + resolution.detail;
+    case OpenStatus::Inaccessible:
+        return "cannot access " + util::wideToUtf8(resolution.path) + ": " +
+               resolution.detail;
+    }
+    return {};
 }
 
 DirectoryWatcher::~DirectoryWatcher() {

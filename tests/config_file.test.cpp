@@ -62,6 +62,38 @@ TEST_CASE("config paths follow the TAPIR_CONFIG_DIR override") {
     CHECK(tapir::util::config::logPath().find(L"tapir.log") != std::wstring::npos);
 }
 
+TEST_CASE("open targets use config paths and report missing files") {
+    const EnvOverride override(L"TAPIR_CONFIG_DIR", testDirectory());
+    resetDirectory();
+
+    using tapir::util::config::OpenStatus;
+    using tapir::util::config::OpenTarget;
+    using tapir::util::config::describeOpenFailure;
+    using tapir::util::config::resolveForOpen;
+
+    const auto folder = resolveForOpen(OpenTarget::ConfigDirectory);
+    CHECK(folder.path == testDirectory());
+    CHECK(folder.status == OpenStatus::Ready);
+
+    auto config = resolveForOpen(OpenTarget::ConfigFile);
+    CHECK(config.path == tapir::util::config::configPath());
+    CHECK(config.status == OpenStatus::Missing);
+    CHECK(describeOpenFailure(config).find("missing") != std::string::npos);
+
+    writeFile(config.path, "[general]\n");
+    config = resolveForOpen(OpenTarget::ConfigFile);
+    CHECK(config.status == OpenStatus::Ready);
+
+    auto log = resolveForOpen(OpenTarget::LogFile);
+    CHECK(log.path == tapir::util::config::logPath());
+    CHECK(log.status == OpenStatus::Missing);
+
+    writeFile(log.path, "warning: test\n");
+    log = resolveForOpen(OpenTarget::LogFile);
+    CHECK(log.status == OpenStatus::Ready);
+    CHECK(describeOpenFailure(log).empty());
+}
+
 TEST_CASE("first run writes a commented default config and never overwrites it") {
     const EnvOverride override(L"TAPIR_CONFIG_DIR", testDirectory());
     resetDirectory();
@@ -71,6 +103,8 @@ TEST_CASE("first run writes a commented default config and never overwrites it")
     CHECK(initial.find("[general]") != std::string::npos);
     CHECK(initial.find("Ctrl+Space") != std::string::npos);
     CHECK(initial.find('#') != std::string::npos);
+    // The log is an "Open config" target, so it must exist on a fresh install.
+    CHECK(std::filesystem::exists(tapir::util::config::logPath()));
 
     writeFile(tapir::util::config::configPath(), "[general]\nhotkey = \"Ctrl+K\"\n");
     REQUIRE(tapir::config_file::ensureDefaults());

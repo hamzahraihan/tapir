@@ -494,18 +494,16 @@ void Index::Start(const tapir::Settings& settings, HWND notifyWindow,
                   unsigned int notifyMessage) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (worker_.joinable()) return;
+  ++generation_;
+  const std::uint64_t generation = generation_;
   sources_ = settings.index.sources;
   launchesPath_ = LaunchesPath();
   LoadLaunches();
   const tapir::launches::Table tableCopy = launchTable_;
-  worker_ = std::thread([this, settings, tableCopy, notifyWindow, notifyMessage]() {
+  worker_ = std::thread([this, settings, tableCopy, notifyWindow, notifyMessage, generation]() {
     ComInitializer com;
     std::shared_ptr<const Snapshot> built = BuildSnapshot(settings, tableCopy);
-    Persist(*built);
-    {
-      std::lock_guard<std::mutex> guard(mutex_);
-      snapshot_ = std::move(built);
-    }
+    if (!Publish(std::move(built), generation)) return; // superseded
     if (notifyWindow != nullptr) {
       ::PostMessageW(notifyWindow, notifyMessage, 0, 0);
     }
@@ -528,13 +526,19 @@ void Index::Restart(const tapir::Settings& settings, HWND notifyWindow,
 }
 
 void Index::Refresh(const tapir::Settings& settings, HWND notifyWindow,
-                    unsigned int notifyMessage) {
+                    unsigned int notifyMessage, bool feedback) {
   {
     std::lock_guard<std::mutex> lock(refreshMutex_);
     if (refreshStop_) return;
     refreshSettings_ = settings;
     refreshNotifyWindow_ = notifyWindow;
     refreshNotifyMessage_ = notifyMessage;
+    refreshFeedback_ = feedback;
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      ++generation_;
+      refreshGeneration_ = generation_;
+    }
     refreshPending_ = true;
     if (!refreshWorker_.joinable()) {
       refreshWorker_ = std::thread([this] { RefreshWorker(); });
@@ -553,24 +557,47 @@ void Index::RefreshWorker() {
     const tapir::Settings settings = refreshSettings_;
     const HWND notifyWindow = refreshNotifyWindow_;
     const unsigned int notifyMessage = refreshNotifyMessage_;
+    const bool feedback = refreshFeedback_;
     tapir::launches::Table tableCopy;
+    std::uint64_t generation = 0;
     {
       std::lock_guard<std::mutex> guard(mutex_);
       tableCopy = launchTable_;
+      generation = refreshGeneration_;
     }
     lock.unlock();
     ConfigDir();
     std::shared_ptr<const Snapshot> built = BuildSnapshot(settings, tableCopy);
-    Persist(*built);
-    {
-      std::lock_guard<std::mutex> guard(mutex_);
-      snapshot_ = std::move(built);
-    }
-    if (notifyWindow != nullptr) {
-      ::PostMessageW(notifyWindow, notifyMessage, 0, 0);
+    const bool published = Publish(std::move(built), generation);
+    if (published) {
+      if (feedback) {
+        diagnostics::append(util::config::logPath(), "app index refresh completed\n");
+      }
+      if (notifyWindow != nullptr) {
+        ::PostMessageW(notifyWindow, notifyMessage, 0, 0);
+      }
     }
     lock.lock();
   }
+}
+
+bool Index::Publish(std::shared_ptr<const Snapshot> built, std::uint64_t generation) {
+  // Serialize cache writes, but never hold mutex_ while touching the disk:
+  // Current()/Ready() run on the per-keystroke path and must not block on I/O.
+  {
+    std::lock_guard<std::mutex> persistGuard(persistMutex_);
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      if (generation != generation_) return false;
+    }
+    Persist(*built);
+  }
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (generation != generation_) return false;
+    snapshot_ = std::move(built);
+  }
+  return true;
 }
 
 std::shared_ptr<const Snapshot> Index::Current() const {
