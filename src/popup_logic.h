@@ -32,6 +32,12 @@ bool listVisible(bool compact, bool appsMode, std::wstring_view query) noexcept;
 bool needsEmptyState(bool visible, std::size_t rowCount) noexcept;
 // Gates result-row hit-testing while the More menu or compact-collapsed list is not showing rows.
 bool resultRowHitTestAllowed(bool moreMenuOpen, bool listVisible) noexcept;
+// Number of result rows the accessibility tree should expose for the current view.
+std::size_t accessibleRowCount(bool listVisible, bool moreMenuOpen,
+                               std::size_t resultCount) noexcept;
+// True when a result index falls inside the scroll window that is drawn on screen.
+bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
+                         std::size_t visibleRows) noexcept;
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip) noexcept;
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept;

@@ -59,6 +59,17 @@ bool resultRowHitTestAllowed(bool moreMenuOpen, bool listVisible) noexcept {
   return !moreMenuOpen && listVisible;
 }
 
+std::size_t accessibleRowCount(bool listVisible, bool moreMenuOpen,
+                               std::size_t resultCount) noexcept {
+  return (listVisible && !moreMenuOpen) ? resultCount : 0;
+}
+
+bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
+                         std::size_t visibleRows) noexcept {
+  return visibleRows != 0 && resultIndex >= scrollOffset &&
+         resultIndex - scrollOffset < visibleRows;
+}
+
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip) noexcept {
   constexpr float kMenuLeftDip = 16.0f;

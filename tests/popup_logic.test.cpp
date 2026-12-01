@@ -10,6 +10,7 @@
 namespace {
 
 using tapir::input::TextBuffer;
+using tapir::popup::accessibleRowCount;
 using tapir::popup::EnterAction;
 using tapir::popup::enterAction;
 using tapir::popup::filterMoreActions;
@@ -24,6 +25,7 @@ using tapir::popup::moreActions;
 using tapir::popup::moreMenuRowAtPoint;
 using tapir::popup::needsEmptyState;
 using tapir::popup::resultRowHitTestAllowed;
+using tapir::popup::resultRowInViewport;
 using tapir::popup::tryAcceptGhost;
 
 }  // namespace
@@ -195,6 +197,24 @@ TEST_CASE("result-row hit-testing is disabled while the More menu is open") {
 TEST_CASE("result-row hit-testing follows list visibility when the menu is closed") {
     CHECK(resultRowHitTestAllowed(false, true));
     CHECK_FALSE(resultRowHitTestAllowed(false, false));
+}
+
+TEST_CASE("accessibility exposes result rows only while the list is showing") {
+    CHECK_EQ(accessibleRowCount(true, false, 5), 5U);
+    CHECK_EQ(accessibleRowCount(true, true, 5), 0U);
+    CHECK_EQ(accessibleRowCount(false, false, 5), 0U);
+    CHECK_EQ(accessibleRowCount(false, true, 0), 0U);
+    CHECK_EQ(accessibleRowCount(true, false, 0), 0U);
+}
+
+TEST_CASE("result rows are in the viewport only inside the scroll window") {
+    CHECK(resultRowInViewport(0, 0, 8));
+    CHECK(resultRowInViewport(7, 0, 8));
+    CHECK_FALSE(resultRowInViewport(8, 0, 8));
+    CHECK(resultRowInViewport(8, 4, 8));
+    CHECK_FALSE(resultRowInViewport(3, 4, 8));
+    CHECK_FALSE(resultRowInViewport(0, 0, 0));
+    CHECK_FALSE(resultRowInViewport(4, 5, 8));
 }
 
 TEST_CASE("more-menu hit-testing maps menu geometry to action rows") {

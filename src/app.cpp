@@ -51,6 +51,7 @@ void app::refreshResults(AppState& app) {
         app.rankedSnapshot = app.snapshot.get();
         app.rankedQuery = app.text.value();
         app.rankedAppsMode = true;
+        ++app.resultsRevision;
 
         app.resultCount = 0;
         app.selected = 0;
@@ -79,6 +80,7 @@ void app::refreshResults(AppState& app) {
     }
     app.rankedQuery = app.text.value();
     app.rankedAppsMode = false;
+    ++app.resultsRevision;
 
     app.resultCount = 0;
     app.selected = 0;
