@@ -1200,12 +1200,26 @@ bool rowVisibleInViewport(const AppState& app, std::size_t resultIndex) {
                                       app::visibleRowCount(app));
 }
 
+std::size_t sectionHeadersAbove(const AppState& app, std::size_t resultIndex) {
+    const SectionPlan plan = planSections(app);
+    const std::size_t visibleIndex = resultIndex - app.scrollOffset;
+    std::size_t headers = 0;
+    for (std::size_t i = 0; i < plan.count; ++i) {
+        const std::size_t firstRow = plan.sections[i].firstRow;
+        if (firstRow >= app.scrollOffset && firstRow - app.scrollOffset <= visibleIndex) {
+            ++headers;
+        }
+    }
+    return headers;
+}
+
 bool rowScreenRect(const AppState& app, std::size_t resultIndex, RECT* out) {
     if (out == nullptr || !rowVisibleInViewport(app, resultIndex)) return false;
     const float scale = static_cast<float>(app.dpi) / 96.0f;
     const float topDip =
         render::kSearchRowHeightDip +
-        static_cast<float>(sectionHeaderCount(app)) * render::kSectionHeaderHeightDip +
+        static_cast<float>(sectionHeadersAbove(app, resultIndex)) *
+            render::kSectionHeaderHeightDip +
         static_cast<float>(resultIndex - app.scrollOffset) * render::kResultRowHeightDip;
     const float rightDip = static_cast<float>(popupWidths(app).listDip);
     POINT origin{0, 0};
