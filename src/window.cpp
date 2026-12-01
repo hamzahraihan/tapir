@@ -23,6 +23,7 @@
 #include "util/placement.h"
 #include "util/startup.h"
 
+#include <oleacc.h>
 #include <psapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
@@ -30,11 +31,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <new>
 #include <span>
 #include <string>
 #include <string_view>
@@ -58,6 +61,41 @@ std::wstring_view appSubtitle(const index::App& app) noexcept {
     if (!app.aumid.empty()) return L"UWP";
     if (app.shortLabel == L"AppsFolder" || app.shortLabel == L"App") return L"Win32";
     return app.shortLabel;
+}
+
+// Child IDs for the result list are one-based result indices, so a row keeps
+// the same ID regardless of how many rows are scrolled into view.
+long selectedChildId(const AppState& app) noexcept {
+    if (popup::accessibleRowCount(
+            popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value()),
+            app.moreMenuOpen, app.resultCount) == 0) {
+        return CHILDID_SELF;
+    }
+    if (!popup::resultRowInViewport(app.selected, app.scrollOffset,
+                                    app::visibleRowCount(app))) {
+        return CHILDID_SELF;
+    }
+    return static_cast<long>(app.selected + 1);
+}
+
+void notifyAccessibleEvent(AppState& app, DWORD event, long childId) noexcept {
+    if (!app.visible || app.popup == nullptr) return;
+    ::NotifyWinEvent(event, app.popup, OBJID_CLIENT, childId);
+}
+
+void notifyStructureChanged(AppState& app) noexcept {
+    notifyAccessibleEvent(app, EVENT_OBJECT_REORDER, CHILDID_SELF);
+}
+
+void notifyAccessibleFocus(AppState& app) noexcept {
+    notifyAccessibleEvent(app, EVENT_OBJECT_FOCUS, selectedChildId(app));
+}
+
+void notifyAccessibleSelection(AppState& app) noexcept {
+    const long child = selectedChildId(app);
+    if (child == CHILDID_SELF) return;
+    notifyAccessibleEvent(app, EVENT_OBJECT_SELECTION, child);
+    notifyAccessibleEvent(app, EVENT_OBJECT_FOCUS, child);
 }
 
 // Opens a config target with its default handler. Missing targets never reach
@@ -232,17 +270,64 @@ MonitorChoice syncDpiToMonitor(AppState& app) {
     return choice;
 }
 
-int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) noexcept {
-    if (!reserveMaximum &&
-        (app.moreMenuOpen ||
-         !popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value()))) {
-        return 0;
+// The section headers drawn for the current palette state. Mirrors the render
+// layout: each section starts with a header above its first visible row, so a
+// section that starts past the last visible row is dropped.
+struct SectionPlan {
+    std::array<render::SectionView, 2> sections{};
+    std::size_t count = 0;
+};
+
+std::size_t launchedRowCount(const AppState& app, std::size_t visible) {
+    std::array<std::uint32_t, kMaxResults> launchCounts{};
+    const std::size_t rows = std::min(visible, launchCounts.size());
+    for (std::size_t i = 0; i < rows; ++i) {
+        const fuzzy::Result* result = app::resultAtRow(app, i);
+        launchCounts[i] = result != nullptr ? result->launchCount : 0;
     }
-    if (reserveMaximum ||
-        (app.appsMode && !app.text.value().empty() && app::visibleRowCount(app) > 1)) {
-        return 2;
+    return popup::recentRowCount(
+        std::span<const std::uint32_t>(launchCounts.data(), rows));
+}
+
+SectionPlan planSections(const AppState& app) {
+    SectionPlan plan;
+    if (app.moreMenuOpen) return plan;
+    if (!popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value())) {
+        return plan;
     }
-    return 1;
+    const std::size_t visible = std::min(app::visibleRowCount(app), kMaxResults);
+
+    if (!app.appsMode) {
+        plan.sections[plan.count++] = {L"Recent", 0, visible};
+        return plan;
+    }
+    if (!app.text.value().empty()) {
+        if (visible > 1) {
+            plan.sections[plan.count++] = {L"Best match", 0, 1};
+            plan.sections[plan.count++] = {L"Other", 1, visible - 1};
+        } else {
+            plan.sections[plan.count++] = {L"Best match", 0, visible};
+        }
+        return plan;
+    }
+
+    // Empty query: the ranking already puts apps with persisted launch counts
+    // first, so they form the leading rows and get their own Recent group.
+    const std::size_t launched = launchedRowCount(app, visible);
+    if (launched > 0) {
+        plan.sections[plan.count++] = {L"Recent", 0, launched};
+        if (visible > launched) {
+            plan.sections[plan.count++] = {L"All apps", launched, visible - launched};
+        }
+        return plan;
+    }
+    plan.sections[plan.count++] = {L"All apps", 0, visible};
+    return plan;
+}
+
+int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) {
+    if (reserveMaximum) return 2;
+    return static_cast<int>(planSections(app).count);
 }
 
 int desiredHeightDip(const AppState& app) noexcept {
@@ -443,21 +528,9 @@ void draw(AppState& app) {
     view.rows = rows.data();
     view.rowCount = visible;
 
-    std::array<render::SectionView, 2> sections{};
-    if (view.listVisible) {
-        if (!app.appsMode) {
-            sections[0] = {L"Recent", 0, visible};
-            view.sectionCount = 1;
-        } else if (app.text.value().empty()) {
-            sections[0] = {L"Top result", 0, visible};
-            view.sectionCount = 1;
-        } else {
-            sections[0] = {L"Best match", 0, 1};
-            sections[1] = {L"Other", 1, visible > 1 ? visible - 1 : 0};
-            view.sectionCount = 2;
-        }
-    }
-    view.sections = sections.data();
+    const SectionPlan sections = planSections(app);
+    view.sections = sections.sections.data();
+    view.sectionCount = sections.count;
     view.emptyLabel = app.appsMode
                           ? (app.appIndex != nullptr && !app.appIndex->Ready()
                                  ? L"Loading apps..."
@@ -557,8 +630,12 @@ void tickSelection(AppState& app) {
 
 void moveSelectionWithSlide(AppState& app, int delta) {
     const std::size_t before = app.selected - app.scrollOffset;
+    const std::size_t beforeSelected = app.selected;
+    const std::size_t beforeScroll = app.scrollOffset;
     app::moveSelection(app, delta);
     const std::size_t after = app.selected - app.scrollOffset;
+    if (app.scrollOffset != beforeScroll) notifyStructureChanged(app);
+    if (app.selected != beforeSelected) notifyAccessibleSelection(app);
     beginSelectionSlide(app, before, after);
 }
 
@@ -615,13 +692,19 @@ void openMoreMenu(AppState& app) {
     app.moreSelected = 0;
     app.hoveredRow = -1;
     refreshMoreMenu(app);
+    notifyStructureChanged(app);
 }
 
 void onContentChanged(AppState& app) {
     refreshMoreMenu(app);
     snapShow(app);
     app.probe.markInput();
+    const std::uint64_t beforeRevision = app.resultsRevision;
     app::refreshResults(app);
+    if (app.resultsRevision != beforeRevision) {
+        notifyStructureChanged(app);
+        notifyAccessibleSelection(app);
+    }
     if (app.popup == nullptr) return;
     const int target = desiredHeightDip(app);
     const int current = currentHeightDip(app);
@@ -665,15 +748,21 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
     const float scale = static_cast<float>(app.dpi) / 96.0f;
     const float xDip = static_cast<float>(xPx) / scale;
     const float yDip = static_cast<float>(yPx) / scale;
-    const float firstRow = render::kSearchRowHeightDip +
-                           static_cast<float>(sectionHeaderCount(app)) *
-                               render::kSectionHeaderHeightDip;
-    if (xPx < 0 || yDip < firstRow) return -1;
+    if (xPx < 0) return -1;
     const details_layout::Widths widths = popupWidths(app);
     if (xDip >= static_cast<float>(widths.listDip)) return -1;
-    const int row = static_cast<int>((yDip - firstRow) / render::kResultRowHeightDip);
-    if (row < 0 || row >= static_cast<int>(app::visibleRowCount(app))) return -1;
-    return row;
+
+    const SectionPlan plan = planSections(app);
+    std::array<std::size_t, 2> headerRows{};
+    for (std::size_t i = 0; i < plan.count; ++i) {
+        headerRows[i] = plan.sections[i].firstRow;
+    }
+    const std::size_t rowCount = std::min(app::visibleRowCount(app), kMaxResults);
+    return popup::resultRowAtY(
+        yDip, rowCount,
+        std::span<const std::size_t>(headerRows.data(), plan.count),
+        render::kSearchRowHeightDip, render::kSectionHeaderHeightDip,
+        render::kResultRowHeightDip);
 }
 
 constexpr UINT_PTR kShowTimerId = 1;
@@ -753,6 +842,7 @@ void applySettings(AppState& app) {
         if (app.gfx != nullptr) gfx::applySettings(*app.gfx, app.popup, app.settings);
         snapActive(app);
         app::refreshResults(app);
+        notifyStructureChanged(app);
         reposition(app, desiredHeightDip(app));
         refreshSize(app);
         return;
@@ -781,6 +871,7 @@ void applySettings(AppState& app) {
     }
     snapActive(app);
     app::refreshResults(app);
+    notifyStructureChanged(app);
     reposition(app, desiredHeightDip(app));
     refreshSize(app);
 }
@@ -1072,6 +1163,450 @@ void activateSelected(AppState& app, bool copyOnly) {
     if (app::launchSelected(app)) hide(app);
 }
 
+// Reads the row's visible text without touching the renderer's cached layouts.
+// The returned view points into the index snapshot or clipboard history and is
+// only used for the duration of one accessibility call.
+std::wstring_view resultTitle(const AppState& app, std::size_t resultIndex) {
+    if (resultIndex >= app.resultCount || resultIndex >= app.results.size()) return {};
+    if (app.appsMode) {
+        const index::App* found = app::appAtResult(app, resultIndex);
+        if (found != nullptr) return found->name;
+        return {};
+    }
+    if (app.clipboard == nullptr) return {};
+    const clipboard::Entry* entry = app.clipboard->EntryAt(app.results[resultIndex].index);
+    if (entry != nullptr) return entry->preview;
+    return {};
+}
+
+std::wstring resultSubtitle(const AppState& app, std::size_t resultIndex) {
+    if (resultIndex >= app.resultCount || resultIndex >= app.results.size()) return {};
+    if (app.appsMode) {
+        const index::App* found = app::appAtResult(app, resultIndex);
+        return found != nullptr ? std::wstring(appSubtitle(*found)) : std::wstring{};
+    }
+    if (app.clipboard == nullptr) return {};
+    const clipboard::Entry* entry = app.clipboard->EntryAt(app.results[resultIndex].index);
+    if (entry == nullptr) return {};
+    FILETIME nowFiletime{};
+    GetSystemTimeAsFileTime(&nowFiletime);
+    const std::uint64_t nowTicks =
+        (static_cast<std::uint64_t>(nowFiletime.dwHighDateTime) << 32) |
+        static_cast<std::uint64_t>(nowFiletime.dwLowDateTime);
+    return clipboard::RelativeTime(entry->filetime, nowTicks);
+}
+
+bool rowVisibleInViewport(const AppState& app, std::size_t resultIndex) {
+    return popup::resultRowInViewport(resultIndex, app.scrollOffset,
+                                      app::visibleRowCount(app));
+}
+
+std::size_t sectionHeadersAbove(const AppState& app, std::size_t resultIndex) {
+    const SectionPlan plan = planSections(app);
+    const std::size_t visibleIndex = resultIndex - app.scrollOffset;
+    std::size_t headers = 0;
+    for (std::size_t i = 0; i < plan.count; ++i) {
+        const std::size_t firstRow = plan.sections[i].firstRow;
+        if (firstRow >= app.scrollOffset && firstRow - app.scrollOffset <= visibleIndex) {
+            ++headers;
+        }
+    }
+    return headers;
+}
+
+bool rowScreenRect(const AppState& app, std::size_t resultIndex, RECT* out) {
+    if (out == nullptr || !rowVisibleInViewport(app, resultIndex)) return false;
+    const float scale = static_cast<float>(app.dpi) / 96.0f;
+    const float topDip =
+        render::kSearchRowHeightDip +
+        static_cast<float>(sectionHeadersAbove(app, resultIndex)) *
+            render::kSectionHeaderHeightDip +
+        static_cast<float>(resultIndex - app.scrollOffset) * render::kResultRowHeightDip;
+    const float rightDip = static_cast<float>(popupWidths(app).listDip);
+    POINT origin{0, 0};
+    if (app.popup == nullptr || !ClientToScreen(app.popup, &origin)) return false;
+    out->left = origin.x;
+    out->top = origin.y + static_cast<LONG>(std::lround(topDip * scale));
+    out->right = origin.x + static_cast<LONG>(std::lround(rightDip * scale));
+    out->bottom =
+        origin.y + static_cast<LONG>(std::lround((topDip + render::kResultRowHeightDip) * scale));
+    return true;
+}
+
+// Moves the app selection to an arbitrary result index (used by assistive
+// technology), keeping the selected row inside the scroll window.
+void selectResult(AppState& app, std::size_t resultIndex) {
+    if (resultIndex >= app.resultCount) return;
+    const std::size_t visible = app::visibleRowCount(app);
+    app.selected = resultIndex;
+    if (visible > 0) {
+        if (app.selected < app.scrollOffset) {
+            app.scrollOffset = app.selected;
+        } else if (app.selected >= app.scrollOffset + visible) {
+            app.scrollOffset = app.selected - visible + 1;
+        }
+    }
+    app.hoveredRow = -1;
+    draw(app);
+    notifyAccessibleSelection(app);
+}
+
+HRESULT setBstr(BSTR* out, std::wstring_view text) {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = SysAllocStringLen(text.data(), static_cast<UINT>(text.size()));
+    return *out != nullptr ? S_OK : E_OUTOFMEMORY;
+}
+
+bool isSelfChild(const VARIANT& var) noexcept {
+    return var.vt == VT_I4 && var.lVal == CHILDID_SELF;
+}
+
+bool childIdFromVariant(const VARIANT& var, long* id) noexcept {
+    if (id == nullptr || var.vt != VT_I4 || var.lVal <= 0) return false;
+    *id = var.lVal;
+    return true;
+}
+
+// Minimal MSAA provider for the custom-drawn results. The popup has no child
+// HWNDs, so the client object is the list and each result index is a simple
+// (one-based) child. UIA's MSAA bridge turns ROLE_SYSTEM_LIST/LISTITEM plus
+// STATE_SYSTEM_SELECTED into list items with selection state.
+class AccessibleRoot final : public IAccessible {
+public:
+    explicit AccessibleRoot(AppState& app) noexcept : app_(app) {}
+
+    AccessibleRoot(const AccessibleRoot&) = delete;
+    AccessibleRoot& operator=(const AccessibleRoot&) = delete;
+
+    // IUnknown
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_INVALIDARG;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == IID_IDispatch || riid == IID_IAccessible) {
+            *ppv = static_cast<IAccessible*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&refs_));
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const LONG refs = InterlockedDecrement(&refs_);
+        if (refs == 0) delete this;
+        return static_cast<ULONG>(refs);
+    }
+
+    // IDispatch (accessibility clients use IAccessible directly)
+    HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* pctinfo) override {
+        if (pctinfo == nullptr) return E_INVALIDARG;
+        *pctinfo = 0;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo**) override {
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR*, UINT, LCID, DISPID*) override {
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke(DISPID, REFIID, LCID, WORD, DISPPARAMS*, VARIANT*,
+                                     EXCEPINFO*, UINT*) override {
+        return E_NOTIMPL;
+    }
+
+    // IAccessible
+    HRESULT STDMETHODCALLTYPE get_accParent(IDispatch** ppdispParent) override {
+        if (ppdispParent == nullptr) return E_INVALIDARG;
+        *ppdispParent = nullptr;
+        return S_FALSE;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accChildCount(long* pcountChildren) override {
+        if (pcountChildren == nullptr) return E_INVALIDARG;
+        *pcountChildren = childCount();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accChild(VARIANT varChild, IDispatch** ppdispChild) override {
+        if (ppdispChild == nullptr) return E_INVALIDARG;
+        *ppdispChild = nullptr;
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id)) return S_FALSE;
+        return validChild(id) ? S_FALSE : E_INVALIDARG;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accName(VARIANT varChild, BSTR* pszName) override {
+        if (pszName == nullptr) return E_INVALIDARG;
+        *pszName = nullptr;
+        if (isSelfChild(varChild)) {
+            return setBstr(pszName, app_.appsMode ? L"Search results" : L"Clipboard history");
+        }
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        const std::wstring_view title = resultTitle(app_, static_cast<std::size_t>(id - 1));
+        return setBstr(pszName, title.empty() ? std::wstring_view(L"(empty)") : title);
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accValue(VARIANT, BSTR* pszValue) override {
+        if (pszValue == nullptr) return E_INVALIDARG;
+        return setBstr(pszValue, L"");
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accDescription(VARIANT varChild,
+                                                 BSTR* pszDescription) override {
+        if (pszDescription == nullptr) return E_INVALIDARG;
+        *pszDescription = nullptr;
+        if (isSelfChild(varChild)) return setBstr(pszDescription, L"");
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        return setBstr(pszDescription, resultSubtitle(app_, static_cast<std::size_t>(id - 1)));
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accRole(VARIANT varChild, VARIANT* pvarRole) override {
+        if (pvarRole == nullptr) return E_INVALIDARG;
+        VariantInit(pvarRole);
+        pvarRole->vt = VT_I4;
+        if (isSelfChild(varChild)) {
+            pvarRole->lVal = ROLE_SYSTEM_LIST;
+            return S_OK;
+        }
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        pvarRole->lVal = ROLE_SYSTEM_LISTITEM;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accState(VARIANT varChild, VARIANT* pvarState) override {
+        if (pvarState == nullptr) return E_INVALIDARG;
+        VariantInit(pvarState);
+        pvarState->vt = VT_I4;
+        if (isSelfChild(varChild)) {
+            pvarState->lVal = STATE_SYSTEM_FOCUSABLE |
+                              (app_.focused ? STATE_SYSTEM_FOCUSED : 0);
+            return S_OK;
+        }
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        const std::size_t index = static_cast<std::size_t>(id - 1);
+        LONG state = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_SELECTABLE;
+        if (index == app_.selected) state |= STATE_SYSTEM_SELECTED;
+        if (index == app_.selected && app_.focused) state |= STATE_SYSTEM_FOCUSED;
+        if (!rowVisibleInViewport(app_, index)) state |= STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN;
+        pvarState->lVal = state;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accHelp(VARIANT varChild, BSTR* pszHelp) override {
+        if (pszHelp == nullptr) return E_INVALIDARG;
+        *pszHelp = nullptr;
+        if (isSelfChild(varChild)) return setBstr(pszHelp, L"");
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        return setBstr(pszHelp, resultSubtitle(app_, static_cast<std::size_t>(id - 1)));
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR* pszHelpFile, VARIANT, long* pidTopic) override {
+        if (pszHelpFile != nullptr) *pszHelpFile = nullptr;
+        if (pidTopic != nullptr) *pidTopic = 0;
+        return S_FALSE;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accKeyboardShortcut(VARIANT varChild,
+                                                      BSTR* pszKeyboardShortcut) override {
+        if (pszKeyboardShortcut == nullptr) return E_INVALIDARG;
+        *pszKeyboardShortcut = nullptr;
+        if (isSelfChild(varChild)) return setBstr(pszKeyboardShortcut, L"");
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        return setBstr(pszKeyboardShortcut, L"");
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accFocus(VARIANT* pvarChild) override {
+        if (pvarChild == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChild);
+        if (!app_.focused) return S_FALSE;
+        pvarChild->vt = VT_I4;
+        pvarChild->lVal = selectedChildId(app_);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accSelection(VARIANT* pvarChildren) override {
+        if (pvarChildren == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChildren);
+        if (rowCount() == 0) return S_FALSE;
+        pvarChildren->vt = VT_I4;
+        pvarChildren->lVal = selectedChildId(app_);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accDefaultAction(VARIANT varChild,
+                                                   BSTR* pszDefaultAction) override {
+        if (pszDefaultAction == nullptr) return E_INVALIDARG;
+        *pszDefaultAction = nullptr;
+        if (isSelfChild(varChild)) return S_FALSE;
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        return setBstr(pszDefaultAction, app_.appsMode ? L"Open" : L"Paste");
+    }
+
+    HRESULT STDMETHODCALLTYPE accSelect(long flagsSelect, VARIANT varChild) override {
+        if (isSelfChild(varChild)) {
+            if ((flagsSelect & SELFLAG_TAKEFOCUS) != 0 && app_.popup != nullptr) {
+                SetFocus(app_.popup);
+                return S_OK;
+            }
+            return S_FALSE;
+        }
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if ((flagsSelect & (SELFLAG_TAKESELECTION | SELFLAG_TAKEFOCUS)) == 0) return S_FALSE;
+        if ((flagsSelect & SELFLAG_TAKEFOCUS) != 0 && app_.popup != nullptr) {
+            SetFocus(app_.popup);
+        }
+        selectResult(app_, static_cast<std::size_t>(id - 1));
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE accLocation(long* pxLeft, long* pyTop, long* pcxWidth,
+                                          long* pcyHeight, VARIANT varChild) override {
+        if (pxLeft == nullptr || pyTop == nullptr || pcxWidth == nullptr ||
+            pcyHeight == nullptr) {
+            return E_INVALIDARG;
+        }
+        *pxLeft = 0;
+        *pyTop = 0;
+        *pcxWidth = 0;
+        *pcyHeight = 0;
+        RECT rect{};
+        if (isSelfChild(varChild)) {
+            if (app_.popup == nullptr || !GetClientRect(app_.popup, &rect)) return S_FALSE;
+            POINT origin{0, 0};
+            if (!ClientToScreen(app_.popup, &origin)) return S_FALSE;
+            rect.left += origin.x;
+            rect.right += origin.x;
+            rect.top += origin.y;
+            rect.bottom += origin.y;
+        } else {
+            long id = 0;
+            if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+            if (!rowScreenRect(app_, static_cast<std::size_t>(id - 1), &rect)) return S_OK;
+        }
+        *pxLeft = rect.left;
+        *pyTop = rect.top;
+        *pcxWidth = rect.right - rect.left;
+        *pcyHeight = rect.bottom - rect.top;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE accNavigate(long navDir, VARIANT varStart,
+                                          VARIANT* pvarEndUpAt) override {
+        if (pvarEndUpAt == nullptr) return E_INVALIDARG;
+        VariantInit(pvarEndUpAt);
+        if (isSelfChild(varStart)) {
+            if (childCount() == 0) return S_FALSE;
+            if (navDir == NAVDIR_FIRSTCHILD || navDir == NAVDIR_LASTCHILD) {
+                pvarEndUpAt->vt = VT_I4;
+                pvarEndUpAt->lVal = navDir == NAVDIR_FIRSTCHILD ? 1 : childCount();
+                return S_OK;
+            }
+            return S_FALSE;
+        }
+        long id = 0;
+        if (!childIdFromVariant(varStart, &id) || !validChild(id)) return E_INVALIDARG;
+        switch (navDir) {
+        case NAVDIR_NEXT:
+        case NAVDIR_DOWN:
+            if (id < childCount()) {
+                pvarEndUpAt->vt = VT_I4;
+                pvarEndUpAt->lVal = id + 1;
+                return S_OK;
+            }
+            return S_FALSE;
+        case NAVDIR_PREVIOUS:
+        case NAVDIR_UP:
+            if (id > 1) {
+                pvarEndUpAt->vt = VT_I4;
+                pvarEndUpAt->lVal = id - 1;
+                return S_OK;
+            }
+            return S_FALSE;
+        default:
+            return S_FALSE;
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE accHitTest(long xLeft, long yTop, VARIANT* pvarChild) override {
+        if (pvarChild == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChild);
+        if (app_.popup == nullptr) return S_FALSE;
+        POINT point{xLeft, yTop};
+        if (!ScreenToClient(app_.popup, &point)) return S_FALSE;
+        const int row = rowAtPoint(app_, point.x, point.y);
+        pvarChild->vt = VT_I4;
+        pvarChild->lVal = row >= 0
+                              ? static_cast<long>(app_.scrollOffset +
+                                                  static_cast<std::size_t>(row) + 1)
+                              : CHILDID_SELF;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT varChild) override {
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        selectResult(app_, static_cast<std::size_t>(id - 1));
+        activateSelected(app_, false);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE put_accName(VARIANT, BSTR) override {
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE put_accValue(VARIANT, BSTR) override {
+        return E_NOTIMPL;
+    }
+
+private:
+    ~AccessibleRoot() = default;
+
+    std::size_t rowCount() const noexcept {
+        if (!app_.visible) return 0;
+        return popup::accessibleRowCount(
+            popup::listVisible(app_.settings.window.compact, app_.appsMode,
+                               app_.text.value()),
+            app_.moreMenuOpen, app_.resultCount);
+    }
+
+    long childCount() const noexcept { return static_cast<long>(rowCount()); }
+
+    bool validChild(long id) const noexcept {
+        return id > 0 && static_cast<std::size_t>(id) <= rowCount();
+    }
+
+    LONG refs_ = 1;
+    AppState& app_;
+};
+
+// The MSAA client object is created on the first WM_GETOBJECT and kept alive
+// for the rest of the process. It reads live state on every call, so it never
+// needs rebuilding, and holding a reference here keeps it valid while a client
+// marshals the interface into another process.
+AccessibleRoot* g_accessibleRoot = nullptr;
+
+LRESULT accessibilityObject(AppState& app, WPARAM wParam) {
+    if (g_accessibleRoot == nullptr) {
+        g_accessibleRoot = new (std::nothrow) AccessibleRoot(app);
+        if (g_accessibleRoot == nullptr) return 0;
+    }
+    return LresultFromObject(IID_IAccessible, wParam, g_accessibleRoot);
+}
+
 void togglePinSelected(AppState& app) {
     // Demo mode owns an in-memory history, so pinning there is safe and lets the
     // demo surface show the pin marker; nothing is written to disk.
@@ -1090,8 +1625,10 @@ void deleteSelected(AppState& app) {
 }
 
 void closeMoreMenu(AppState& app) {
+    const bool wasOpen = app.moreMenuOpen;
     app.moreMenuOpen = false;
     app.moreCount = 0;
+    if (wasOpen) notifyStructureChanged(app);
 }
 
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
@@ -1313,6 +1850,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_ERASEBKGND:
         return 1;
+    case WM_GETOBJECT:
+        // The popup has no child HWNDs. Expose its custom-drawn result list as
+        // an MSAA client object; UIA bridges MSAA into its own tree.
+        if (app != nullptr && static_cast<LONG>(lParam) == OBJID_CLIENT) {
+            return accessibilityObject(*app, wParam);
+        }
+        break;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
@@ -1382,8 +1926,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             if (row >= 0) {
                 const std::size_t before = app->selected - app->scrollOffset;
+                const std::size_t beforeSelected = app->selected;
                 app->selected = app->scrollOffset + static_cast<std::size_t>(row);
                 draw(*app);
+                if (app->selected != beforeSelected) notifyAccessibleSelection(*app);
                 beginSelectionSlide(*app, before, static_cast<std::size_t>(row));
                 activateSelected(*app, false);
             } else {
@@ -1406,7 +1952,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 app->detailsScrollDip = std::max(0.0f, next);
                 draw(*app);
             } else {
+                const std::size_t beforeScroll = app->scrollOffset;
                 app::scrollResults(*app, notches);
+                if (app->scrollOffset != beforeScroll) notifyStructureChanged(*app);
                 onContentChanged(*app);
             }
         }
@@ -1537,7 +2085,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     case WM_SETFOCUS:
-        if (app) { app->focused = true; draw(*app); }
+        if (app) {
+            app->focused = true;
+            draw(*app);
+            notifyAccessibleFocus(*app);
+        }
         return 0;
     case WM_KILLFOCUS:
         if (app) { app->focused = false; draw(*app); }
@@ -1712,6 +2264,12 @@ void destroy(AppState& app) {
     app.compactAnimation.reset();
     settings::close();
     if (!app.demoMode) tray::destroy();
+    // Drop the provider's own reference. Clients that still hold a marshaled
+    // reference keep it alive until they release it.
+    if (g_accessibleRoot != nullptr) {
+        g_accessibleRoot->Release();
+        g_accessibleRoot = nullptr;
+    }
     if (app.popup != nullptr) {
         KillTimer(app.popup, kIndexRebuildTimerId);
         if (!app.demoMode) ::RemoveClipboardFormatListener(app.popup);
@@ -1766,6 +2324,9 @@ void show(AppState& app) {
     draw(app);
     app.visible = true;
     if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
+    notifyAccessibleEvent(app, EVENT_OBJECT_SHOW, CHILDID_SELF);
+    notifyStructureChanged(app);
+    notifyAccessibleFocus(app);
 }
 
 void hide(AppState& app) {
@@ -1784,6 +2345,7 @@ void hide(AppState& app) {
     if (app.backdrop) backdrop::setVisible(*app.backdrop, false);
     SetTimer(app.popup, kTrimTimerId, 250, nullptr);
     app.focused = false;
+    notifyAccessibleEvent(app, EVENT_OBJECT_HIDE, CHILDID_SELF);
     app.visible = false;
 }
 

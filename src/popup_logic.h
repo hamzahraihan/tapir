@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string_view>
 
@@ -32,8 +33,24 @@ bool listVisible(bool compact, bool appsMode, std::wstring_view query) noexcept;
 bool needsEmptyState(bool visible, std::size_t rowCount) noexcept;
 // Gates result-row hit-testing while the More menu or compact-collapsed list is not showing rows.
 bool resultRowHitTestAllowed(bool moreMenuOpen, bool listVisible) noexcept;
+// Number of result rows the accessibility tree should expose for the current view.
+std::size_t accessibleRowCount(bool listVisible, bool moreMenuOpen,
+                               std::size_t resultCount) noexcept;
+// True when a result index falls inside the scroll window that is drawn on screen.
+bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
+                         std::size_t visibleRows) noexcept;
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip) noexcept;
+// Length of the leading run of rows that were launched before. Empty-query
+// ranking puts launched apps first, so the Recent group is always a prefix of
+// the rows in display order.
+std::size_t recentRowCount(std::span<const std::uint32_t> launchCounts) noexcept;
+// Maps a point inside the result list to the row under it. Section headers are
+// drawn inline above each section's first row, so they shift every later row
+// down. headerRows holds the row index of each header in ascending order.
+int resultRowAtY(float yDip, std::size_t rowCount,
+                 std::span<const std::size_t> headerRows, float searchHeightDip,
+                 float headerHeightDip, float rowHeightDip) noexcept;
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept;
 bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexcept;
 

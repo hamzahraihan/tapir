@@ -30,6 +30,9 @@ struct DemoArgs {
     bool demo = false;
     std::wstring demoQuery = L"code";
     bool clipboardMode = false;
+    // Compact mode hides the list for an empty Apps query; captures of the
+    // empty-query Recent group need it expanded.
+    bool expandedList = false;
 };
 
 DemoArgs parseDemoArgs() {
@@ -46,7 +49,9 @@ DemoArgs parseDemoArgs() {
             args.demo = true;
             args.demoQuery = arg.substr(kDemoQueryPrefix.size());
         } else if (arg.rfind(kDemoModePrefix, 0) == 0) {
-            args.clipboardMode = arg.substr(kDemoModePrefix.size()) == L"clipboard";
+            const std::wstring mode = arg.substr(kDemoModePrefix.size());
+            args.clipboardMode = mode == L"clipboard";
+            args.expandedList = mode == L"apps-expanded";
         }
     }
     LocalFree(reinterpret_cast<HLOCAL>(argv));
@@ -77,6 +82,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     app.demoQuery = demoArgs.demoQuery;
 
     if (demoArgs.demo) {
+        app.settings.window.compact = !demoArgs.expandedList;
         app.appIndex = std::make_unique<tapir::index::Index>();
         app.appIndex->LoadDemo();
         app.clipboard = std::make_unique<tapir::clipboard::History>(app.settings.history);

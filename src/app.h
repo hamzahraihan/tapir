@@ -80,6 +80,9 @@ struct AppState {
     std::uint64_t clipboardRevision = 0;
     bool historySaveTimerActive = false;
     std::array<fuzzy::Result, kMaxResults> results{};
+    // Bumped whenever refreshResults actually re-ranks, so window.cpp can emit
+    // an accessibility structure event only when the visible data changed.
+    std::uint64_t resultsRevision = 0;
     std::size_t resultCount = 0;
     std::size_t selected = 0;
     std::size_t scrollOffset = 0;
