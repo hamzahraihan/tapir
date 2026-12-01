@@ -1,6 +1,9 @@
 #include "config_writer.h"
 
 #include <cstddef>
+#include <cstdio>
+#include <cwchar>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -267,6 +270,21 @@ std::string patchOne(std::string_view original, const Value& value) {
     return joinLines(lines);
 }
 
+const wchar_t* boolText(bool value) {
+    return value ? L"true" : L"false";
+}
+
+std::wstring joinList(const std::vector<std::wstring>& items) {
+    std::wstring out;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i != 0) {
+            out += L", ";
+        }
+        out += items[i];
+    }
+    return out;
+}
+
 } // namespace
 
 std::string patch(std::string_view original, std::span<const Value> values) {
@@ -275,6 +293,60 @@ std::string patch(std::string_view original, std::span<const Value> values) {
         result = patchOne(result, value);
     }
     return result;
+}
+
+std::wstring colorText(Rgb color) {
+    wchar_t buffer[8]{};
+    std::swprintf(buffer, std::size(buffer), L"#%02x%02x%02x", color.r, color.g, color.b);
+    return buffer;
+}
+
+// The one Settings -> editor text mapping. Keep in sync with the keys in
+// settings_ui.cpp's field table; each key is a config.toml key.
+std::wstring settingsText(const Settings& settings, std::string_view key) {
+    if (key == "general.version") return std::to_wstring(settings.general.version);
+    if (key == "general.hotkey") return settings.general.hotkey;
+    if (key == "general.animations") return boolText(settings.general.animations);
+    if (key == "general.start_with_windows") return boolText(settings.general.startWithWindows);
+    if (key == "theme.backdrop") {
+        return settings.theme.backdrop == Backdrop::Acrylic
+                   ? L"acrylic"
+                   : (settings.theme.backdrop == Backdrop::Mica ? L"mica" : L"none");
+    }
+    if (key == "theme.backdrop_opacity") return std::to_wstring(settings.theme.backdropOpacity);
+    if (key == "theme.font") return settings.theme.font;
+    if (key == "theme.background") return colorText(settings.theme.background);
+    if (key == "theme.foreground") return colorText(settings.theme.foreground);
+    if (key == "theme.accent") return colorText(settings.theme.accent);
+    if (key == "theme.muted") return colorText(settings.theme.muted);
+    if (key == "theme.surface") return colorText(settings.theme.surface);
+    if (key == "theme.selection") return colorText(settings.theme.selection);
+    if (key == "theme.preset") return settings.theme.preset;
+    if (key == "theme.mode") {
+        return settings.theme.mode == ThemeMode::Dark ? L"dark" : L"light";
+    }
+    if (key == "window.monitor") {
+        const MonitorSelection& monitor = settings.window.monitor;
+        if (monitor.kind == Monitor::Cursor) return L"cursor";
+        if (monitor.kind == Monitor::Active) return L"active";
+        if (monitor.kind == Monitor::Primary) return L"primary";
+        return std::to_wstring(monitor.index);
+    }
+    if (key == "window.position") {
+        return settings.window.position == WindowPosition::Center ? L"center" : L"upper-center";
+    }
+    if (key == "window.width") return std::to_wstring(settings.window.widthDip);
+    if (key == "window.compact") return boolText(settings.window.compact);
+    if (key == "window.max_visible_rows") {
+        return std::to_wstring(settings.window.maxVisibleRows);
+    }
+    if (key == "window.details_pane") return boolText(settings.window.detailsPane);
+    if (key == "history.max_entries") return std::to_wstring(settings.history.maxEntries);
+    if (key == "history.max_entry_bytes") return std::to_wstring(settings.history.maxEntryBytes);
+    if (key == "history.ignore_processes") return joinList(settings.history.ignoreProcesses);
+    if (key == "index.sources") return joinList(settings.index.sources);
+    if (key == "privacy.encrypt_history") return boolText(settings.privacy.encryptHistory);
+    return {};
 }
 
 } // namespace tapir::config_writer

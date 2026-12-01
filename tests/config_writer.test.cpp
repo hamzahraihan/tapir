@@ -4,8 +4,11 @@
 #include <string_view>
 #include <vector>
 
+#include "config.h"
 #include "config_writer.h"
 
+using tapir::Rgb;
+using tapir::Settings;
 using tapir::config_writer::Value;
 using tapir::config_writer::patch;
 
@@ -246,4 +249,94 @@ animations = false
 )toml";
 
     CHECK(apply(input, {{"general.animations", "false"}}) == expected);
+}
+
+// Settings reset writes only the value text that these two helpers produce, so
+// the defaults themselves stay in config.h.
+
+TEST_CASE("settingsText renders every settings field") {
+    using tapir::config_writer::settingsText;
+    using tapir::defaultSettings;
+
+    const Settings defaults = defaultSettings();
+    const std::string_view keys[] = {
+        "general.version",
+        "general.hotkey",
+        "general.animations",
+        "general.start_with_windows",
+        "theme.backdrop",
+        "theme.backdrop_opacity",
+        "theme.font",
+        "theme.background",
+        "theme.foreground",
+        "theme.accent",
+        "theme.muted",
+        "theme.surface",
+        "theme.selection",
+        "theme.preset",
+        "theme.mode",
+        "window.monitor",
+        "window.position",
+        "window.width",
+        "window.compact",
+        "window.max_visible_rows",
+        "window.details_pane",
+        "history.max_entries",
+        "history.max_entry_bytes",
+        "history.ignore_processes",
+        "index.sources",
+        "privacy.encrypt_history",
+    };
+    for (const std::string_view key : keys) {
+        if (key == "history.ignore_processes") continue; // empty by default
+        CHECK_FALSE(settingsText(defaults, key).empty());
+    }
+    CHECK(settingsText(defaults, "history.ignore_processes").empty() ==
+          defaults.history.ignoreProcesses.empty());
+    CHECK(settingsText(defaults, "general.unknown").empty());
+}
+
+TEST_CASE("resetting a field reads its value from the settings it is given") {
+    using tapir::config_writer::colorText;
+    using tapir::config_writer::settingsText;
+    using tapir::defaultSettings;
+
+    const Settings defaults = defaultSettings();
+    Settings changed = defaults;
+
+    changed.window.widthDip = defaults.window.widthDip + 1;
+    CHECK(settingsText(changed, "window.width") == std::to_wstring(changed.window.widthDip));
+    CHECK(settingsText(defaults, "window.width") == std::to_wstring(defaults.window.widthDip));
+    CHECK(settingsText(changed, "window.width") != settingsText(defaults, "window.width"));
+    CHECK(settingsText(changed, "window.compact") == settingsText(defaults, "window.compact"));
+
+    changed.theme.accent = Rgb{1, 2, 3};
+    CHECK(settingsText(changed, "theme.accent") == colorText(changed.theme.accent));
+    CHECK(settingsText(changed, "theme.accent") != settingsText(defaults, "theme.accent"));
+
+    changed.general.animations = !defaults.general.animations;
+    CHECK(settingsText(changed, "general.animations") ==
+          (changed.general.animations ? L"true" : L"false"));
+    CHECK(settingsText(changed, "general.animations") !=
+          settingsText(defaults, "general.animations"));
+
+    changed.index.sources = {L"startmenu"};
+    CHECK(settingsText(changed, "index.sources") == L"startmenu");
+    CHECK(settingsText(changed, "index.sources") != settingsText(defaults, "index.sources"));
+
+    changed.history.ignoreProcesses = {L"keepass", L"1password"};
+    CHECK(settingsText(changed, "history.ignore_processes") == L"keepass, 1password");
+    CHECK_FALSE(settingsText(changed, "history.ignore_processes").empty());
+}
+
+TEST_CASE("the defaults rendered for the editor match the commented default config") {
+    using tapir::config_writer::settingsText;
+
+    const Settings defaults = tapir::defaultSettings();
+    const Settings fromFile = tapir::config::parse(tapir::config::defaultText()).settings;
+    for (const std::string_view key : {"general.hotkey", "theme.backdrop_opacity",
+                                       "window.width", "theme.accent", "index.sources",
+                                       "privacy.encrypt_history"}) {
+        CHECK(settingsText(fromFile, key) == settingsText(defaults, key));
+    }
 }

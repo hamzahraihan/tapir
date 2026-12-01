@@ -77,8 +77,14 @@ constexpr int kFocusTabs = -1;
 constexpr int kFocusOk = -2;
 constexpr int kFocusCancel = -3;
 constexpr int kHoverReleases = -4;
+constexpr int kHoverRestoreAll = -5;
+// Per-field reset buttons share one hover code range, -1000 - field index.
+constexpr int kHoverResetBase = -1000;
 constexpr float kRowHeight = 30.0f;
 constexpr float kRowGap = 3.0f;
+constexpr float kResetButtonWidth = 44.0f;
+constexpr float kResetButtonGap = 6.0f;
+constexpr float kButtonHeight = 32.0f;
 
 struct State {
     HWND hwnd = nullptr;
@@ -138,21 +144,6 @@ std::vector<std::wstring> splitList(std::wstring_view text) {
         start = comma + 1;
     }
     return out;
-}
-
-std::wstring joinList(const std::vector<std::wstring>& items) {
-    std::wstring out;
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        if (i != 0) out += L", ";
-        out += items[i];
-    }
-    return out;
-}
-
-std::wstring hexColor(Rgb color) {
-    wchar_t buffer[8]{};
-    std::swprintf(buffer, std::size(buffer), L"#%02x%02x%02x", color.r, color.g, color.b);
-    return buffer;
 }
 
 bool parseHexColor(std::wstring_view text, Rgb& out) {
@@ -224,41 +215,11 @@ void cycleOptions(int field, std::vector<std::wstring>& out) {
 }
 
 void initializeValues(State& state) {
-    const Settings& s = state.draft;
-    state.values[0] = std::to_wstring(s.general.version);
-    state.values[1] = s.general.hotkey;
-    state.values[2] = s.general.animations ? L"true" : L"false";
-    state.values[3] = s.general.startWithWindows ? L"true" : L"false";
-    state.values[4] = s.theme.backdrop == Backdrop::Acrylic
-                          ? L"acrylic"
-                          : (s.theme.backdrop == Backdrop::Mica ? L"mica" : L"none");
-    state.values[5] = std::to_wstring(s.theme.backdropOpacity);
-    state.values[6] = s.theme.font;
-    state.values[7] = hexColor(s.theme.background);
-    state.values[8] = hexColor(s.theme.foreground);
-    state.values[9] = hexColor(s.theme.accent);
-    state.values[10] = hexColor(s.theme.muted);
-    state.values[11] = hexColor(s.theme.surface);
-    state.values[12] = hexColor(s.theme.selection);
-    state.values[13] = s.window.monitor.kind == Monitor::Cursor
-                           ? L"cursor"
-                           : (s.window.monitor.kind == Monitor::Active
-                                  ? L"active"
-                                  : (s.window.monitor.kind == Monitor::Primary
-                                         ? L"primary"
-                                         : std::to_wstring(s.window.monitor.index)));
-    state.values[14] = s.window.position == WindowPosition::Center ? L"center" : L"upper-center";
-    state.values[15] = std::to_wstring(s.window.widthDip);
-    state.values[16] = s.window.compact ? L"true" : L"false";
-    state.values[17] = std::to_wstring(s.window.maxVisibleRows);
-    state.values[18] = s.window.detailsPane ? L"true" : L"false";
-    state.values[19] = std::to_wstring(s.history.maxEntries);
-    state.values[20] = std::to_wstring(s.history.maxEntryBytes);
-    state.values[21] = joinList(s.history.ignoreProcesses);
-    state.values[22] = joinList(s.index.sources);
-    state.values[23] = s.privacy.encryptHistory ? L"true" : L"false";
-    state.values[24] = s.theme.preset;
-    state.values[25] = s.theme.mode == ThemeMode::Dark ? L"dark" : L"light";
+    // One mapping (config_writer::settingsText) from Settings to editor text, so
+    // nothing here can drift from the canonical defaults in config.h.
+    for (int i = 0; i < kFieldCount; ++i) {
+        state.values[i] = config_writer::settingsText(state.draft, kFields[i].key);
+    }
 }
 
 bool ensureBrushes(State& state) {
@@ -381,8 +342,22 @@ int rowCount(int tab) {
 
 D2D1_RECT_F rowRect(const Layout& layout, int row) {
     const float y = layout.contentY + 44.0f + row * (kRowHeight + kRowGap);
-    return D2D1::RectF(layout.controlX, y, layout.controlX + layout.controlWidth,
+    return D2D1::RectF(layout.controlX, y,
+                       layout.controlX + layout.controlWidth - kResetButtonWidth -
+                           kResetButtonGap,
                        y + kRowHeight);
+}
+
+D2D1_RECT_F resetButtonRect(const Layout& layout, int row) {
+    const float y = layout.contentY + 44.0f + row * (kRowHeight + kRowGap);
+    return D2D1::RectF(layout.controlX + layout.controlWidth - kResetButtonWidth, y + 3.0f,
+                       layout.controlX + layout.controlWidth, y + kRowHeight - 3.0f);
+}
+
+D2D1_RECT_F restoreAllRect(const Layout& layout) {
+    const float y = layout.tabY + kTabCount * layout.tabHeight + 14.0f;
+    return D2D1::RectF(layout.tabX + 6.0f, y, layout.tabX + layout.sidebarWidth - 6.0f,
+                       y + kButtonHeight);
 }
 
 D2D1_RECT_F releasesRect(const Layout& layout, int tab) {
@@ -410,6 +385,22 @@ int tabAtPoint(float x, float y, const Layout& layout) {
     if (y < layout.tabY || y > layout.tabY + layout.tabHeight * kTabCount) return -1;
     const int index = static_cast<int>((y - layout.tabY) / layout.tabHeight);
     return index >= 0 && index < kTabCount ? index : -1;
+}
+
+int resetAtPoint(const State& state, float x, float y, const Layout& layout) {
+    int row = 0;
+    for (int i = 0; i < kFieldCount; ++i) {
+        if (kFields[i].tab != state.tab) continue;
+        const D2D1_RECT_F rect = resetButtonRect(layout, row++);
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return i;
+    }
+    return -1;
+}
+
+bool restoreAllAtPoint(float x, float y, const Layout& layout) {
+    const D2D1_RECT_F rect = restoreAllRect(layout);
+    if (rect.bottom > layout.footerY - 8.0f) return false; // window shrunk; button hidden
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
 void drawText(ID2D1RenderTarget* target, IDWriteTextFormat* format, const std::wstring& text,
@@ -468,6 +459,22 @@ void draw(State& state) {
                                                                          : mutedBrush.Get()));
     }
 
+    const D2D1_RECT_F restoreAll = restoreAllRect(lay);
+    const bool restoreHovered = state.hover == kHoverRestoreAll;
+    if (restoreAll.bottom <= lay.footerY - 8.0f) {
+        if (restoreHovered) {
+            state.target->FillRoundedRectangle(D2D1::RoundedRect(restoreAll, 5.0f, 5.0f),
+                                               accentBrush.Get());
+        } else {
+            state.target->DrawRoundedRectangle(D2D1::RoundedRect(restoreAll, 5.0f, 5.0f),
+                                               state.mutedBorderBrush.Get(), 1.0f);
+        }
+        D2D1_RECT_F restoreText = restoreAll;
+        restoreText.left += 10.0f;
+        drawText(state.target.Get(), state.smallFormat.Get(), L"Restore all defaults",
+                 restoreText, restoreHovered ? backgroundBrush.Get() : textBrush.Get());
+    }
+
     drawText(state.target.Get(), state.labelFormat.Get(), kTabs[state.tab],
              D2D1::RectF(lay.contentX + 20.0f, lay.contentY + 2.0f,
                          lay.contentX + lay.contentWidth - 16.0f, lay.contentY + 34.0f),
@@ -476,7 +483,8 @@ void draw(State& state) {
     int row = 0;
     for (int i = 0; i < kFieldCount; ++i) {
         if (kFields[i].tab != state.tab) continue;
-        const D2D1_RECT_F rect = rowRect(lay, row++);
+        const int rowIndex = row++;
+        const D2D1_RECT_F rect = rowRect(lay, rowIndex);
         const D2D1_RECT_F labelRect = D2D1::RectF(lay.labelX, rect.top,
                                                   lay.controlX - 10.0f, rect.bottom);
         drawText(state.target.Get(), state.labelFormat.Get(), kFields[i].label, labelRect,
@@ -556,6 +564,17 @@ void draw(State& state) {
             break;
         }
         }
+
+        const D2D1_RECT_F resetButton = resetButtonRect(lay, rowIndex);
+        const bool resetHovered = state.hover == kHoverResetBase - i;
+        if (resetHovered) {
+            state.target->FillRoundedRectangle(D2D1::RoundedRect(resetButton, 5.0f, 5.0f),
+                                               accentBrush.Get());
+        }
+        D2D1_RECT_F resetText = resetButton;
+        resetText.left += 5.0f;
+        drawText(state.target.Get(), state.smallFormat.Get(), L"Reset", resetText,
+                 resetHovered ? backgroundBrush.Get() : mutedBrush.Get());
     }
 
     const D2D1_RECT_F releases = releasesRect(lay, state.tab);
@@ -730,14 +749,41 @@ void cycleField(State& state, int field, int step) {
         const ThemeMode mode = state.values[25] == L"light" ? ThemeMode::Light : ThemeMode::Dark;
         const auto palette = tapir::themes::builtinPalette(state.values[24], mode);
         if (palette) {
-            state.values[7] = hexColor(palette->background);
-            state.values[8] = hexColor(palette->foreground);
-            state.values[9] = hexColor(palette->accent);
-            state.values[10] = hexColor(palette->muted);
-            state.values[11] = hexColor(palette->surface);
-            state.values[12] = hexColor(palette->selection);
+            state.values[7] = config_writer::colorText(palette->background);
+            state.values[8] = config_writer::colorText(palette->foreground);
+            state.values[9] = config_writer::colorText(palette->accent);
+            state.values[10] = config_writer::colorText(palette->muted);
+            state.values[11] = config_writer::colorText(palette->surface);
+            state.values[12] = config_writer::colorText(palette->selection);
         }
     }
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
+// Resetting only rewrites the editor's in-memory value from the canonical
+// default in config.h. Nothing is written to config.toml until OK, so Cancel
+// after a reset still leaves the file untouched.
+void resetField(State& state, int field) {
+    if (field < 0 || field >= kFieldCount) return;
+    state.values[field] = config_writer::settingsText(defaultSettings(), kFields[field].key);
+    if (state.focus == field) {
+        state.edit = state.values[field];
+        state.caret = state.edit.size();
+    }
+    state.error.clear();
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
+void resetAllFields(State& state) {
+    const Settings defaults = defaultSettings();
+    for (int i = 0; i < kFieldCount; ++i) {
+        state.values[i] = config_writer::settingsText(defaults, kFields[i].key);
+    }
+    if (state.focus >= 0 && state.focus < kFieldCount) {
+        state.edit = state.values[state.focus];
+        state.caret = state.edit.size();
+    }
+    state.error.clear();
     InvalidateRect(state.hwnd, nullptr, FALSE);
 }
 
@@ -844,6 +890,15 @@ void onKeyDown(State& state, WPARAM key) {
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     if (state.recording) {
         recordKey(state, key);
+        return;
+    }
+    if (ctrl && key == 'R') {
+        // Ctrl+R reverts the focused field; Ctrl+Shift+R restores every field.
+        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+            resetAllFields(state);
+        } else if (state.focus >= 0 && state.focus < kFieldCount) {
+            resetField(state, state.focus);
+        }
         return;
     }
     switch (key) {
@@ -1030,11 +1085,23 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 return 0;
             }
         }
+        if (restoreAllAtPoint(x, y, lay)) {
+            resetAllFields(*state);
+            return 0;
+        }
         const int tab = tabAtPoint(x, y, lay);
         if (tab >= 0) {
             state->tab = tab;
             setFocus(*state, kFocusTabs);
             InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        // The per-field reset button sits outside the row's value box, so it is
+        // tested before the field itself.
+        const int reset = resetAtPoint(*state, x, y, lay);
+        if (reset >= 0) {
+            setFocus(*state, reset);
+            resetField(*state, reset);
             return 0;
         }
         const int field = fieldAtPoint(*state, x, y, lay);
@@ -1078,8 +1145,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         const float y = static_cast<float>(GET_Y_LPARAM(lParam)) * 96.0f /
                         static_cast<float>(state->dpi);
         int hover = -999;
+        const int reset = resetAtPoint(*state, x, y, lay);
         const int tab = tabAtPoint(x, y, lay);
-        if (tab >= 0) hover = kFocusTabs - 100 - tab;
+        if (restoreAllAtPoint(x, y, lay)) hover = kHoverRestoreAll;
+        else if (reset >= 0) hover = kHoverResetBase - reset;
+        else if (tab >= 0) hover = kFocusTabs - 100 - tab;
         else {
             const int field = fieldAtPoint(*state, x, y, lay);
             if (field >= 0) hover = field;
