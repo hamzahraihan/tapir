@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string_view>
 
@@ -34,6 +35,16 @@ bool needsEmptyState(bool visible, std::size_t rowCount) noexcept;
 bool resultRowHitTestAllowed(bool moreMenuOpen, bool listVisible) noexcept;
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip) noexcept;
+// Length of the leading run of rows that were launched before. Empty-query
+// ranking puts launched apps first, so the Recent group is always a prefix of
+// the rows in display order.
+std::size_t recentRowCount(std::span<const std::uint32_t> launchCounts) noexcept;
+// Maps a point inside the result list to the row under it. Section headers are
+// drawn inline above each section's first row, so they shift every later row
+// down. headerRows holds the row index of each header in ascending order.
+int resultRowAtY(float yDip, std::size_t rowCount,
+                 std::span<const std::size_t> headerRows, float searchHeightDip,
+                 float headerHeightDip, float rowHeightDip) noexcept;
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept;
 bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexcept;
 int interpolateHeight(int fromDip, int toDip, float progress) noexcept;

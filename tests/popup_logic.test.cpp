@@ -1,6 +1,8 @@
 #include <doctest.h>
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string_view>
 
@@ -23,6 +25,8 @@ using tapir::popup::MoreItem;
 using tapir::popup::moreActions;
 using tapir::popup::moreMenuRowAtPoint;
 using tapir::popup::needsEmptyState;
+using tapir::popup::recentRowCount;
+using tapir::popup::resultRowAtY;
 using tapir::popup::resultRowHitTestAllowed;
 using tapir::popup::tryAcceptGhost;
 
@@ -187,6 +191,18 @@ TEST_CASE("non-matching query yields zero actions in both modes") {
     CHECK_EQ(filterMoreActions(false, L"zzz", out), 0U);
 }
 
+TEST_CASE("recentRowCount counts the launched prefix of the visible rows") {
+    const std::array<std::uint32_t, 5> allLaunched{11, 6, 4, 2, 1};
+    CHECK_EQ(recentRowCount(allLaunched), 5U);
+
+    const std::array<std::uint32_t, 5> launchedThenUnlaunched{11, 6, 0, 2, 1};
+    CHECK_EQ(recentRowCount(launchedThenUnlaunched), 2U);
+
+    const std::array<std::uint32_t, 3> unlaunched{0, 0, 0};
+    CHECK_EQ(recentRowCount(unlaunched), 0U);
+    CHECK_EQ(recentRowCount(std::span<const std::uint32_t>{}), 0U);
+}
+
 TEST_CASE("result-row hit-testing is disabled while the More menu is open") {
     CHECK_FALSE(resultRowHitTestAllowed(true, true));
     CHECK_FALSE(resultRowHitTestAllowed(true, false));
@@ -205,6 +221,29 @@ TEST_CASE("more-menu hit-testing maps menu geometry to action rows") {
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 50.0f, width, 4, search, row), 1);
     CHECK_EQ(moreMenuRowAtPoint(600.0f, search + 14.0f, width, 4, search, row), -1);
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 0, search, row), -1);
+}
+
+TEST_CASE("result row hit-testing accounts for inline section headers") {
+    constexpr float search = 62.0f;
+    constexpr float header = 28.0f;
+    constexpr float row = 48.0f;
+    const std::array<std::size_t, 2> headers{0, 2};
+
+    CHECK_EQ(resultRowAtY(search - 1.0f, 4, headers, search, header, row), -1);
+    // The Recent header sits above row 0 and is not a row.
+    CHECK_EQ(resultRowAtY(search + 4.0f, 4, headers, search, header, row), -1);
+    CHECK_EQ(resultRowAtY(search + header + 4.0f, 4, headers, search, header, row), 0);
+    CHECK_EQ(resultRowAtY(search + header + row + 4.0f, 4, headers, search, header, row), 1);
+    // The All apps header pushes every later row down by one header height.
+    CHECK_EQ(resultRowAtY(search + 2.0f * (header + row) + 4.0f, 4, headers, search, header, row), 2);
+    CHECK_EQ(resultRowAtY(search + 2.0f * (header + row) + row + 4.0f, 4, headers, search, header, row), 3);
+    CHECK_EQ(resultRowAtY(search + 2.0f * (header + row) + 2.0f * row + 4.0f, 4, headers,
+                          search, header, row),
+             -1);
+
+    const std::array<std::size_t, 1> oneHeader{0};
+    CHECK_EQ(resultRowAtY(search + header + row + 4.0f, 2, oneHeader, search, header, row), 1);
+    CHECK_EQ(resultRowAtY(search + header + 4.0f, 0, oneHeader, search, header, row), -1);
 }
 
 TEST_CASE("filterMoreActions caps output at the span size") {

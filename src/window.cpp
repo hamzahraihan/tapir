@@ -232,17 +232,64 @@ MonitorChoice syncDpiToMonitor(AppState& app) {
     return choice;
 }
 
-int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) noexcept {
-    if (!reserveMaximum &&
-        (app.moreMenuOpen ||
-         !popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value()))) {
-        return 0;
+// The section headers drawn for the current palette state. Mirrors the render
+// layout: each section starts with a header above its first visible row, so a
+// section that starts past the last visible row is dropped.
+struct SectionPlan {
+    std::array<render::SectionView, 2> sections{};
+    std::size_t count = 0;
+};
+
+std::size_t launchedRowCount(const AppState& app, std::size_t visible) {
+    std::array<std::uint32_t, kMaxResults> launchCounts{};
+    const std::size_t rows = std::min(visible, launchCounts.size());
+    for (std::size_t i = 0; i < rows; ++i) {
+        const fuzzy::Result* result = app::resultAtRow(app, i);
+        launchCounts[i] = result != nullptr ? result->launchCount : 0;
     }
-    if (reserveMaximum ||
-        (app.appsMode && !app.text.value().empty() && app::visibleRowCount(app) > 1)) {
-        return 2;
+    return popup::recentRowCount(
+        std::span<const std::uint32_t>(launchCounts.data(), rows));
+}
+
+SectionPlan planSections(const AppState& app) {
+    SectionPlan plan;
+    if (app.moreMenuOpen) return plan;
+    if (!popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value())) {
+        return plan;
     }
-    return 1;
+    const std::size_t visible = std::min(app::visibleRowCount(app), kMaxResults);
+
+    if (!app.appsMode) {
+        plan.sections[plan.count++] = {L"Recent", 0, visible};
+        return plan;
+    }
+    if (!app.text.value().empty()) {
+        if (visible > 1) {
+            plan.sections[plan.count++] = {L"Best match", 0, 1};
+            plan.sections[plan.count++] = {L"Other", 1, visible - 1};
+        } else {
+            plan.sections[plan.count++] = {L"Best match", 0, visible};
+        }
+        return plan;
+    }
+
+    // Empty query: the ranking already puts apps with persisted launch counts
+    // first, so they form the leading rows and get their own Recent group.
+    const std::size_t launched = launchedRowCount(app, visible);
+    if (launched > 0) {
+        plan.sections[plan.count++] = {L"Recent", 0, launched};
+        if (visible > launched) {
+            plan.sections[plan.count++] = {L"All apps", launched, visible - launched};
+        }
+        return plan;
+    }
+    plan.sections[plan.count++] = {L"All apps", 0, visible};
+    return plan;
+}
+
+int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) {
+    if (reserveMaximum) return 2;
+    return static_cast<int>(planSections(app).count);
 }
 
 int desiredHeightDip(const AppState& app) noexcept {
@@ -442,21 +489,9 @@ void draw(AppState& app) {
     view.rows = rows.data();
     view.rowCount = visible;
 
-    std::array<render::SectionView, 2> sections{};
-    if (view.listVisible) {
-        if (!app.appsMode) {
-            sections[0] = {L"Recent", 0, visible};
-            view.sectionCount = 1;
-        } else if (app.text.value().empty()) {
-            sections[0] = {L"Top result", 0, visible};
-            view.sectionCount = 1;
-        } else {
-            sections[0] = {L"Best match", 0, 1};
-            sections[1] = {L"Other", 1, visible > 1 ? visible - 1 : 0};
-            view.sectionCount = 2;
-        }
-    }
-    view.sections = sections.data();
+    const SectionPlan sections = planSections(app);
+    view.sections = sections.sections.data();
+    view.sectionCount = sections.count;
     view.emptyLabel = app.appsMode
                           ? (app.appIndex != nullptr && !app.appIndex->Ready()
                                  ? L"Loading apps..."
@@ -664,15 +699,21 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
     const float scale = static_cast<float>(app.dpi) / 96.0f;
     const float xDip = static_cast<float>(xPx) / scale;
     const float yDip = static_cast<float>(yPx) / scale;
-    const float firstRow = render::kSearchRowHeightDip +
-                           static_cast<float>(sectionHeaderCount(app)) *
-                               render::kSectionHeaderHeightDip;
-    if (xPx < 0 || yDip < firstRow) return -1;
+    if (xPx < 0) return -1;
     const details_layout::Widths widths = popupWidths(app);
     if (xDip >= static_cast<float>(widths.listDip)) return -1;
-    const int row = static_cast<int>((yDip - firstRow) / render::kResultRowHeightDip);
-    if (row < 0 || row >= static_cast<int>(app::visibleRowCount(app))) return -1;
-    return row;
+
+    const SectionPlan plan = planSections(app);
+    std::array<std::size_t, 2> headerRows{};
+    for (std::size_t i = 0; i < plan.count; ++i) {
+        headerRows[i] = plan.sections[i].firstRow;
+    }
+    const std::size_t rowCount = std::min(app::visibleRowCount(app), kMaxResults);
+    return popup::resultRowAtY(
+        yDip, rowCount,
+        std::span<const std::size_t>(headerRows.data(), plan.count),
+        render::kSearchRowHeightDip, render::kSectionHeaderHeightDip,
+        render::kResultRowHeightDip);
 }
 
 constexpr UINT_PTR kShowTimerId = 1;
