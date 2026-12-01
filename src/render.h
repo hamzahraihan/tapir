@@ -47,6 +47,8 @@ struct ResultRowView {
     std::wstring_view subtitle;
     clipboard::ClipboardKind kind = clipboard::ClipboardKind::Text;
     std::wstring_view timestampLabel;
+    // Clipboard rows only: draw the pin marker on the title line.
+    bool pinned = false;
     const std::uint32_t* matched = nullptr;
     std::size_t matchedCount = 0;
     bool selected = false;

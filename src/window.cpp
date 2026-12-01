@@ -423,6 +423,7 @@ void draw(AppState& app) {
             if (entry == nullptr) continue;
             rows[i].title = entry->preview;
             rows[i].kind = entry->kind;
+            rows[i].pinned = entry->pinned;
             timestamps[i] = clipboard::RelativeTime(entry->filetime, nowTicks);
             rows[i].timestampLabel = timestamps[i];
             rows[i].tailEllipsis = entry->kind == clipboard::ClipboardKind::Link ||
@@ -1072,7 +1073,8 @@ void activateSelected(AppState& app, bool copyOnly) {
 }
 
 void togglePinSelected(AppState& app) {
-    if (app.demoMode) return;
+    // Demo mode owns an in-memory history, so pinning there is safe and lets the
+    // demo surface show the pin marker; nothing is written to disk.
     if (app.clipboard == nullptr || app.selected >= app.resultCount) return;
     const std::size_t index = app.results[app.selected].index;
     const clipboard::Entry* entry = app.clipboard->EntryAt(index);
