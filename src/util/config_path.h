@@ -13,6 +13,9 @@ std::wstring logPath();
 std::wstring historyPath();
 std::wstring historyTempPath();
 std::wstring historyBackupPath();
+std::wstring firstRunHintMarkerPath();
+bool firstRunHintMarkerExists();
+bool writeFirstRunHintMarker();
 
 enum class OpenTarget { ConfigDirectory, ConfigFile, LogFile };
 enum class OpenStatus { Ready, Unresolvable, Missing, Inaccessible };

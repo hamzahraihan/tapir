@@ -4,7 +4,9 @@
 #include "util/text.h"
 
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 namespace tapir::util::config {
@@ -48,6 +50,30 @@ std::wstring historyTempPath() {
 
 std::wstring historyBackupPath() {
     return (std::filesystem::path(directory()) / L"history.dat.bak").wstring();
+}
+
+std::wstring firstRunHintMarkerPath() {
+    return (std::filesystem::path(directory()) / L"first-run-hint.seen").wstring();
+}
+
+bool firstRunHintMarkerExists() {
+    const std::wstring path = firstRunHintMarkerPath();
+    if (path.empty()) return true;
+    std::error_code error;
+    return std::filesystem::exists(path, error);
+}
+
+bool writeFirstRunHintMarker() {
+    const std::wstring path = firstRunHintMarkerPath();
+    if (path.empty()) return false;
+    std::error_code error;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
+    if (error) return false;
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output) return false;
+    constexpr std::string_view marker = "1\n";
+    output.write(marker.data(), static_cast<std::streamsize>(marker.size()));
+    return static_cast<bool>(output);
 }
 
 OpenResolution resolveForOpen(OpenTarget target) {

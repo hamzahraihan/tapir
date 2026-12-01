@@ -116,6 +116,7 @@ if(TAPIR_BUILD_TESTS)
     tests/diagnostics.test.cpp
     tests/config_file.test.cpp
     tests/config_writer.test.cpp
+    tests/first_run_hint.test.cpp
     tests/clipboard.test.cpp
     tests/history_codec.test.cpp
     tests/hotkey.test.cpp

@@ -1,5 +1,8 @@
 #pragma once
 #include <windows.h>
+
+#include <string_view>
+
 namespace tapir::tray {
 enum class Event { None, LeftClick };
 enum class Command : WPARAM {
@@ -18,4 +21,6 @@ bool create(HWND owner, HICON icon);                 // NIM_ADD, tooltip "tapir"
 void destroy();                                       // NIM_DELETE, destroy menu
 Event handleNotify(WPARAM wParam, LPARAM lParam);    // called from owner WndProc on kNotifyMessage
 void setAnimationsChecked(bool checked);             // updates menu checkmark
+// Non-blocking, reason-only first-run hint. No-op if the tray icon is not active.
+void showFirstRunHint(std::wstring_view hotkey);
 }

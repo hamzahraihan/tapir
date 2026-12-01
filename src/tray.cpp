@@ -4,7 +4,9 @@
 
 #include <shellapi.h>
 
+#include <algorithm>
 #include <string>
+#include <string_view>
 
 namespace tapir::tray {
 namespace {
@@ -149,6 +151,28 @@ void setAnimationsChecked(bool checked) {
         CheckMenuItem(g_menu, static_cast<UINT>(Command::Animations),
                       MF_BYCOMMAND | (checked ? MF_CHECKED : MF_UNCHECKED));
     }
+}
+
+void showFirstRunHint(std::wstring_view hotkey) {
+    if (g_owner == nullptr) return;
+
+    NOTIFYICONDATAW data{};
+    data.cbSize = static_cast<DWORD>(sizeof(data));
+    data.hWnd = g_owner;
+    data.uID = kTrayIconId;
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    data.uTimeout = 10000;
+    wcscpy_s(data.szInfoTitle, std::wstring(kAppName).c_str());
+
+    std::wstring body = L"Press ";
+    body += hotkey.empty() ? std::wstring(L"Ctrl+Space") : std::wstring(hotkey);
+    body += L" to open tapir.";
+    const size_t maxBody = (sizeof(data.szInfo) / sizeof(data.szInfo[0])) - 1;
+    if (body.size() > maxBody) body.resize(maxBody);
+    wcscpy_s(data.szInfo, body.c_str());
+
+    Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 } // namespace tapir::tray
