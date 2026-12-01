@@ -16,6 +16,7 @@ using tapir::popup::filterMoreActions;
 using tapir::popup::ghostSuffix;
 using tapir::popup::hasVisibleQuery;
 using tapir::popup::interpolateHeight;
+using tapir::popup::kResultRowRightInsetDip;
 using tapir::popup::listVisible;
 using tapir::popup::motionAllowed;
 using tapir::popup::MoreAction;
@@ -23,6 +24,7 @@ using tapir::popup::MoreItem;
 using tapir::popup::moreActions;
 using tapir::popup::moreMenuRowAtPoint;
 using tapir::popup::needsEmptyState;
+using tapir::popup::pinMarkerLayout;
 using tapir::popup::resultRowHitTestAllowed;
 using tapir::popup::tryAcceptGhost;
 
@@ -213,4 +215,23 @@ TEST_CASE("filterMoreActions caps output at the span size") {
     REQUIRE_EQ(count, 1U);
     CHECK(out[0].action == MoreAction::Open);
     CHECK_EQ(out[0].label, L"Open");
+}
+
+TEST_CASE("pin marker keeps the timestamp inset and adds no right-hand label slot") {
+    constexpr float width = 680.0f;
+    const auto pin = pinMarkerLayout(width, 68.0f);
+    CHECK(pin.width == doctest::Approx(16.0f));
+    CHECK(pin.left == doctest::Approx(width - kResultRowRightInsetDip - 16.0f));
+    CHECK(pin.left + pin.width == doctest::Approx(width - kResultRowRightInsetDip));
+}
+
+TEST_CASE("pin marker leaves the title a gap before the marker") {
+    const auto pin = pinMarkerLayout(680.0f, 68.0f);
+    CHECK(pin.titleRight > 68.0f);
+    CHECK(pin.titleRight + 8.0f == doctest::Approx(pin.left));
+}
+
+TEST_CASE("pin marker is dropped when a row cannot keep a readable title") {
+    CHECK(pinMarkerLayout(187.0f, 68.0f).width == 0.0f);
+    CHECK(pinMarkerLayout(188.0f, 68.0f).width == 16.0f);
 }

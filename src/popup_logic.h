@@ -36,6 +36,23 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
                        float searchHeightDip, float menuRowHeightDip) noexcept;
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept;
 bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexcept;
+
+// Pin marker slot on a clipboard result row, in DIP. The marker shares the
+// timestamp's right inset, so the row's right edge stays free of any type label
+// (ADR-0001), and `titleRight` is the furthest the title may run before it
+// would collide with the marker. A zero `width` means the row is too narrow to
+// show the marker without crowding the title.
+struct PinMarker {
+    float left = 0.0f;
+    float width = 0.0f;
+    float titleRight = 0.0f;
+};
+
+// Right inset shared by every trailing value on a result row: the clipboard
+// timestamp and the pin marker both stop here.
+inline constexpr float kResultRowRightInsetDip = 16.0f;
+
+PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip) noexcept;
 int interpolateHeight(int fromDip, int toDip, float progress) noexcept;
 bool motionAllowed(bool configAnimations, bool clientAreaAnimations) noexcept;
 

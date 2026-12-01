@@ -103,6 +103,17 @@ bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexc
   return true;
 }
 
+PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip) noexcept {
+  constexpr float kMarkerSizeDip = 16.0f;
+  constexpr float kTitleGapDip = 8.0f;
+  constexpr float kMinTitleWidthDip = 80.0f;
+
+  const float left = listWidthDip - kResultRowRightInsetDip - kMarkerSizeDip;
+  const float titleRight = left - kTitleGapDip;
+  if (titleRight < titleLeftDip + kMinTitleWidthDip) return {};
+  return {left, kMarkerSizeDip, titleRight};
+}
+
 int interpolateHeight(int fromDip, int toDip, float progress) noexcept {
   return fromDip + static_cast<int>(std::lround((toDip - fromDip) * progress));
 }

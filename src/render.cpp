@@ -1,5 +1,6 @@
 #include "render.h"
 
+#include "popup_logic.h"
 #include "util/text_layout_cache.h"
 
 #include <algorithm>
@@ -13,6 +14,12 @@ namespace tapir::render {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+// Result-row text metrics, in DIP. The right inset is shared by the timestamp
+// and the pin marker so the right edge holds a value, never a type label.
+constexpr float kRowTitleLeftDip = 68.0f;
+constexpr float kPinGlyphTopDip = 6.0f;
+constexpr float kPinGlyphHeightDip = 20.0f;
 
 D2D1_COLOR_F toColor(const Rgb& c, float alpha = 1.0f) noexcept {
     return D2D1::ColorF(static_cast<float>(c.r) / 255.0f,
@@ -95,6 +102,7 @@ struct Painter::Impl {
     ComPtr<IDWriteTextFormat> textFormat;
     ComPtr<IDWriteTextFormat> placeholderFormat;
     ComPtr<IDWriteTextFormat> glyphFormat;
+    ComPtr<IDWriteTextFormat> pinFormat;
     ComPtr<IDWriteTextFormat> titleFormat;
     ComPtr<IDWriteTextFormat> titleStrongFormat;
     ComPtr<IDWriteTextFormat> subtitleFormat;
@@ -243,6 +251,7 @@ bool createFormats(Impl& p) {
     if (!makeFormat(textFamily, 19.0f, DWRITE_FONT_WEIGHT_NORMAL, p.textFormat) ||
         !makeFormat(textFamily, 19.0f, DWRITE_FONT_WEIGHT_NORMAL, p.placeholderFormat) ||
         !makeFormat(glyphFamily, 20.0f, DWRITE_FONT_WEIGHT_NORMAL, p.glyphFormat) ||
+        !makeFormat(glyphFamily, 16.0f, DWRITE_FONT_WEIGHT_NORMAL, p.pinFormat) ||
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_MEDIUM, p.titleFormat) ||
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.titleStrongFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.subtitleFormat) ||
@@ -257,6 +266,9 @@ bool createFormats(Impl& p) {
     configureFormat(p.textFormat.Get());
     configureFormat(p.placeholderFormat.Get());
     configureFormat(p.glyphFormat.Get());
+    configureFormat(p.pinFormat.Get());
+    // The pin marker is right-aligned with the timestamp below it.
+    p.pinFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     configureFormat(p.titleFormat.Get());
     configureFormat(p.titleStrongFormat.Get());
     configureFormat(p.subtitleFormat.Get());
@@ -321,6 +333,28 @@ void drawKindGlyph(Impl& p, clipboard::ClipboardKind kind,
                       tile.left + 2.0f * scale, tile.top + 2.0f * scale,
                       tile.right - tile.left - 4.0f * scale,
                       tile.bottom - tile.top - 4.0f * scale, false);
+}
+
+// Segoe Fluent Icons "Pin"; Segoe MDL2 Assets carries the same code point, so the
+// fallback needs no separate table. Font only: no image asset is shipped.
+constexpr wchar_t kPinGlyph = 0xE718;
+
+// Pinned clipboard rows show the font's pin marker right-aligned on the title
+// line, just above the timestamp. The glyph family ships a single weight, so the
+// marker is emboldened by drawing the same layout twice, one pixel apart, and
+// the copy grows up and left so the ink stays aligned with the timestamp's right
+// edge and inside the title gap.
+void drawPinGlyph(Impl& p, float x, float y, float width, float height,
+                  float scale) {
+    const wchar_t glyph = kPinGlyph;
+    const CachedLayout* cached = customLayout(
+        p, p.pinFormat.Get(), std::wstring_view(&glyph, 1), width, height, false);
+    if (cached == nullptr || cached->layout == nullptr) return;
+    p.target->DrawTextLayout(D2D1::Point2F(x, y), cached->layout.Get(),
+                              p.accent.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+    p.target->DrawTextLayout(D2D1::Point2F(x - scale, y - scale),
+                              cached->layout.Get(), p.accent.Get(),
+                              D2D1_DRAW_TEXT_OPTIONS_NONE);
 }
 
 void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
@@ -477,9 +511,23 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         drawKindGlyph(p, row.kind, tile, scale);
     }
 
-    const float textX = 68.0f * scale;
-    const float textW = std::max(1.0f, width - textX - 16.0f * scale);
-    drawHighlightedTitle(p, row, textX, y + 6.0f * scale, textW, 20.0f * scale);
+    const float textX = kRowTitleLeftDip * scale;
+    const float textW =
+        std::max(1.0f, width - textX - popup::kResultRowRightInsetDip * scale);
+
+    // The marker is a shape, not a label: it sits on the title line so the
+    // title stops short of it and nothing lands in the right label slot.
+    float titleW = textW;
+    if (row.pinned) {
+        const popup::PinMarker marker =
+            popup::pinMarkerLayout(width / scale, kRowTitleLeftDip);
+        if (marker.width > 0.0f) {
+            drawPinGlyph(p, marker.left * scale, y + kPinGlyphTopDip * scale,
+                         marker.width * scale, kPinGlyphHeightDip * scale, scale);
+            titleW = std::max(1.0f, (marker.titleRight - kRowTitleLeftDip) * scale);
+        }
+    }
+    drawHighlightedTitle(p, row, textX, y + 6.0f * scale, titleW, 20.0f * scale);
 
     float subtitleW = textW;
     if (!row.timestampLabel.empty()) {
@@ -487,7 +535,8 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
                                         row.timestampLabel, 100.0f * scale,
                                         16.0f * scale);
         drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
-                     row.timestampLabel, width - 16.0f * scale - stampW,
+                     row.timestampLabel,
+                     width - popup::kResultRowRightInsetDip * scale - stampW,
                      y + 26.0f * scale, stampW + scale, 16.0f * scale);
         subtitleW = std::max(1.0f, textW - stampW - 8.0f * scale);
     }
