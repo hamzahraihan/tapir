@@ -7,6 +7,7 @@
 #include "util/startup.h"
 #include "hotkey.h"
 #include "index.h"
+#include "tray.h"
 #include "window.h"
 
 #include <string>
@@ -123,6 +124,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 L" is already in use by another application. " +
                 L"Close that application or change the hotkey in config.toml.";
             MessageBoxW(nullptr, message.c_str(), kAppName.data(), MB_OK | MB_ICONWARNING);
+        } else if (!tapir::util::config::firstRunHintMarkerExists()) {
+            if (tapir::util::config::writeFirstRunHintMarker()) {
+                tapir::tray::showFirstRunHint(hotkeyText);
+            } else {
+                tapir::diagnostics::append(tapir::util::config::logPath(),
+                                           "warning: first-run hint marker could not be written\n");
+            }
         }
     }
 
