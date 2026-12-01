@@ -97,6 +97,8 @@ add_executable(${APP_NAME} WIN32
   src/util/start_menu_watcher.h
   src/util/startup.cpp
   src/util/startup.h
+  src/util/stats_format.cpp
+  src/util/stats_format.h
   src/util/text.h
   src/util/update_manifest.cpp
   src/util/update_manifest.h
@@ -134,6 +136,7 @@ if(TAPIR_BUILD_TESTS)
     tests/popup_logic.test.cpp
     tests/paste_flow.test.cpp
     tests/details_layout.test.cpp
+    tests/stats_format.test.cpp
     tests/monitor_policy.test.cpp
     tests/startup.test.cpp
     tests/update_check.test.cpp
@@ -159,6 +162,7 @@ if(TAPIR_BUILD_TESTS)
     src/popup_logic.h
     src/util/config_path.cpp
     src/util/details_layout.cpp
+    src/util/stats_format.cpp
     src/util/monitor_policy.cpp
     src/util/placement.cpp
     src/util/startup.cpp

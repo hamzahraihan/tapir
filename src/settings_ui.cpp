@@ -4,6 +4,8 @@
 #include "hotkey.h"
 #include "themes.h"
 #include "update_check.h"
+#include "util/config_path.h"
+#include "util/stats_format.h"
 #include "util/text.h"
 #include "util/update_manifest.h"
 
@@ -16,12 +18,15 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <filesystem>
 #include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace tapir::settings {
@@ -97,6 +102,8 @@ struct State {
     std::wstring error;
     std::wstring versionText;
     std::wstring updateStatusText;
+    std::wstring statusCounts;
+    std::wstring statusFiles;
     std::wstring url;
 
     ComPtr<ID2D1Factory> factory;
@@ -175,6 +182,15 @@ bool parseHexColor(std::wstring_view text, Rgb& out) {
 
 D2D1_COLOR_F toColor(Rgb rgb, float alpha = 1.0f) {
     return D2D1::ColorF(rgb.r / 255.0f, rgb.g / 255.0f, rgb.b / 255.0f, alpha);
+}
+
+// Read-only measurement: never creates a file just to report a size.
+std::wstring fileSizeText(const std::wstring& path) {
+    if (path.empty()) return util::stats::kMissingFile;
+    std::error_code error;
+    const std::uintmax_t size = std::filesystem::file_size(path, error);
+    if (error) return util::stats::kMissingFile;
+    return util::stats::FormatBytes(static_cast<std::uint64_t>(size));
 }
 
 std::string quotedValue(std::wstring_view text) {
@@ -576,9 +592,21 @@ void draw(State& state) {
                  hovered ? backgroundBrush.Get() : textBrush.Get());
     }
 
-    drawText(state.target.Get(), state.smallFormat.Get(), state.error,
-             D2D1::RectF(lay.contentX, lay.footerY + 4.0f, lay.width - 196.0f, lay.height - 6.0f),
-             accentBrush.Get());
+    const D2D1_RECT_F footerStatus = D2D1::RectF(
+        lay.contentX, lay.footerY + 4.0f, lay.width - 196.0f, lay.height - 6.0f);
+    if (state.error.empty()) {
+        drawText(state.target.Get(), state.smallFormat.Get(), state.statusCounts,
+                 D2D1::RectF(footerStatus.left, footerStatus.top, footerStatus.right,
+                             footerStatus.top + 18.0f),
+                 textBrush.Get());
+        drawText(state.target.Get(), state.smallFormat.Get(), state.statusFiles,
+                 D2D1::RectF(footerStatus.left, footerStatus.top + 18.0f,
+                             footerStatus.right, footerStatus.bottom),
+                 mutedBrush.Get());
+    } else {
+        drawText(state.target.Get(), state.smallFormat.Get(), state.error, footerStatus,
+                 accentBrush.Get());
+    }
     const D2D1_RECT_F cancel = D2D1::RectF(lay.width - 176.0f, lay.footerY,
                                            lay.width - 96.0f, lay.footerY + 32.0f);
     const D2D1_RECT_F ok = D2D1::RectF(lay.width - 88.0f, lay.footerY,
@@ -1141,7 +1169,7 @@ unsigned dpiForCursorMonitor() {
 
 } // namespace
 
-bool open(HWND parent, const Settings& current, DoneCallback done) {
+bool open(HWND parent, const Settings& current, const Counts& counts, DoneCallback done) {
     if (g_state.has_value()) return false;
     if (!registerWindow()) return false;
 
@@ -1150,6 +1178,13 @@ bool open(HWND parent, const Settings& current, DoneCallback done) {
     state.done = done;
     state.draft = current;
     initializeValues(state);
+
+    // Snapshot the read-only status once, when the dialog opens. Sizes come from
+    // the same config-path resolver the rest of the app uses; no file is created.
+    state.statusCounts = util::stats::FormatCounts(counts.indexedApps, counts.clipboardEntries);
+    state.statusFiles = util::stats::FormatFiles(
+        L"config.toml", fileSizeText(util::config::configPath()), L"history.dat",
+        fileSizeText(util::config::historyPath()));
 
     const auto manifest = tapir::util::updatemanifest::load();
     const std::wstring_view available =

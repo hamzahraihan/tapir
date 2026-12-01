@@ -1479,11 +1479,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 commitConfig(*app, values);
                 break;
             }
-            case tray::Command::Settings:
-    g_settingsOwner = app;
-    if (app->backdrop) backdrop::setVisible(*app->backdrop, false);
-    settings::open(app->popup, app->settings, &onSettingsDone);
+            case tray::Command::Settings: {
+                g_settingsOwner = app;
+                if (app->backdrop) backdrop::setVisible(*app->backdrop, false);
+                settings::Counts counts;
+                if (app->appIndex != nullptr) {
+                    if (const auto snapshot = app->appIndex->Current()) {
+                        counts.indexedApps = snapshot->apps.size();
+                    }
+                }
+                if (app->clipboard != nullptr) {
+                    counts.clipboardEntries = app->clipboard->Count();
+                }
+                settings::open(app->popup, app->settings, counts, &onSettingsDone);
                 break;
+            }
             case tray::Command::RefreshIndex:
                 if (app->appIndex != nullptr) {
                     diagnostics::append(util::config::logPath(),
