@@ -24,6 +24,8 @@
 #include "util/startup.h"
 
 #include <oleacc.h>
+#include <wrl/client.h>
+#include <wrl/implements.h>
 #include <psapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
@@ -392,6 +394,13 @@ void reposition(AppState& app, int heightDip) {
     }
 }
 
+bool highContrastActive() noexcept {
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != 0 &&
+           (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
 void draw(AppState& app) {
     if (app.gfx == nullptr) return;
     app::refreshResults(app);
@@ -434,6 +443,8 @@ void draw(AppState& app) {
     const details_layout::Widths widths = popupWidths(app);
     view.search.widthDip = static_cast<float>(widths.listDip);
     view.search.heightDip = render::kSearchRowHeightDip;
+    view.firstVisibleRow = app.scrollOffset;
+    view.highContrast = highContrastActive();
     view.dpi = app.dpi;
 
     view.details.show = widths.paneDip > 0;
@@ -753,14 +764,20 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
     if (xDip >= static_cast<float>(widths.listDip)) return -1;
 
     const SectionPlan plan = planSections(app);
+    // resultRowAtY works in visible-row space; section boundaries are stored as
+    // absolute result indices, so drop headers scrolled off the top and rebase
+    // the rest on scrollOffset.
     std::array<std::size_t, 2> headerRows{};
+    std::size_t headerCount = 0;
     for (std::size_t i = 0; i < plan.count; ++i) {
-        headerRows[i] = plan.sections[i].firstRow;
+        const std::size_t firstRow = plan.sections[i].firstRow;
+        if (firstRow < app.scrollOffset) continue;
+        headerRows[headerCount++] = firstRow - app.scrollOffset;
     }
     const std::size_t rowCount = std::min(app::visibleRowCount(app), kMaxResults);
     return popup::resultRowAtY(
         yDip, rowCount,
-        std::span<const std::size_t>(headerRows.data(), plan.count),
+        std::span<const std::size_t>(headerRows.data(), headerCount),
         render::kSearchRowHeightDip, render::kSectionHeaderHeightDip,
         render::kResultRowHeightDip);
 }
@@ -1271,34 +1288,16 @@ bool childIdFromVariant(const VARIANT& var, long* id) noexcept {
 // HWNDs, so the client object is the list and each result index is a simple
 // (one-based) child. UIA's MSAA bridge turns ROLE_SYSTEM_LIST/LISTITEM plus
 // STATE_SYSTEM_SELECTED into list items with selection state.
-class AccessibleRoot final : public IAccessible {
+class AccessibleRoot final
+    : public Microsoft::WRL::RuntimeClass<
+          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IAccessible> {
 public:
     explicit AccessibleRoot(AppState& app) noexcept : app_(app) {}
 
     AccessibleRoot(const AccessibleRoot&) = delete;
     AccessibleRoot& operator=(const AccessibleRoot&) = delete;
 
-    // IUnknown
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (ppv == nullptr) return E_INVALIDARG;
-        *ppv = nullptr;
-        if (riid == IID_IUnknown || riid == IID_IDispatch || riid == IID_IAccessible) {
-            *ppv = static_cast<IAccessible*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-
-    ULONG STDMETHODCALLTYPE AddRef() override {
-        return static_cast<ULONG>(InterlockedIncrement(&refs_));
-    }
-
-    ULONG STDMETHODCALLTYPE Release() override {
-        const LONG refs = InterlockedDecrement(&refs_);
-        if (refs == 0) delete this;
-        return static_cast<ULONG>(refs);
-    }
+    ~AccessibleRoot() = default;
 
     // IDispatch (accessibility clients use IAccessible directly)
     HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* pctinfo) override {
@@ -1337,8 +1336,9 @@ public:
         if (ppdispChild == nullptr) return E_INVALIDARG;
         *ppdispChild = nullptr;
         long id = 0;
-        if (!childIdFromVariant(varChild, &id)) return S_FALSE;
-        return validChild(id) ? S_FALSE : E_INVALIDARG;
+        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return S_FALSE;
+        // Results are simple children, not separate IDispatch objects.
+        return S_FALSE;
     }
 
     HRESULT STDMETHODCALLTYPE get_accName(VARIANT varChild, BSTR* pszName) override {
@@ -1440,8 +1440,10 @@ public:
         if (pvarChildren == nullptr) return E_INVALIDARG;
         VariantInit(pvarChildren);
         if (rowCount() == 0) return S_FALSE;
+        const long child = selectedChildId(app_);
+        if (child == CHILDID_SELF) return S_FALSE;
         pvarChildren->vt = VT_I4;
-        pvarChildren->lVal = selectedChildId(app_);
+        pvarChildren->lVal = child;
         return S_OK;
     }
 
@@ -1495,7 +1497,7 @@ public:
         } else {
             long id = 0;
             if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-            if (!rowScreenRect(app_, static_cast<std::size_t>(id - 1), &rect)) return S_OK;
+            if (!rowScreenRect(app_, static_cast<std::size_t>(id - 1), &rect)) return S_FALSE;
         }
         *pxLeft = rect.left;
         *pyTop = rect.top;
@@ -1573,8 +1575,6 @@ public:
     }
 
 private:
-    ~AccessibleRoot() = default;
-
     std::size_t rowCount() const noexcept {
         if (!app_.visible) return 0;
         return popup::accessibleRowCount(
@@ -1589,7 +1589,6 @@ private:
         return id > 0 && static_cast<std::size_t>(id) <= rowCount();
     }
 
-    LONG refs_ = 1;
     AppState& app_;
 };
 
@@ -1597,14 +1596,14 @@ private:
 // for the rest of the process. It reads live state on every call, so it never
 // needs rebuilding, and holding a reference here keeps it valid while a client
 // marshals the interface into another process.
-AccessibleRoot* g_accessibleRoot = nullptr;
+Microsoft::WRL::ComPtr<AccessibleRoot> g_accessibleRoot;
 
 LRESULT accessibilityObject(AppState& app, WPARAM wParam) {
-    if (g_accessibleRoot == nullptr) {
-        g_accessibleRoot = new (std::nothrow) AccessibleRoot(app);
-        if (g_accessibleRoot == nullptr) return 0;
+    if (!g_accessibleRoot) {
+        g_accessibleRoot = Microsoft::WRL::Make<AccessibleRoot>(app);
+        if (!g_accessibleRoot) return 0;
     }
-    return LresultFromObject(IID_IAccessible, wParam, g_accessibleRoot);
+    return LresultFromObject(IID_IAccessible, wParam, g_accessibleRoot.Get());
 }
 
 void togglePinSelected(AppState& app) {
@@ -2267,8 +2266,7 @@ void destroy(AppState& app) {
     // Drop the provider's own reference. Clients that still hold a marshaled
     // reference keep it alive until they release it.
     if (g_accessibleRoot != nullptr) {
-        g_accessibleRoot->Release();
-        g_accessibleRoot = nullptr;
+        g_accessibleRoot.Reset();
     }
     if (app.popup != nullptr) {
         KillTimer(app.popup, kIndexRebuildTimerId);
@@ -2309,12 +2307,7 @@ void show(AppState& app) {
     }
     draw(app);
     if (app.backdrop && app.settings.theme.backdrop == Backdrop::Acrylic) {
-        HIGHCONTRASTW hc{};
-        hc.cbSize = sizeof(hc);
-        const bool highContrast =
-            SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != 0 &&
-            (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
-        backdrop::setVisible(*app.backdrop, !highContrast);
+        backdrop::setVisible(*app.backdrop, !highContrastActive());
     }
     SetWindowPos(app.popup, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

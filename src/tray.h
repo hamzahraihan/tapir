@@ -22,5 +22,5 @@ void destroy();                                       // NIM_DELETE, destroy men
 Event handleNotify(WPARAM wParam, LPARAM lParam);    // called from owner WndProc on kNotifyMessage
 void setAnimationsChecked(bool checked);             // updates menu checkmark
 // Non-blocking, reason-only first-run hint. No-op if the tray icon is not active.
-void showFirstRunHint(std::wstring_view hotkey);
+bool showFirstRunHint(std::wstring_view hotkey);
 }

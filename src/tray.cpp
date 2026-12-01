@@ -153,8 +153,8 @@ void setAnimationsChecked(bool checked) {
     }
 }
 
-void showFirstRunHint(std::wstring_view hotkey) {
-    if (g_owner == nullptr) return;
+bool showFirstRunHint(std::wstring_view hotkey) {
+    if (g_owner == nullptr || hotkey.empty()) return false;
 
     NOTIFYICONDATAW data{};
     data.cbSize = static_cast<DWORD>(sizeof(data));
@@ -166,13 +166,13 @@ void showFirstRunHint(std::wstring_view hotkey) {
     wcscpy_s(data.szInfoTitle, std::wstring(kAppName).c_str());
 
     std::wstring body = L"Press ";
-    body += hotkey.empty() ? std::wstring(L"Ctrl+Space") : std::wstring(hotkey);
+    body += hotkey;
     body += L" to open tapir.";
     const size_t maxBody = (sizeof(data.szInfo) / sizeof(data.szInfo[0])) - 1;
     if (body.size() > maxBody) body.resize(maxBody);
     wcscpy_s(data.szInfo, body.c_str());
 
-    Shell_NotifyIconW(NIM_MODIFY, &data);
+    return Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
 }
 
 } // namespace tapir::tray

@@ -167,7 +167,7 @@ tapir captures text only, through `CF_UNICODETEXT`. It skips a copy that sets `E
 
 History is protected with DPAPI by default. tapir writes `history.dat` to a temporary file and replaces it atomically, with writes debounced. A corrupt file is backed up and the app starts with fresh history. The log records reasons only and never contains clipboard text.
 
-All app data lives in the config directory: `config.toml`, `history.dat`, `tapir.log`, `launches.dat`, and `index.cache`. `launches.dat` holds app keys and launch counts. `index.cache` is a local snapshot of the app list so results are available on the first keystroke; the list is rebuilt in the background and the cache is replaced then. A missing or corrupt cache is ignored. The startup `Run` value is opt in. For the evidence behind these claims, see [the privacy audit](docs/privacy-audit.md).
+All app data lives in the config directory: `config.toml`, `history.dat`, `tapir.log`, `launches.dat`, `index.cache`, and `first-run-hint.seen`. `launches.dat` holds app keys and launch counts. `index.cache` is a local snapshot of the app list so results are available on the first keystroke; the list is rebuilt in the background and the cache is replaced then. `first-run-hint.seen` records that the one-time hotkey hint was shown; delete it to show the hint again on the next launch. A missing or corrupt cache is ignored. The startup `Run` value is opt in. For the evidence behind these claims, see [the privacy audit](docs/privacy-audit.md).
 
 ## Build from source
 
@@ -176,7 +176,7 @@ You need Visual Studio Build Tools with the C++ workload, CMake 3.24 or newer, a
 	cmake -S . -B build
 	cmake --build build --config Release
 
-The Release configuration enables link-time code generation and writes a separate PDB. The executable is written to `build\Release\tapir.exe`. Measured numbers are in [the budget report](docs/budget-report.md). To repeat them, run `tools/measure.ps1` from PowerShell 7 on Windows after a Release build. The harness uses local performance counters and screen capture only. To regenerate the README images, run `tools/capture.ps1` from PowerShell 7 after a Release build; it uses `ffmpeg` and the curated `--demo` mode.
+The Release configuration enables link-time code generation and writes a separate PDB. The executable is written to `build\Release\tapir.exe`. Measured numbers are in [the budget report](docs/budget-report.md). To repeat them, run `tools/measure.ps1` from PowerShell 7 on Windows after a Release build. The harness uses local performance counters and screen capture only. To regenerate the README images, run `tools/capture.ps1` from PowerShell 7 after a Release build; it uses `ffmpeg` and the curated `--demo` mode. The script passes `--demo-mode=apps-expanded` for the full-list stills; `--demo-mode=clipboard` remains available for clipboard captures.
 
 Build and run the tests with:
 

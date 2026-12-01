@@ -131,11 +131,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 L"Close that application or change the hotkey in config.toml.";
             MessageBoxW(nullptr, message.c_str(), kAppName.data(), MB_OK | MB_ICONWARNING);
         } else if (!tapir::util::config::firstRunHintMarkerExists()) {
-            if (tapir::util::config::writeFirstRunHintMarker()) {
-                tapir::tray::showFirstRunHint(hotkeyText);
-            } else {
-                tapir::diagnostics::append(tapir::util::config::logPath(),
-                                           "warning: first-run hint marker could not be written\n");
+            // Only consume the one-time hint once the tray actually showed it;
+            // a failed tray call leaves the marker absent so the next launch retries.
+            if (tapir::tray::showFirstRunHint(hotkeyText)) {
+                if (!tapir::util::config::writeFirstRunHintMarker()) {
+                    tapir::diagnostics::append(
+                        tapir::util::config::logPath(),
+                        "warning: first-run hint marker could not be written\n");
+                }
             }
         }
     }

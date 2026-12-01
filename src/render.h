@@ -108,6 +108,10 @@ struct PaletteView {
     // Up to two headers; firstRow is the index of the first row in that section.
     const SectionView* sections = nullptr;
     std::size_t sectionCount = 0;
+    // Absolute result index of the first visible row; section boundaries are
+    // absolute result indices so they stay correct while the list is scrolled.
+    std::size_t firstVisibleRow = 0;
+    bool highContrast = false;
     std::wstring_view emptyLabel;
     bool showEmptyState = false;
     bool listVisible = false;

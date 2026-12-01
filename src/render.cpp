@@ -345,15 +345,16 @@ constexpr wchar_t kPinGlyph = 0xE718;
 // the copy grows up and left so the ink stays aligned with the timestamp's right
 // edge and inside the title gap.
 void drawPinGlyph(Impl& p, float x, float y, float width, float height,
-                  float scale) {
+                  float scale, bool highContrast) {
     const wchar_t glyph = kPinGlyph;
     const CachedLayout* cached = customLayout(
         p, p.pinFormat.Get(), std::wstring_view(&glyph, 1), width, height, false);
     if (cached == nullptr || cached->layout == nullptr) return;
+    ID2D1Brush* brush = highContrast ? p.foreground.Get() : p.accent.Get();
     p.target->DrawTextLayout(D2D1::Point2F(x, y), cached->layout.Get(),
-                              p.accent.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                              brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
     p.target->DrawTextLayout(D2D1::Point2F(x - scale, y - scale),
-                              cached->layout.Get(), p.accent.Get(),
+                              cached->layout.Get(), brush,
                               D2D1_DRAW_TEXT_OPTIONS_NONE);
 }
 
@@ -488,7 +489,7 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
 }
 
 void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
-                    float height, float scale) {
+                    float height, float scale, bool highContrast) {
     const D2D1_RECT_F area = D2D1::RectF(8.0f * scale, y + 2.0f * scale,
                                           width - 8.0f * scale, y + height - 2.0f * scale);
     if (row.selected) {
@@ -523,7 +524,8 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
             popup::pinMarkerLayout(width / scale, kRowTitleLeftDip);
         if (marker.width > 0.0f) {
             drawPinGlyph(p, marker.left * scale, y + kPinGlyphTopDip * scale,
-                         marker.width * scale, kPinGlyphHeightDip * scale, scale);
+                         marker.width * scale, kPinGlyphHeightDip * scale, scale,
+                         highContrast);
             titleW = std::max(1.0f, (marker.titleRight - kRowTitleLeftDip) * scale);
         }
     }
@@ -852,12 +854,18 @@ void Painter::draw(const PaletteView& view) {
         } else {
             std::size_t nextSection = 0;
             for (std::size_t i = 0; i < view.rowCount; ++i) {
+                const std::size_t absoluteRow = view.firstVisibleRow + i;
+                while (view.sections != nullptr && nextSection < headerCount &&
+                       view.sections[nextSection].firstRow < absoluteRow) {
+                    ++nextSection;
+                }
                 if (view.sections != nullptr && nextSection < headerCount &&
-                    view.sections[nextSection].firstRow == i) {
+                    view.sections[nextSection].firstRow == absoluteRow) {
                     drawHeader(view.sections[nextSection].text);
                     ++nextSection;
                 }
-                drawResultRow(p, view.rows[i], y, listWidth, rowHeight, scale);
+                drawResultRow(p, view.rows[i], y, listWidth, rowHeight, scale,
+                              view.highContrast);
                 y += rowHeight;
             }
         }

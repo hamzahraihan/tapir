@@ -151,7 +151,7 @@ Navigation:
 
 - Mouse: hover highlight, click to activate, wheel to scroll.
 - The popup must be fully usable by keyboard alone.
-- Accessibility (UI Automation) is not required for v1, but keep the UI structured as a list of items so it can be added later. Respect high-contrast mode.
+- Accessibility (UI Automation) is exposed for the result list through the MSAA client object described in ADR-0003. Keep the UI structured as a list of items so names, subtitles, and selection state stay correct. Respect high-contrast mode.
 
 **Keyboard map** (all configurable later, these are the defaults):
 
@@ -224,7 +224,7 @@ Do not add other actions without asking.
 ## 8. Configuration and storage
 
 - Config directory: `%USERPROFILE%\.config\tapir\` (the same convention as the user's other tools; keep the path logic in one function so it is easy to change). Allow a `TAPIR_CONFIG_DIR` environment variable override for testing.
-- Files: `config.toml` (settings) and `history.dat` (clipboard history). On first run create the folder and a commented default `config.toml`. **Never overwrite an existing config.**
+- Files: `config.toml` (settings) and `history.dat` (clipboard history). The config directory also holds `tapir.log`, `launches.dat`, `index.cache`, and `first-run-hint.seen` (the one-time tray hint marker). On first run create the folder and a commented default `config.toml`. **Never overwrite an existing config.**
 - Config keys: hotkey, popup monitor, position and width, `compact` (default true), `backdrop` (`acrylic` | `mica` | `none`), `backdrop_opacity`, `animations` (default true), font, theme colors, max visible rows, history size, per-entry size limit, ignore-list, app index sources, `encrypt_history`.
 - Hot reload config on change (debounced). Invalid TOML keeps the last good config and logs an error. Missing keys use defaults. Unknown keys are warnings.
 - History file: protect with DPAPI by default (`encrypt_history = true`). Write atomically (write to a temp file, then replace) and debounce writes so rapid copying does not thrash the disk. A corrupt or unreadable history file must never crash the app: back it up and start fresh.
@@ -236,6 +236,7 @@ Do not add other actions without asking.
 - **Workflow and done criteria.** `docs/agents/workflow.md` holds the working rules and the definition of done. Read it when choosing how to work or judging milestone completion.
 - **Accepted spec deviations.** `docs/adr/0001-design-critique-deviations.md` records the three accepted deviations from the issue #16 spec (usage-first launch boost, 62 DIP search row, no result-row type label). Read it when changing fuzzy scoring, search-row height, or result-row layout.
 - **Tray refresh and config-open actions.** `docs/adr/0002-tray-refresh-and-config-open.md` records the issue #31/#32 tray additions (manual index refresh, Open config submenu). Read it when changing tray commands or config-path opening behavior.
+- **Post-v1 additions.** `docs/adr/0003-post-v1-additions.md` records the UIA result list, settings reset/status footer, first-run hint marker, and demo/capture flags. Read it when changing accessibility exposure, settings actions, the first-run marker, or demo mode.
 
 ## Agent skills
 
