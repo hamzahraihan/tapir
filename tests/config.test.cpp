@@ -313,12 +313,6 @@ TEST_CASE("warning messages do not echo configuration values") {
     }
 }
 
-TEST_CASE("glass tint keeps a minimum alpha at low opacity") {
-    CHECK(tapir::config::glassTintAlpha(0.1f) == doctest::Approx(0.60f));
-    CHECK(tapir::config::glassTintAlpha(0.3f) == doctest::Approx(0.60f));
-    CHECK(tapir::config::glassTintAlpha(0.95f) == doctest::Approx(0.95f));
-}
-
 TEST_CASE("theme preset and mode resolve before color overrides") {
     const auto result = tapir::config::parse(
         "[theme]\npreset = \"nord\"\nmode = \"light\"\n");

@@ -101,8 +101,6 @@ struct ParseResult {
 
 ParseResult parse(std::string_view text);
 
-float glassTintAlpha(float backdropOpacity) noexcept;
-
 std::string defaultText();
 
 } // namespace config

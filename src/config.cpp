@@ -19,11 +19,6 @@ Settings defaultSettings() {
 
 namespace config {
 
-float glassTintAlpha(float backdropOpacity) noexcept {
-    constexpr float kMinGlassAlpha = 0.60f;
-    return std::max(backdropOpacity, kMinGlassAlpha);
-}
-
 namespace {
 
 enum class Lookup { Missing, Valid, Invalid };
@@ -484,7 +479,7 @@ details_pane = false        # opt in to the clipboard details pane
 
 [theme]
 backdrop = "acrylic"        # acrylic, mica, or none
-backdrop_opacity = 0.95     # 0.0 to 1.0; values below 0.6 keep a minimum glass tint
+backdrop_opacity = 0.95     # 0.0 to 1.0; lower values reveal more of the acrylic blur
 font = "Segoe UI Variable"
 preset = "catppuccin"       # nord, catppuccin, kanagawa, material, or gruvbox
 mode = "dark"               # dark or light; explicit colors below override the preset

@@ -218,8 +218,7 @@ bool recreateBrushes(Impl& p) {
     const auto& t = p.theme;
     return SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.background), &p.background)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(
-                 toColor(t.background, tapir::config::glassTintAlpha(t.backdropOpacity)),
-                 &p.backgroundTint)) &&
+                 toColor(t.background, t.backdropOpacity), &p.backgroundTint)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.foreground), &p.foreground)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.muted), &p.muted)) &&
            SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.muted, 0.50f), &p.mutedSubtle)) &&

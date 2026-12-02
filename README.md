@@ -155,7 +155,7 @@ A few keys take a fixed set of values:
 - `window.monitor` takes `cursor`, `active`, `primary`, or a 1-based monitor index.
 - `window.position` takes `upper-center` or `center`.
 - `theme.backdrop` takes `acrylic`, `mica`, or `none`.
-- `theme.backdrop_opacity` takes a number from `0.0` to `1.0`. Values below `0.6` keep a minimum frosted-glass tint instead of washing out to a flat light surface.
+- `theme.backdrop_opacity` takes a number from `0.0` to `1.0`. Lower values reveal more of the acrylic blur through the popup.
 - `history.max_entry_bytes` is in bytes. `1048576` is 1 MB.
 - `index.sources` takes `appsfolder`, `startmenu`, or both.
 
