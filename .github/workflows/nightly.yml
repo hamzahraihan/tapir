@@ -1,0 +1,137 @@
+name: Nightly
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read app version
+        id: version
+        shell: pwsh
+        run: |
+          $source = Get-Content -Raw 'src\constants.h'
+          if ($source -notmatch 'kAppVersion\s*=\s*L"([^"]+)"') {
+            throw 'src/constants.h has no kAppVersion constant.'
+          }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+
+      - name: Generate update manifest
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force 'build\Release' | Out-Null
+          $version = $env:APP_VERSION -replace '"', '\"'
+          $lines = @(
+            '[update]'
+            'version = "{0}"' -f $version
+            'url = "https://github.com/hamzahraihan/tapir/releases/tag/nightly"'
+            'notes = "Nightly build from main"'
+          )
+          Set-Content -LiteralPath 'build\Release\update.toml' -Value $lines -Encoding utf8
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          # Let CMake select the newest Visual Studio installed on the runner image.
+          cmake -S . -B build -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          & .\build\Release\tapir_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check UI glyphs
+        shell: pwsh
+        run: |
+          ./tools/check-ui-glyphs.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { throw "ISCC.exe not found at $iscc" }
+          $isccArgs = @('installer\tapir.iss')
+          if ($env:APP_VERSION) { $isccArgs = @("/dAppVersion=$env:APP_VERSION") + $isccArgs }
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item 'installer\Output\tapir-setup.exe' 'dist\'
+          Copy-Item 'build\Release\tapir.exe' 'dist\'
+          Copy-Item 'build\Release\update.toml' 'dist\'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tapir-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tapir-windows-x64
+          path: dist
+
+      - name: Publish nightly
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Move the rolling tag so the release's source snapshot matches the binaries.
+          git tag -f nightly "$SHA"
+          git push -f origin refs/tags/nightly
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly --prerelease --title "tapir nightly" --latest=false
+            gh release upload nightly dist/tapir-setup.exe dist/tapir.exe dist/update.toml --clobber
+          else
+            gh release create nightly dist/tapir-setup.exe dist/tapir.exe dist/update.toml \
+              --prerelease --latest=false --title "tapir nightly" \
+              --notes "Automatic build from main ($SHA)."
+          fi

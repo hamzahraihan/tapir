@@ -187,7 +187,11 @@ To build the optional installer, install Inno Setup 6 and run `ISCC.exe installe
 
 ## Release
 
-Push a tag such as `v0.1.0`, or run the `CI and Release` workflow manually with an existing tag. The workflow builds Release, runs the tests, compiles the installer, and publishes `tapir-setup.exe`, `tapir.exe`, and `update.toml` on the GitHub release. The tag without the leading `v` becomes the installer version and the version written into `update.toml`.
+Stable releases are tag-driven. Bump `kAppVersion` in `src/constants.h`, commit it, then push a tag such as `v0.1.2`. The tag without the leading `v` becomes the installer version and the version written into `update.toml`. You can also run the `CI and Release` workflow manually with an existing tag.
+
+Nightly releases are built from every push to `main` by the `Nightly` workflow, or manually from `main`. It publishes the same files on a `nightly` release whose tag is moved to the newest commit. Nightlies are marked as prereleases, so GitHub's `releases/latest` link, the README badge, and the stable `update.toml` keep pointing at the last stable release. Their own `update.toml` links to the `nightly` release page instead.
+
+Both workflows build Release, run the tests, compile the installer, and publish `tapir-setup.exe`, `tapir.exe`, and `update.toml`.
 
 ## Manual checks
 
