@@ -17,9 +17,8 @@ using Microsoft::WRL::ComPtr;
 constexpr int kCornerPreferenceAttribute = 33;
 constexpr int kCornerRound = 2;
 constexpr int kBackdropTypeAttribute = 38;
-constexpr int kBackdropNone = 1;      // DWMSBT_NONE
-constexpr int kBackdropMica = 2;      // DWMSBT_MAINWINDOW
-constexpr int kBackdropTransient = 3; // DWMSBT_TRANSIENTWINDOW
+constexpr int kBackdropNone = 1; // DWMSBT_NONE
+constexpr int kBackdropMica = 2; // DWMSBT_MAINWINDOW
 constexpr UINT kGetHighContrast = 0x0042;
 constexpr DWORD kHighContrastOn = 0x00000001;
 
@@ -48,27 +47,33 @@ ComPtr<ID3D11Device> makeDevice() {
 }
 
 void applyBackdrop(HWND hwnd, const Settings& settings, bool& acrylic) {
-    const bool useSystemBackdrop =
-        settings.theme.backdrop != Backdrop::None && !highContrastActive();
+    const bool highContrast = highContrastActive();
+    const bool wantsBackdrop = settings.theme.backdrop != Backdrop::None && !highContrast;
+    const bool useSystemBackdrop = wantsBackdrop && settings.theme.backdrop == Backdrop::Mica;
 
-    // DWM_SYSTEMBACKDROP_TYPE: 1 = none, 2 = mica (main window),
-    // 3 = transient acrylic. Always send a value so switching to "none" or
-    // entering high contrast clears a previously applied system backdrop.
+    // DWM's transient system backdrop is a flat fill, not live acrylic (see
+    // docs/superpowers/specs/2026-11-26-os-composition-acrylic-design.md). Acrylic
+    // must ask DWM for nothing so the custom WinUI composition blur in
+    // backdrop.cpp can sample the desktop. Mica is the only mode that uses a
+    // DWM-drawn backdrop. Always send a value so switching modes or entering
+    // high contrast clears a previously applied backdrop.
     int backdrop = kBackdropNone;
-    if (useSystemBackdrop) {
-        backdrop = settings.theme.backdrop == Backdrop::Mica ? kBackdropMica
-                                                             : kBackdropTransient;
-    }
-    acrylic = useSystemBackdrop &&
-              SUCCEEDED(DwmSetWindowAttribute(hwnd, kBackdropTypeAttribute,
-                                              &backdrop, sizeof(backdrop)));
+    if (useSystemBackdrop) backdrop = kBackdropMica;
+    const bool systemBackdropSupported =
+        SUCCEEDED(DwmSetWindowAttribute(hwnd, kBackdropTypeAttribute, &backdrop, sizeof(backdrop)));
+
+    // The popup is transparent whenever a real backdrop draws behind it, so the
+    // D2D surface contributes only UI pixels. On Windows 10 (where this DWM
+    // attribute is unsupported) or in high contrast, the solid fallback stays.
+    acrylic = wantsBackdrop && systemBackdropSupported;
 
     const int corner = kCornerRound;
     DwmSetWindowAttribute(hwnd, kCornerPreferenceAttribute, &corner, sizeof(corner));
 
-    // The custom WinUI blur is a fallback only. When DWM draws the backdrop,
-    // keep the fallback hidden so the two blurs never stack.
-    backdrop::setSystemBackdropActive(acrylic);
+    // The custom blur is the acrylic backend. Hide it only when DWM itself draws
+    // the backdrop (Mica), so the two never stack. In acrylic mode the custom
+    // blur IS the backdrop and must remain visible.
+    backdrop::setSystemBackdropActive(acrylic && useSystemBackdrop);
 }
 
 bool makeTargetBitmap(ID2D1DeviceContext* context, IDXGISwapChain* swapChain,
