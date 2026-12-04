@@ -1,7 +1,5 @@
 #include "gfx.h"
 
-#include "backdrop.h"
-
 #include <d2d1.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -16,9 +14,11 @@ using Microsoft::WRL::ComPtr;
 
 constexpr int kCornerPreferenceAttribute = 33;
 constexpr int kCornerRound = 2;
+constexpr int kDarkModeAttribute = 20; // DWMWA_USE_IMMERSIVE_DARK_MODE
 constexpr int kBackdropTypeAttribute = 38;
-constexpr int kBackdropNone = 1; // DWMSBT_NONE
-constexpr int kBackdropMica = 2; // DWMSBT_MAINWINDOW
+constexpr int kBackdropNone = 1;         // DWMSBT_NONE
+constexpr int kBackdropMica = 2;         // DWMSBT_MAINWINDOW
+constexpr int kBackdropTransient = 4;    // DWMSBT_TRANSIENTWINDOW
 constexpr UINT kGetHighContrast = 0x0042;
 constexpr DWORD kHighContrastOn = 0x00000001;
 
@@ -49,16 +49,24 @@ ComPtr<ID3D11Device> makeDevice() {
 void applyBackdrop(HWND hwnd, const Settings& settings, bool& acrylic) {
     const bool highContrast = highContrastActive();
     const bool wantsBackdrop = settings.theme.backdrop != Backdrop::None && !highContrast;
-    const bool useSystemBackdrop = wantsBackdrop && settings.theme.backdrop == Backdrop::Mica;
 
-    // DWM's transient system backdrop is a flat fill, not live acrylic (see
-    // docs/superpowers/specs/2026-11-26-os-composition-acrylic-design.md). Acrylic
-    // must ask DWM for nothing so the custom WinUI composition blur in
-    // backdrop.cpp can sample the desktop. Mica is the only mode that uses a
-    // DWM-drawn backdrop. Always send a value so switching modes or entering
-    // high contrast clears a previously applied backdrop.
+    // Both acrylic and mica map to a DWM-drawn system material: acrylic asks for
+    // the transient (flyout) backdrop and mica for the main-window one. Nothing
+    // in our process blurs or tints the desktop any more; the renderer draws a
+    // tint over whatever DWM puts behind the popup. Always send a value so
+    // switching modes or entering high contrast clears a previously applied
+    // backdrop.
     int backdrop = kBackdropNone;
-    if (useSystemBackdrop) backdrop = kBackdropMica;
+    if (wantsBackdrop) {
+        backdrop = settings.theme.backdrop == Backdrop::Mica ? kBackdropMica
+                                                            : kBackdropTransient;
+    }
+
+    // DWM renders the dark variant of the material only when the window is
+    // marked dark; without this the light material reads as a flat grey fill.
+    const BOOL darkMode = settings.theme.mode == ThemeMode::Dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, kDarkModeAttribute, &darkMode, sizeof(darkMode));
+
     const bool systemBackdropSupported =
         SUCCEEDED(DwmSetWindowAttribute(hwnd, kBackdropTypeAttribute, &backdrop, sizeof(backdrop)));
 
@@ -69,11 +77,6 @@ void applyBackdrop(HWND hwnd, const Settings& settings, bool& acrylic) {
 
     const int corner = kCornerRound;
     DwmSetWindowAttribute(hwnd, kCornerPreferenceAttribute, &corner, sizeof(corner));
-
-    // The custom blur is the acrylic backend. Hide it only when DWM itself draws
-    // the backdrop (Mica), so the two never stack. In acrylic mode the custom
-    // blur IS the backdrop and must remain visible.
-    backdrop::setSystemBackdropActive(acrylic && useSystemBackdrop);
 }
 
 bool makeTargetBitmap(ID2D1DeviceContext* context, IDXGISwapChain* swapChain,

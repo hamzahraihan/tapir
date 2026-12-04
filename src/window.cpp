@@ -388,10 +388,6 @@ void reposition(AppState& app, int heightDip) {
 
     SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    if (app.backdrop) {
-        const RECT backdropRect{r.left, r.top, r.right, r.bottom};
-        backdrop::position(*app.backdrop, backdropRect);
-    }
 }
 
 bool highContrastActive() noexcept {
@@ -882,10 +878,6 @@ void applySettings(AppState& app) {
         app.appIndex->Restart(app.settings, app.popup, kIndexReadyMessage);
     }
     if (app.gfx != nullptr)     gfx::applySettings(*app.gfx, app.popup, app.settings);
-    if (app.backdrop) {
-        backdrop::setVisible(*app.backdrop,
-                             app.visible && app.settings.theme.backdrop == Backdrop::Acrylic);
-    }
     snapActive(app);
     app::refreshResults(app);
     notifyStructureChanged(app);
@@ -961,10 +953,6 @@ void commitConfig(AppState& app, std::span<const config_writer::Value> values) {
 void onSettingsDone(const settings::Result& result) {
     AppState* app = g_settingsOwner;
     if (app == nullptr) return;
-    if (app->backdrop) {
-        backdrop::setVisible(*app->backdrop,
-                             app->visible && app->settings.theme.backdrop == Backdrop::Acrylic);
-    }
     if (!result.ok) return;
     commitConfig(*app, result.values);
 }
@@ -2030,7 +2018,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
             case tray::Command::Settings: {
                 g_settingsOwner = app;
-                if (app->backdrop) backdrop::setVisible(*app->backdrop, false);
                 settings::Counts counts;
                 if (app->appIndex != nullptr) {
                     if (const auto snapshot = app->appIndex->Current()) {
@@ -2241,8 +2228,6 @@ bool create(AppState& app, unsigned dpi) {
     GetWindowRect(app.popup, &rect);
     app.gfx = gfx::create(app.popup, app.dpi, rect.right - rect.left, rect.bottom - rect.top,
                           app.settings);
-    app.backdrop = backdrop::create(app.popup);
-    if (app.backdrop) backdrop::position(*app.backdrop, rect);
     if (!app.demoMode) {
         const HICON icon = LoadIconW(GetModuleHandleW(nullptr),
                                      MAKEINTRESOURCEW(kIconResourceId));
@@ -2306,9 +2291,6 @@ void show(AppState& app) {
         }
     }
     draw(app);
-    if (app.backdrop && app.settings.theme.backdrop == Backdrop::Acrylic) {
-        backdrop::setVisible(*app.backdrop, !highContrastActive());
-    }
     SetWindowPos(app.popup, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     ShowWindow(app.popup, SW_SHOWNOACTIVATE);
@@ -2335,7 +2317,6 @@ void hide(AppState& app) {
     if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
     if (app.gfx != nullptr) gfx::trim(*app.gfx);
     ShowWindow(app.popup, SW_HIDE);
-    if (app.backdrop) backdrop::setVisible(*app.backdrop, false);
     SetTimer(app.popup, kTrimTimerId, 250, nullptr);
     app.focused = false;
     notifyAccessibleEvent(app, EVENT_OBJECT_HIDE, CHILDID_SELF);

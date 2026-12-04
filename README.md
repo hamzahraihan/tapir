@@ -154,8 +154,8 @@ A few keys take a fixed set of values:
 - `general.hotkey` takes one key from `A` to `Z`, `0` to `9`, `F1` to `F12`, or `space`, with at least one modifier from `Ctrl`, `Alt`, `Shift`, and `Win`. Join the parts with `+`, for example `Ctrl+Alt+F12`.
 - `window.monitor` takes `cursor`, `active`, `primary`, or a 1-based monitor index.
 - `window.position` takes `upper-center` or `center`.
-- `theme.backdrop` takes `acrylic`, `mica`, or `none`.
-- `theme.backdrop_opacity` takes a number from `0.0` to `1.0`. Lower values reveal more of the acrylic blur through the popup.
+- `theme.backdrop` takes `acrylic`, `mica`, or `none`. `acrylic` and `mica` ask DWM for the system material (transient and main-window variants); `none` draws the solid theme background.
+- `theme.backdrop_opacity` takes a number from `0.0` to `1.0`. Lower values make the tint thinner so more of the system material shows through.
 - `history.max_entry_bytes` is in bytes. `1048576` is 1 MB.
 - `index.sources` takes `appsfolder`, `startmenu`, or both.
 

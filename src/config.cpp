@@ -478,8 +478,8 @@ max_visible_rows = 8
 details_pane = false        # opt in to the clipboard details pane
 
 [theme]
-backdrop = "acrylic"        # acrylic, mica, or none
-backdrop_opacity = 0.95     # 0.0 to 1.0; lower values reveal more of the acrylic blur
+backdrop = "acrylic"        # acrylic (DWM transient material), mica (DWM main-window material), or none (solid fill)
+backdrop_opacity = 0.95     # 0.0 to 1.0; tint drawn over the system material
 font = "Segoe UI Variable"
 preset = "catppuccin"       # nord, catppuccin, kanagawa, material, or gruvbox
 mode = "dark"               # dark or light; explicit colors below override the preset
