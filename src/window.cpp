@@ -703,6 +703,10 @@ void openMoreMenu(AppState& app) {
     app.moreSelected = 0;
     app.hoveredRow = -1;
     refreshMoreMenu(app);
+    // A painted popup has no HMENU to raise the system menu events, so raise
+    // them from the client object. UIA's MSAA bridge maps these to
+    // MenuOpened/MenuClosed; a probe confirms the forwarding.
+    notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPSTART, CHILDID_SELF);
     notifyStructureChanged(app);
 }
 
@@ -1278,6 +1282,19 @@ bool isSelfChild(const VARIANT& var) noexcept {
     return var.vt == VT_I4 && var.lVal == CHILDID_SELF;
 }
 
+// #48 probe finding: UIA clients ask WM_GETOBJECT for a root object with
+// lParam == -25. Answering that (and OBJID_CLIENT) with LresultFromObject
+// changed nothing: UIA still showed only the bare HWND pane, with no patterns
+// and no children, so the MSAA tree below never resolves for UIA clients.
+// Bridging it needs a real element provider (IAccessibleEx, the #45 work).
+// Keep the handler stock: OBJID_CLIENT only.
+
+// PROTOTYPE (#48): synthetic triggers so the probe can open and close the
+// painted menu without relying on real keyboard state.
+constexpr UINT kProbeMenuOpenMessage = WM_APP + 41;
+constexpr UINT kProbeMenuCloseMessage = WM_APP + 42;
+constexpr UINT kProbeMenuFocusMessage = WM_APP + 43;
+
 bool childIdFromVariant(const VARIANT& var, long* id) noexcept {
     if (id == nullptr || var.vt != VT_I4 || var.lVal <= 0) return false;
     *id = var.lVal;
@@ -1345,10 +1362,14 @@ public:
         if (pszName == nullptr) return E_INVALIDARG;
         *pszName = nullptr;
         if (isSelfChild(varChild)) {
+            if (app_.moreMenuOpen) return setBstr(pszName, L"More actions");
             return setBstr(pszName, app_.appsMode ? L"Search results" : L"Clipboard history");
         }
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) {
+            return setBstr(pszName, app_.moreItems[id - 1].label);
+        }
         const std::wstring_view title = resultTitle(app_, static_cast<std::size_t>(id - 1));
         return setBstr(pszName, title.empty() ? std::wstring_view(L"(empty)") : title);
     }
@@ -1365,6 +1386,7 @@ public:
         if (isSelfChild(varChild)) return setBstr(pszDescription, L"");
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) return setBstr(pszDescription, L"");
         return setBstr(pszDescription, resultSubtitle(app_, static_cast<std::size_t>(id - 1)));
     }
 
@@ -1373,12 +1395,12 @@ public:
         VariantInit(pvarRole);
         pvarRole->vt = VT_I4;
         if (isSelfChild(varChild)) {
-            pvarRole->lVal = ROLE_SYSTEM_LIST;
+            pvarRole->lVal = app_.moreMenuOpen ? ROLE_SYSTEM_MENUPOPUP : ROLE_SYSTEM_LIST;
             return S_OK;
         }
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        pvarRole->lVal = ROLE_SYSTEM_LISTITEM;
+        pvarRole->lVal = app_.moreMenuOpen ? ROLE_SYSTEM_MENUITEM : ROLE_SYSTEM_LISTITEM;
         return S_OK;
     }
 
@@ -1394,6 +1416,15 @@ public:
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
         const std::size_t index = static_cast<std::size_t>(id - 1);
+        if (app_.moreMenuOpen) {
+            LONG menuState = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_SELECTABLE;
+            if (index == app_.moreSelected) {
+                menuState |= STATE_SYSTEM_SELECTED;
+                if (app_.focused) menuState |= STATE_SYSTEM_FOCUSED;
+            }
+            pvarState->lVal = menuState;
+            return S_OK;
+        }
         LONG state = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_SELECTABLE;
         if (index == app_.selected) state |= STATE_SYSTEM_SELECTED;
         if (index == app_.selected && app_.focused) state |= STATE_SYSTEM_FOCUSED;
@@ -1408,6 +1439,7 @@ public:
         if (isSelfChild(varChild)) return setBstr(pszHelp, L"");
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) return setBstr(pszHelp, L"");
         return setBstr(pszHelp, resultSubtitle(app_, static_cast<std::size_t>(id - 1)));
     }
 
@@ -1454,6 +1486,7 @@ public:
         if (isSelfChild(varChild)) return S_FALSE;
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) return setBstr(pszDefaultAction, L"Invoke");
         return setBstr(pszDefaultAction, app_.appsMode ? L"Open" : L"Paste");
     }
 
@@ -1470,6 +1503,11 @@ public:
         if ((flagsSelect & (SELFLAG_TAKESELECTION | SELFLAG_TAKEFOCUS)) == 0) return S_FALSE;
         if ((flagsSelect & SELFLAG_TAKEFOCUS) != 0 && app_.popup != nullptr) {
             SetFocus(app_.popup);
+        }
+        if (app_.moreMenuOpen) {
+            app_.moreSelected = static_cast<std::size_t>(id - 1);
+            notifyAccessibleEvent(app_, EVENT_OBJECT_SELECTION, id);
+            return S_OK;
         }
         selectResult(app_, static_cast<std::size_t>(id - 1));
         return S_OK;
@@ -1497,6 +1535,7 @@ public:
         } else {
             long id = 0;
             if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+            if (app_.moreMenuOpen) return S_FALSE;
             if (!rowScreenRect(app_, static_cast<std::size_t>(id - 1), &rect)) return S_FALSE;
         }
         *pxLeft = rect.left;
@@ -1561,6 +1600,7 @@ public:
     HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT varChild) override {
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) return S_FALSE;
         selectResult(app_, static_cast<std::size_t>(id - 1));
         activateSelected(app_, false);
         return S_OK;
@@ -1577,6 +1617,7 @@ public:
 private:
     std::size_t rowCount() const noexcept {
         if (!app_.visible) return 0;
+        if (app_.moreMenuOpen) return app_.moreCount;
         return popup::accessibleRowCount(
             popup::listVisible(app_.settings.window.compact, app_.appsMode,
                                app_.text.value()),
@@ -1625,6 +1666,7 @@ void deleteSelected(AppState& app) {
 
 void closeMoreMenu(AppState& app) {
     const bool wasOpen = app.moreMenuOpen;
+    if (wasOpen) notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPEND, CHILDID_SELF);
     app.moreMenuOpen = false;
     app.moreCount = 0;
     if (wasOpen) notifyStructureChanged(app);
@@ -1852,6 +1894,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_GETOBJECT:
         // The popup has no child HWNDs. Expose its custom-drawn result list as
         // an MSAA client object; UIA bridges MSAA into its own tree.
+        // (The #48 probe shows that bridge does not engage for this window:
+        // see the note above the probe message constants.)
         if (app != nullptr && static_cast<LONG>(lParam) == OBJID_CLIENT) {
             return accessibilityObject(*app, wParam);
         }
@@ -1865,6 +1909,24 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_HOTKEY:
         if (app) toggle(*app);
+        return 0;
+    case kProbeMenuOpenMessage: // PROTOTYPE (#48): probe trigger
+        if (app && !app->moreMenuOpen) {
+            openMoreMenu(*app);
+            onContentChanged(*app);
+        }
+        return 0;
+    case kProbeMenuCloseMessage: // PROTOTYPE (#48): probe trigger
+        if (app && app->moreMenuOpen) {
+            closeMoreMenu(*app);
+            onContentChanged(*app);
+        }
+        return 0;
+    case kProbeMenuFocusMessage: // PROTOTYPE (#48): probe trigger
+        if (app && app->moreMenuOpen) {
+            notifyAccessibleEvent(*app, EVENT_OBJECT_FOCUS,
+                                  static_cast<LONG>(app->moreSelected) + 1);
+        }
         return 0;
     case WM_KEYDOWN:
         if (app) snapActive(*app);
