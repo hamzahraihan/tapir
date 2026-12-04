@@ -6,20 +6,22 @@ The app name is **tapir** (executable `tapir.exe`). Keep the name in one CMake v
 
 ## 1. What we are building
 
-A **Spotlight-style launcher for Windows**, written in **C++**, with exactly two features:
+A **Spotlight-style launcher for Windows**, written in **C++**, with exactly two user features:
 
 1. **Fuzzy search** for apps (and nothing else at first).
 2. **Clipboard history** with search and paste.
 
+Three **support surfaces** ship alongside them: a tray icon, a Settings window and a local `update.toml` beside the executable. They only configure, refresh, diagnose or report on the two features; they add no feature, account, service, updater or network path. See ADR-0004.
+
 Hard constraints:
 
 - **Windows only** (Windows 10 and 11), for now. No cross-platform abstractions.
-- **No bloat.** No telemetry, no accounts, no auto-updater service, no web runtime, no plugin store, no AI features, no network access of any kind.
+- **No bloat.** No telemetry, no accounts, no auto-updater service, no web runtime, no plugin store, no AI features, no network access of any kind. The local `update.toml` read in Settings is a read-only version comparison; it never fetches, installs or schedules anything.
 - **Native.** Raw Win32 + Direct3D/Direct2D/DirectWrite + DirectComposition. No Electron, WebView, Qt, or WinUI.
 - **Instant.** The popup appears the moment the hotkey is pressed. Search results update on every keystroke with no debounce.
-- **Small.** One executable, statically linked CRT, nothing to install.
+- **Small.** One executable with a statically linked CRT. An optional installer packages it for convenience; the app installs no service, driver or background process.
 
-Non-goals (do not build unless asked): file search, calculator, snippets, window switcher, web search, extensions/plugins, contacts/calendar/mail integration, cloud sync, mobile or other OS support.
+Non-goals (do not build unless asked): file search, calculator, snippets, window switcher, web search, extensions/plugins, an online updater or background update service, contacts/calendar/mail integration, cloud sync, mobile or other OS support.
 
 ## 2. Tech stack
 
@@ -52,8 +54,6 @@ tapir/
 ├─ resources/
 │  ├─ app.manifest          # PerMonitorV2 DPI, UTF-8 code page, longPathAware
 │  └─ app.rc
-├─ config/
-│  └─ config.toml           # bundled default config
 ├─ src/
 │  ├─ main.cpp              # wWinMain, single instance, message loop
 │  ├─ app.{h,cpp}           # wiring, modes, state
@@ -65,9 +65,15 @@ tapir/
 │  ├─ input.{h,cpp}         # single-line text field logic (caret, selection, editing)
 │  ├─ index.{h,cpp}         # app discovery, refresh, icon cache
 │  ├─ fuzzy.{h,cpp}         # scoring, pure functions
-│  ├─ clipboard.{h,cpp}     # listener, history store, paste
-│  ├─ config.{h,cpp}
-│  └─ util/                 # string conversion, RAII wrappers, logging
+│  ├─ clipboard.{h,cpp}     # listener and history; store in util/history_store
+│  ├─ config.{h,cpp}        # defaults and parsing; no bundled config file
+│  ├─ config_writer.{h,cpp} # in-place patch of config.toml from Settings
+│  ├─ tray.{h,cpp}          # tray icon, menu, first-run hint
+│  ├─ settings_ui.{h,cpp}   # Settings window (opened from the tray only)
+│  ├─ update_check.{h,cpp}  # pure version comparison for the local manifest
+│  ├─ constants.h           # app name and version
+│  └─ util/                 # string conversion, RAII wrappers, logging,
+│                           # config paths, history store, update manifest
 └─ tests/                   # fuzzy, input, history, config tests
 ```
 
@@ -76,12 +82,13 @@ Rules:
 - `fuzzy`, `input` (editing logic), history logic, and `config` parsing must be **pure and testable**: no Win32 calls inside them.
 - `render` only draws from plain data. It never searches, reads files, or touches the clipboard.
 - `anim` easing and timeline math is pure and unit-tested; only the frame timer lives in `window`.
-- All Win32/COM calls are confined to `window`, `gfx`, `render`, `hotkey`, `index`, `clipboard`, and `util`.
+- All Win32/COM calls are confined to `window`, `gfx`, `render`, `hotkey`, `index`, `clipboard`, `tray`, `settings_ui`, `update_check`, `main`, and `util`.
 
 Navigation:
 
 - **UI data flow.** `render::PaletteView` is defined in `src/render.h`, assembled in `window.cpp::draw`, and its theme brushes are created in `render.cpp::recreateBrushes`. Read this when changing any Apps or Clipboard screen.
 - **UI verification.** `tapir.exe --demo` with `tools/capture.ps1` captures real-surface screenshots, and README documents the harness. Read this when a change needs visual proof.
+- **Support surfaces.** ADR-0004 bounds the tray, Settings and local update manifest; ADR-0002 and ADR-0003 hold the tray command and Settings reset/status details.
 
 ## 4. UI specification
 
@@ -176,6 +183,12 @@ Navigation:
 
 Do not add other actions without asking.
 
+### 4.6 Supporting surfaces (ADR-0004)
+
+- **Tray:** left-click toggles the popup; right-click opens a fixed menu: Show/Hide animation, Settings, Refresh app index, Open config (folder / `config.toml` / `tapir.log`), Restart, Quit. No network, elevation or new commands without an ADR.
+- **Settings:** opened from the tray only. Edits only `config.toml` keys through `config_writer`, with per-field Reset and Restore all defaults. Version, item counts and file sizes are read-only. No accounts, cloud, hidden keys, manifest editing or "check now" button.
+- **Update status:** `update.toml` beside the executable is written by CI/installer and read once when Settings opens. The comparison is pure and offline; a missing or invalid file is a status line, never a dialog. No download, install, service, schedule or polling.
+
 ## 5. Window and focus behavior (get this right)
 
 - Create the popup window **once** at startup and only show and hide it. Never destroy and recreate it.
@@ -224,8 +237,8 @@ Do not add other actions without asking.
 ## 8. Configuration and storage
 
 - Config directory: `%USERPROFILE%\.config\tapir\` (the same convention as the user's other tools; keep the path logic in one function so it is easy to change). Allow a `TAPIR_CONFIG_DIR` environment variable override for testing.
-- Files: `config.toml` (settings) and `history.dat` (clipboard history). The config directory also holds `tapir.log`, `launches.dat`, `index.cache`, and `first-run-hint.seen` (the one-time tray hint marker). On first run create the folder and a commented default `config.toml`. **Never overwrite an existing config.**
-- Config keys: hotkey, popup monitor, position and width, `compact` (default true), `backdrop` (`acrylic` | `mica` | `none`), `backdrop_opacity`, `animations` (default true), font, theme colors, max visible rows, history size, per-entry size limit, ignore-list, app index sources, `encrypt_history`.
+- Files: `config.toml` (settings) and `history.dat` (clipboard history). The config directory also holds `tapir.log`, `launches.dat`, `index.cache`, `first-run-hint.seen` (the one-time tray hint marker), and the transient `history.dat.tmp` / backup `history.dat.bak`. `update.toml` lives beside the executable, is written by CI/installer and is not config. On first run create the folder and a commented default `config.toml` from `src/config.cpp`. **Never overwrite an existing config.**
+- Config keys: hotkey, popup monitor, position and width, `compact` (default true), `backdrop` (`acrylic` | `mica` | `none`), `backdrop_opacity`, `animations` (default true), font, theme preset and mode, theme colors, max visible rows, details pane, history size, per-entry size limit, ignore-list, app index sources, `encrypt_history`, `general.version`.
 - Hot reload config on change (debounced). Invalid TOML keeps the last good config and logs an error. Missing keys use defaults. Unknown keys are warnings.
 - History file: protect with DPAPI by default (`encrypt_history = true`). Write atomically (write to a temp file, then replace) and debounce writes so rapid copying does not thrash the disk. A corrupt or unreadable history file must never crash the app: back it up and start fresh.
 - Never store secrets in config. Never log clipboard contents.
@@ -236,7 +249,8 @@ Do not add other actions without asking.
 - **Workflow and done criteria.** `docs/agents/workflow.md` holds the working rules and the definition of done. Read it when choosing how to work or judging milestone completion.
 - **Accepted spec deviations.** `docs/adr/0001-design-critique-deviations.md` records the three accepted deviations from the issue #16 spec (usage-first launch boost, 62 DIP search row, no result-row type label). Read it when changing fuzzy scoring, search-row height, or result-row layout.
 - **Tray refresh and config-open actions.** `docs/adr/0002-tray-refresh-and-config-open.md` records the issue #31/#32 tray additions (manual index refresh, Open config submenu). Read it when changing tray commands or config-path opening behavior.
-- **Post-v1 additions.** `docs/adr/0003-post-v1-additions.md` records the UIA result list, settings reset/status footer, first-run hint marker, and demo/capture flags. Read it when changing accessibility exposure, settings actions, the first-run marker, or demo mode.
+- **Post-v1 additions.** `docs/adr/0003-post-v1-additions.md` records the UIA result list, settings reset/status footer, first-run hint marker, and demo/capture flags. Read it when changing accessibility exposure, settings actions, the first-run marker, or demo mode; its accessibility section is superseded by the UIA decision in wayfinder #45.
+- **Support surfaces.** `docs/adr/0004-support-surfaces.md` records why the tray, Settings and offline update manifest stay support surfaces rather than a third feature. Read it before adding a tray command, a Settings control or any update-manifest behaviour.
 
 ## Agent skills
 
