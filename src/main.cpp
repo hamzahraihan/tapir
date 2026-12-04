@@ -13,7 +13,6 @@
 #include <string>
 #include <string_view>
 #include <windows.h>
-#include <winrt/base.h>
 
 using tapir::kAppName;
 
@@ -61,7 +60,11 @@ DemoArgs parseDemoArgs() {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    // The UI thread keeps a single-threaded apartment: LresultFromObject marshals
+    // the MSAA client object for screen readers, and the shell helpers expect one.
+    // C++/WinRT used to initialize this via winrt::init_apartment; the app no
+    // longer links anything from Windows.UI.Composition, so plain COM does it.
+    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const DemoArgs demoArgs = parseDemoArgs();
 
     HANDLE showEvent = nullptr;
