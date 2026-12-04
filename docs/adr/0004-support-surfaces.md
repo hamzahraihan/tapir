@@ -1,6 +1,6 @@
 # ADR-0004: Tray, Settings and the local update manifest are support surfaces
 
-- **Status:** Proposed (prototype for wayfinder #44; not accepted yet)
+- **Status:** Accepted
 - **Date:** 2026-12-04
 - **Origin:** Wayfinder map #39, ticket #44
 
@@ -51,7 +51,7 @@ settings).
 
 ## Consequences
 
-- `AGENTS.md` §1 now says "two features, three support surfaces"; §3 lists the
+- `AGENTS.md` §1 now says "two user features, three support surfaces"; §3 lists the
   shipped support-surface files, §4.6 names the surfaces, and §8 separates
   config-directory files from the manifest beside the executable.
 - ADR-0002 and ADR-0003 remain in force; this ADR bounds the surfaces they
