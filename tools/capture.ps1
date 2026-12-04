@@ -5,7 +5,11 @@ param(
     [int]$Fps = 20,
     [double]$DurationSeconds = 7.0,
     [switch]$KeepFrames,
-    [switch]$SkipHero
+    [switch]$SkipHero,
+    # Optional fixture loaded by the demo build via --demo-config. Demo runs read
+    # no config.toml, so captures are hermetic by default; pass a fixture to prove
+    # a theme/backdrop that differs from the built-in defaults.
+    [string]$DemoConfig = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -207,6 +211,7 @@ function Wait-ForPopup([System.Diagnostics.Process]$process, [int]$timeoutMs = 8
 function Start-Demo([string]$query, [string]$mode = 'apps') {
     $arguments = @('--demo', "--demo-query=$query")
     if ($mode) { $arguments += "--demo-mode=$mode" }
+    if ($DemoConfig) { $arguments += "--demo-config=$DemoConfig" }
     $process = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru
     try {
         $hwnd = Wait-ForPopup $process
@@ -295,6 +300,10 @@ function New-Hero([System.Drawing.Bitmap]$background, [string]$heroPath, [string
 }
 
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Executable not found: $Exe" }
+if ($DemoConfig -and -not (Test-Path -LiteralPath $DemoConfig -PathType Leaf)) {
+    throw "Demo config fixture not found: $DemoConfig"
+}
+if ($DemoConfig) { $DemoConfig = (Resolve-Path -LiteralPath $DemoConfig).ProviderPath }
 if (-not $SkipHero) {
     $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
     if (-not $ffmpeg) { throw 'ffmpeg is required to encode the hero GIF' }
