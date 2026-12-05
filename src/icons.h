@@ -44,6 +44,13 @@ class Loader {
   // UI thread only. Converts and caches every HBITMAP the worker finished.
   void DrainReady();
 
+  // Probe-only: queues shell extraction for the given keys without touching
+  // the cache or drawing anything. The worker's TAPIR_ICON_PROBE logging
+  // reports each completion; use it to time the first k rows of the apps
+  // index without running the full popup.
+  void PrimeForProbe(const std::vector<std::wstring>& keys,
+                     unsigned dpi);
+
  private:
   struct Request {
     std::wstring key;

@@ -5,15 +5,20 @@
 #include "util/config_path.h"
 #include "util/history_store.h"
 #include "util/startup.h"
+#include "util/text.h"
 #include "hotkey.h"
+#include "icons.h"
 #include "index.h"
 #include "tray.h"
 #include "window.h"
 
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <windows.h>
 #include <winrt/base.h>
+#include <chrono>
+#include <vector>
 
 using tapir::kAppName;
 
@@ -33,6 +38,9 @@ struct DemoArgs {
     // Compact mode hides the list for an empty Apps query; captures of the
     // empty-query Recent group need it expanded.
     bool expandedList = false;
+    // Icon-prefetch probe: time cold-shell extraction for the first k visible
+    // rows before the first frame. k comes from TAPIR_PROBE_KEYS.
+    bool probe = false;
 };
 
 DemoArgs parseDemoArgs() {
@@ -52,6 +60,9 @@ DemoArgs parseDemoArgs() {
             const std::wstring mode = arg.substr(kDemoModePrefix.size());
             args.clipboardMode = mode == L"clipboard";
             args.expandedList = mode == L"apps-expanded";
+        } else if (arg == L"--probe") {
+            args.demo = true;
+            args.probe = true;
         }
     }
     LocalFree(reinterpret_cast<HLOCAL>(argv));
@@ -84,7 +95,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (demoArgs.demo) {
         app.settings.window.compact = !demoArgs.expandedList;
         app.appIndex = std::make_unique<tapir::index::Index>();
-        app.appIndex->LoadDemo();
+        // A demo run that points TAPIR_CONFIG_DIR at a directory holding a
+        // valid index.cache loads it instead of the ten curated demo apps:
+        // the icon-timing probe needs a realistic apps index.
+        (void)app.appIndex->LoadCachedOrDemo();
         app.clipboard = std::make_unique<tapir::clipboard::History>(app.settings.history);
         app.clipboard->Push(L"curl https://example.com -o data.bin");
         app.clipboard->Push(L"git rebase -i HEAD~3");
@@ -113,6 +127,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (demoArgs.demo) {
         app.appsMode = !demoArgs.clipboardMode;
         app.text.replace(app.demoQuery);
+        // Icon-prefetch probe: when --probe is passed, set the env vars the
+        // show path and the icon worker read so a cold-shell run over a
+        // realistic index (TAPIR_CONFIG_DIR -> index.cache) times every
+        // extraction. The probe keys come from TAPIR_PROBE_KEYS, read by the
+        // window show path, so they are configurable per run without a build.
+        if (demoArgs.probe) {
+          const std::wstring keys =
+              tapir::util::config::environmentValue(L"TAPIR_PROBE_KEYS");
+          const std::wstring count = keys.empty() ? L"5" : keys;
+          SetEnvironmentVariableW(L"TAPIR_PROBE_KEYS", count.c_str());
+          SetEnvironmentVariableW(L"TAPIR_ICON_PROBE", L"1");
+        }
         tapir::window::show(app);
     } else {
         app.appIndex->Start(app.settings, app.popup, tapir::kIndexReadyMessage);

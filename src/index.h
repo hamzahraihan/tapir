@@ -20,6 +20,14 @@ using HWND = HWND__*;
 
 namespace tapir::index {
 
+// Probe-only logging helpers, used by the TAPIR_TIMED_BUILD /
+// TAPIR_ICON_PROBE env-gated paths in index.cpp and by tapir::icons in the
+// same translation unit. Not part of the shipped API; they read only
+// TAPIR_CONFIG_DIR and append to tapir.log when the dir is resolvable.
+std::wstring ProbeConfigDir();
+void ProbeLog(std::wstring_view line);
+
+
 namespace detail {
 struct AliasRow {
   const wchar_t* foldedName;
@@ -91,6 +99,10 @@ class Index {
                unsigned int notifyMessage, bool feedback = false);
   void LoadCached();
   void LoadDemo();
+  // Probe-only convenience for the icon-timing demo: load the cached index
+  // from TAPIR_CONFIG_DIR when a valid one is present, otherwise fall back
+  // to the curated demo apps. Returns true when the real cache was used.
+  bool LoadCachedOrDemo();
   bool Ready() const;
   std::shared_ptr<const Snapshot> Current() const;
   static bool Launch(const App& app, HWND owner);
@@ -98,6 +110,12 @@ class Index {
 
   // Pure: the curated demo app list. No I/O.
   static std::vector<App> DemoApps();
+
+  // Pure: the ranked icon keys for a query over the given snapshot, in display
+  // order. Uses the same fuzzy::Rank as the UI so the probe can prime the
+  // exact rows the popup will show. Returns up to `limit` keys.
+  static std::vector<std::wstring> RankedIconKeys(
+      const Snapshot& snapshot, std::wstring_view query, std::size_t limit);
 
  private:
    std::thread worker_;

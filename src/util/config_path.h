@@ -17,6 +17,17 @@ std::wstring firstRunHintMarkerPath();
 bool firstRunHintMarkerExists();
 bool writeFirstRunHintMarker();
 
+// Returns the value of a wide-character environment variable, empty when unset.
+// Probe-only helper: used to read TAPIR_PROBE_KEYS on the window show path.
+inline std::wstring environmentValue(const wchar_t* name) {
+  const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+  if (size == 0) return {};
+  std::wstring value(size, L'\0');
+  GetEnvironmentVariableW(name, value.data(), size);
+  value.resize(size - 1);
+  return value;
+}
+
 enum class OpenTarget { ConfigDirectory, ConfigFile, LogFile };
 enum class OpenStatus { Ready, Unresolvable, Missing, Inaccessible };
 

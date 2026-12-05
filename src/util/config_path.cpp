@@ -10,19 +10,6 @@
 #include <system_error>
 
 namespace tapir::util::config {
-namespace {
-
-std::wstring environmentValue(const wchar_t* name) {
-    const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
-    if (size == 0) return {};
-    std::wstring value(size, L'\0');
-    GetEnvironmentVariableW(name, value.data(), size);
-    value.resize(size - 1);
-    return value;
-}
-
-} // namespace
-
 std::wstring directory() {
     const std::wstring override = environmentValue(L"TAPIR_CONFIG_DIR");
     if (!override.empty()) return override;

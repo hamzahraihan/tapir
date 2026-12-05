@@ -4,6 +4,7 @@
 #include "icons.h"
 #include "index_cache.h"
 #include "util/config_path.h"
+#include "util/text.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -23,10 +24,13 @@
 #undef INITGUID
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -45,6 +49,8 @@ DEFINE_PROPERTYKEY(kTapirAppUserModelId, 0x9F4C2855, 0x9F79, 0x4B39, 0xA8, 0xD0,
 
 namespace tapir::index {
 namespace {
+
+inline constexpr std::size_t kMaxResultsForRank = 512;
 
 class ComInitializer {
  public:
@@ -462,7 +468,14 @@ void Index::LoadCached() {
                           std::istreambuf_iterator<char>()};
   std::vector<index_cache::Record> records;
   if (!index_cache::Decode(bytes, records)) {
-    diagnostics::append(util::config::logPath(), "index cache ignored");
+    // Probe-only: a stale or corrupt index.cache on disk means the demo
+    // (which prefers LoadCached over LoadDemo when the file exists) would
+    // fall back to the ten curated apps and skew any icon-timing numbers.
+    // Log enough to rebuild the cache before re-running the probe.
+    diagnostics::append(
+        util::config::logPath(),
+        "index cache ignored (" + std::to_string(bytes.size()) +
+            " bytes); re-run tapir without --demo to rebuild it\n");
     return;
   }
   Snapshot snapshot;
@@ -492,18 +505,40 @@ bool Index::Ready() const {
 
 void Index::Start(const tapir::Settings& settings, HWND notifyWindow,
                   unsigned int notifyMessage) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (worker_.joinable()) return;
-  ++generation_;
-  const std::uint64_t generation = generation_;
-  sources_ = settings.index.sources;
+  const bool timed =
+      GetEnvironmentVariableW(L"TAPIR_TIMED_BUILD", nullptr, 0) != 0;
+  const auto buildStart = std::chrono::steady_clock::now();
+  std::uint64_t generation = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (worker_.joinable()) return;
+    ++generation_;
+    generation = generation_;
+    sources_ = settings.index.sources;
+  }
   launchesPath_ = LaunchesPath();
   LoadLaunches();
   const tapir::launches::Table tableCopy = launchTable_;
-  worker_ = std::thread([this, settings, tableCopy, notifyWindow, notifyMessage, generation]() {
+  if (timed) {
+    tapir::index::ProbeLog(L"probe: index start " +
+                           std::to_wstring(settings.index.sources.size()) +
+                           L" configured source(s)\n");
+  }
+  worker_ = std::thread([this, settings, tableCopy, notifyWindow, notifyMessage,
+                         generation, timed, buildStart]() {
     ComInitializer com;
     std::shared_ptr<const Snapshot> built = BuildSnapshot(settings, tableCopy);
     if (!Publish(std::move(built), generation)) return; // superseded
+    if (timed) {
+      const double elapsedMs =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - buildStart)
+              .count();
+      const std::size_t entryCount = built ? built->entries.size() : 0u;
+      tapir::index::ProbeLog(L"probe: index build " + std::to_wstring(elapsedMs) +
+                             L" ms, " + std::to_wstring(entryCount) +
+                             L" entries\n");
+    }
     if (notifyWindow != nullptr) {
       ::PostMessageW(notifyWindow, notifyMessage, 0, 0);
     }
@@ -649,6 +684,43 @@ void Index::LoadDemo() {
   snapshot_ = std::make_shared<Snapshot>(std::move(snapshot));
 }
 
+bool Index::LoadCachedOrDemo() {
+  // Probe-only: try the real cache first (it is the realistic ~50-entry
+  // index the icon-timing demo needs), fall back to the curated demo apps.
+  LoadCached();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (snapshot_ != nullptr) return true;
+  }
+  LoadDemo();
+  return false;
+}
+
+std::vector<std::wstring> Index::RankedIconKeys(
+    const Snapshot& snapshot, std::wstring_view query, std::size_t limit) {
+  std::vector<std::wstring> keys;
+  if (snapshot.entries.empty()) return keys;
+  if (limit == 0) return keys;
+
+  // Use the same Rank as the UI, with a result buffer sized to the snapshot.
+  const std::size_t capacity =
+      std::min(snapshot.entries.size(), kMaxResultsForRank);
+  std::vector<fuzzy::Result> buffer(capacity);
+  const std::size_t count =
+      fuzzy::Rank(std::span<const fuzzy::Entry>(snapshot.entries.data(),
+                                                 snapshot.entries.size()),
+                  query, std::span<fuzzy::Result>(buffer.data(), capacity));
+  const std::size_t n = std::min(count, limit);
+  keys.reserve(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const fuzzy::Result& result = buffer[i];
+    if (result.index < snapshot.apps.size()) {
+      keys.push_back(snapshot.apps[result.index].iconKey);
+    }
+  }
+  return keys;
+}
+
 bool Index::Launch(const App& app, HWND owner) {
   ComInitializer com;
   if (app.aumid.find(L'!') != std::wstring::npos) {
@@ -735,8 +807,31 @@ void Index::RecordLaunch(const App& app) {
 
 }  // namespace tapir::index
 
+namespace tapir::index {
+// Probe-only logging helpers, declared in index.h and defined here once the
+// tapir::index block above has closed. tapir::icons in this translation unit
+// reaches them through the using-declarations in its anonymous namespace.
+std::wstring ProbeConfigDir() {
+  std::array<wchar_t, 32768> buffer{};
+  const DWORD length = GetEnvironmentVariableW(
+      L"TAPIR_CONFIG_DIR", buffer.data(),
+      static_cast<DWORD>(buffer.size()));
+  if (length == 0 || length >= buffer.size()) return {};
+  return std::wstring(buffer.data(), length);
+}
+
+void ProbeLog(std::wstring_view line) {
+  const std::wstring dir = ProbeConfigDir();
+  if (dir.empty()) return;
+  diagnostics::append((std::filesystem::path(dir) / L"tapir.log").wstring(),
+                      util::wideToUtf8(line));
+}
+}  // namespace tapir::index
+
 namespace tapir::icons {
 namespace {
+using tapir::index::ProbeConfigDir;
+using tapir::index::ProbeLog;
 
 using Microsoft::WRL::ComPtr;
 
@@ -924,6 +1019,20 @@ void Loader::DrainReady() {
   }
 }
 
+void Loader::PrimeForProbe(const std::vector<std::wstring>& keys,
+                           unsigned dpi) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const std::wstring& key : keys) {
+      const bool alreadyQueued =
+          std::any_of(queue_.begin(), queue_.end(),
+                      [&](const Request& request) { return request.key == key; });
+      if (!alreadyQueued) queue_.push_back(Request{key, dpi});
+    }
+    cv_.notify_all();
+  }
+}
+
 HBITMAP Loader::Extract(std::wstring_view parsingName, unsigned dpi) {
   const std::wstring path(parsingName);
   if (path.empty()) return GenericApplicationIcon(dpi);
@@ -957,7 +1066,18 @@ void Loader::Worker() {
     const Request request = std::move(queue_.front());
     queue_.pop_front();
     lock.unlock();
+    const bool timed =
+        GetEnvironmentVariableW(L"TAPIR_ICON_PROBE", nullptr, 0) != 0;
+    const auto extractStart = std::chrono::steady_clock::now();
     HBITMAP bitmap = Extract(request.key, request.dpi);
+    if (timed) {
+      const double ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - extractStart)
+              .count();
+      const std::wstring msText = std::to_wstring(ms);
+      ProbeLog(L"icon: " + request.key + L" " + msText + L" ms\n");
+    }
     lock.lock();
     if (bitmap != nullptr) {
       ready_.push_back(Ready{request.key, bitmap});

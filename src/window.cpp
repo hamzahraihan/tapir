@@ -2292,6 +2292,26 @@ void show(AppState& app) {
     reposition(app, desiredHeightDip(app));
     RECT rect{};
     if (GetWindowRect(app.popup, &rect)) app.showFinalPos = {rect.left, rect.top};
+    // Probe: prime the icon loader for the first k visible rows before the
+    // first draw so the worker's TAPIR_ICON_PROBE timing captures cold-shell
+    // resolve without delaying the first frame. The keys come from the same
+    // ranked list the UI will render; the probe arg is read via
+    // TAPIR_PROBE_KEYS.
+    {
+      const std::wstring keysEnv =
+          tapir::util::config::environmentValue(L"TAPIR_PROBE_KEYS");
+      if (!keysEnv.empty() && app.gfx != nullptr && app.gfx->iconLoader &&
+          app.appsMode && app.snapshot != nullptr) {
+        const std::wstring query(app.text.value());
+        const long parsed = std::wcstol(keysEnv.c_str(), nullptr, 10);
+        const std::size_t count =
+            parsed > 0 ? static_cast<std::size_t>(parsed) : 0;
+        auto keys = index::Index::RankedIconKeys(*app.snapshot, query, count);
+        if (!keys.empty()) {
+          app.gfx->iconLoader->PrimeForProbe(keys, app.dpi);
+        }
+      }
+    }
     if (app.gfx != nullptr && motionAllowed(app)) {
         const std::int64_t now = static_cast<std::int64_t>(GetTickCount64());
         app.showAnimation.reset();
