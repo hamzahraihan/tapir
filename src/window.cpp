@@ -1972,7 +1972,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
         }
         else if (wParam == kTrimTimerId) {
-            EmptyWorkingSet(GetCurrentProcess());
+            // Probe #57: gate EmptyWorkingSet behind TAPIR_TRIM_WS=1 so the
+            // untrimmed working set can be attributed by category. Set the
+            // variable to 1 to restore the shipped behaviour; when it is unset
+            // the 250 ms post-hide trim does not run. gfx::trim is untouched.
+            wchar_t trimFlag[8] = {};
+            const DWORD trimLen =
+                GetEnvironmentVariableW(L"TAPIR_TRIM_WS", trimFlag, 8);
+            if (trimLen != 0 && trimFlag[0] == L'1') {
+                EmptyWorkingSet(GetCurrentProcess());
+            }
         }
         return 0;
     case kSettingsChangedMessage:
