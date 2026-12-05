@@ -551,7 +551,12 @@ void draw(AppState& app) {
     view.commands.moreLabel = L" Actions";
     view.commands.showMore = true;
     view.commands.showFilter = !app.moreMenuOpen && !app.text.value().empty();
-    gfx::render(*app.gfx, view);
+    // Only animation frames wait for the compositor. An input frame is drawn in
+    // response to a keystroke and must reach the screen now, not one vblank
+    // later, or posted keys queue behind the present (#58).
+    const bool paced = app.showAnimation.active() || app.compactAnimation.active() ||
+                       app.selectionAnimation.active();
+    gfx::render(*app.gfx, view, paced);
     app.probe.finishUi();
 }
 
