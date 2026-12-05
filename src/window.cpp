@@ -718,6 +718,7 @@ void onContentChanged(AppState& app) {
     if (target == current) {
         const details_layout::Widths widths = popupWidths(app);
         if (currentWidthDip(app) != widths.listDip + widths.paneDip) reposition(app, target);
+        app.probe.markResize(); // PROTOTYPE (#58)
         draw(app);
         return;
     }
@@ -725,6 +726,7 @@ void onContentChanged(AppState& app) {
         stopCompactTimer(app);
         app.compactAnimation.snap();
         reposition(app, target);
+        app.probe.markResize(); // PROTOTYPE (#58)
         draw(app);
         return;
     }
@@ -2148,14 +2150,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             std::ofstream dump(out, std::ios::binary | std::ios::trunc);
             if (dump) {
                 dump << "queryLen\tpublishedQueryLen\tentries\tresults\tioCalls"
-                        "\tinputUs\tmatchDoneUs\tsortDoneUs\tuiDoneUs\tvalid\n";
+                        "\tinputUs\tmatchDoneUs\tsortDoneUs\tresizeUs\tuiDoneUs\tvalid\n";
                 for (const auto& sample : app->probe.samples) {
                     if (!sample.valid) continue;
                     dump << sample.queryLen << '\t' << sample.publishedQueryLen << '\t'
                          << sample.entries << '\t' << sample.results << '\t'
                          << sample.ioCalls << '\t' << sample.inputUs << '\t'
                          << sample.matchDoneUs << '\t' << sample.sortDoneUs << '\t'
-                         << sample.uiDoneUs << '\t' << 1 << '\n';
+                         << sample.resizeUs << '\t' << sample.uiDoneUs << '\t' << 1
+                         << '\n';
                 }
             }
             app->probe.enable(false);

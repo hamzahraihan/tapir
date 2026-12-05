@@ -30,6 +30,9 @@ struct KeystrokeSample {
   long long inputUs = 0;
   long long matchDoneUs = 0;
   long long sortDoneUs = 0;
+  // PROTOTYPE (#58): time through the synchronous reposition, i.e. the point
+  // the external harness sees when it polls the window rect.
+  long long resizeUs = 0;
   long long uiDoneUs = 0;
   unsigned queryLen = 0;
   unsigned publishedQueryLen = 0;
@@ -102,6 +105,13 @@ struct LatencyProbe {
     sample.entries = entries;
     sample.results = results;
     sample.publishedQueryLen = publishedQueryLen;
+  }
+
+  // PROTOTYPE (#58): the external harness polls GetWindowRect after each
+  // keystroke, so this mark brackets the same instant from inside the app.
+  void markResize() noexcept {
+    if (!enabled || !active) return;
+    samples[count % samples.size()].resizeUs = elapsedUs();
   }
 
   void finishUi() noexcept {
