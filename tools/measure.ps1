@@ -192,6 +192,8 @@ function New-Config([string]$dir, [bool]$animations, [bool]$compact) {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $anim = if ($animations) { 'true' } else { 'false' }
     $comp = if ($compact) { 'true' } else { 'false' }
+    # Issue #41: this used to force backdrop = "none", a config nobody runs.
+    # Use the shipped default (acrylic = DWM transient system backdrop).
     @"
 [general]
 version = 1
@@ -208,7 +210,7 @@ max_visible_rows = 5
 details_pane = false
 
 [theme]
-backdrop = "none"
+backdrop = "acrylic"
 
 [privacy]
 encrypt_history = false
