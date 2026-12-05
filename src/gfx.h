@@ -38,7 +38,7 @@ struct Context {
 
 std::unique_ptr<Context> create(HWND hwnd, unsigned dpi, int widthPx, int heightPx,
                                 const Settings& settings);
-bool render(Context& context, const render::PaletteView& view);
+bool render(Context& context, const render::PaletteView& view, bool waitForVblank);
 void resize(Context& context, unsigned dpi, int widthPx, int heightPx);
 void applySettings(Context& context, HWND hwnd, const Settings& settings);
 void setVisualState(Context& context, float opacity, float offsetPx);

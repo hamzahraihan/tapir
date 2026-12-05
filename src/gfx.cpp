@@ -153,12 +153,19 @@ std::unique_ptr<Context> create(HWND hwnd, unsigned dpi, int widthPx, int height
     return ctx;
 }
 
-bool render(Context& context, const render::PaletteView& view) {
+// The swap chain feeds a DirectComposition visual, so DWM samples whatever
+// frame was committed last: there is no HWND client area to tear and nothing to
+// gain from waiting for a vblank. Presenting with SyncInterval 1 blocks the UI
+// thread for a whole frame (16.5-16.8 ms measured in #58); posted keystrokes
+// queue behind that block, which by itself pushed the keystroke budget over
+// 16 ms. Animation frames still wait, because a frame drawn faster than the
+// compositor can show it is wasted work and the frame timer already paces them.
+bool render(Context& context, const render::PaletteView& view, bool waitForVblank) {
     if (!context.painter) return false;
     render::PaletteView v = view;
     v.acrylic = context.acrylic;
     context.painter->draw(v);
-    return SUCCEEDED(context.swapChain->Present(1, 0));
+    return SUCCEEDED(context.swapChain->Present(waitForVblank ? 1u : 0u, 0));
 }
 
 void resize(Context& context, unsigned dpi, int widthPx, int heightPx) {

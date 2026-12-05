@@ -575,7 +575,10 @@ try {
         ''
     )
     foreach ($key in @('HotkeyToVisibleMs','KeystrokeToResizeMs','KeystrokeToPixelChangeMs','ShowAnimationMs','CompactAnimationMs','StartupToHotkeyReadyMs')) {
-        $lines += ('- {0}: {1}' -f $key, (($results[$key] | ForEach-Object { '{0:N2}' -f $_ }) -join ', '))
+        # The pixel probe includes the harness's own screen capture, so it can
+        # never report app latency; keep the label next to the raw numbers.
+        $suffix = if ($key -eq 'KeystrokeToPixelChangeMs') { ' (upper bound: screen-capture floor, not app latency)' } else { '' }
+        $lines += ('- {0}: {1}{2}' -f $key, (($results[$key] | ForEach-Object { '{0:N2}' -f $_ }) -join ', '), $suffix)
     }
     $lines += ('- IdleCpuPercentOfMachine.Hidden: ' + (($results.IdleCpuPercentOfMachine.Hidden | ForEach-Object { '{0:N3}' -f $_ }) -join ', '))
     $lines += ('- IdleCpuPercentOfMachine.VisibleIdle: ' + (($results.IdleCpuPercentOfMachine.VisibleIdle | ForEach-Object { '{0:N3}' -f $_ }) -join ', '))
