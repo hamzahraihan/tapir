@@ -112,6 +112,10 @@ struct PaletteView {
     // absolute result indices so they stay correct while the list is scrolled.
     std::size_t firstVisibleRow = 0;
     bool highContrast = false;
+    // Transient failure sentence in the command bar (#77): one short line, empty
+    // unless a launch or paste just failed. Cleared on the next keystroke, mode
+    // switch or hide; it never stacks and never changes the bar height.
+    std::wstring_view status;
     std::wstring_view emptyLabel;
     bool showEmptyState = false;
     bool listVisible = false;

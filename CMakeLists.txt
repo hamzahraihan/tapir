@@ -71,6 +71,8 @@ add_executable(${APP_NAME} WIN32
   src/launches.h
   src/paste_flow.cpp
   src/paste_flow.h
+  src/status_format.cpp
+  src/status_format.h
   src/popup_logic.cpp
   src/popup_logic.h
   src/render.cpp
@@ -134,6 +136,7 @@ if(TAPIR_BUILD_TESTS)
     tests/launches.test.cpp
     tests/popup_logic.test.cpp
     tests/paste_flow.test.cpp
+    tests/status_format.test.cpp
     tests/details_layout.test.cpp
     tests/stats_format.test.cpp
     tests/monitor_policy.test.cpp
@@ -160,6 +163,8 @@ if(TAPIR_BUILD_TESTS)
     src/paste_flow.cpp
     src/popup_logic.cpp
     src/popup_logic.h
+    src/status_format.cpp
+    src/status_format.h
     src/util/config_path.cpp
     src/util/details_layout.cpp
     src/util/stats_format.cpp

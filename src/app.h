@@ -92,6 +92,10 @@ struct AppState {
     bool rankedAppsMode = true;
     std::uint64_t rankedClipboardRevision = 0;
     bool moreMenuOpen = false;
+    // The transient failure sentence in the command bar (#77). Empty while
+    // nothing has failed; replaced, never stacked; cleared on the next
+    // keystroke, mode switch or hide.
+    std::wstring statusText;
     std::wstring moreFilter;
     std::size_t moreSelected = 0;
     std::size_t moreCount = 0;
