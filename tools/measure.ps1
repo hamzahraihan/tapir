@@ -208,7 +208,10 @@ max_visible_rows = 5
 details_pane = false
 
 [theme]
-backdrop = "none"
+# Measure the configuration that ships. Since #50 the backdrop is the DWM
+# transient material, so it costs almost nothing (#58 measured 16.53 vs 16.81 ms
+# per keystroke frame); "none" was a workaround for the renderer-drawn blur.
+backdrop = "acrylic"
 
 [privacy]
 encrypt_history = false
