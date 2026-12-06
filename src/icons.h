@@ -18,8 +18,9 @@
 
 namespace tapir::icons {
 
-// Single configured bound for the shell icon cache. Config parsing is a later
-// milestone; this is the one place the limit lives for now.
+// Fixed capacity of the shell icon cache. A compile-time bound, not a config
+// key: it only limits how many extracted bitmaps stay resident, which nobody
+// needs to steer from a file.
 inline constexpr std::size_t kIconCacheEntries = 128;
 
 // The window message posted by the icon worker when a shell-extracted HBITMAP
