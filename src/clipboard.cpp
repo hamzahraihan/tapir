@@ -492,7 +492,8 @@ void History::Rebuild() {
   for (Entry& entry : entries_) {
     entry.kind = Classify(entry.preview);
     fuzzy_.push_back(fuzzy::Entry{
-        std::wstring_view(entry.preview), std::wstring_view(entry.folded), {}, 0});
+        std::wstring_view(entry.preview), std::wstring_view(entry.folded), {}, 0,
+        entry.folded.size() == entry.preview.size()});
   }
 }
 

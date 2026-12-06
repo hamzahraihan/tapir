@@ -88,6 +88,9 @@ struct AppState {
     float detailsScrollDip = 0;
     const clipboard::Entry* detailsEntry = nullptr;
     std::wstring rankedQuery;
+    // Pre-folded copy of rankedQuery, updated alongside it. Reused buffer;
+    // no allocation after the first keystroke of the session.
+    std::wstring rankedFoldedQuery;
     const index::Snapshot* rankedSnapshot = nullptr;
     bool rankedAppsMode = true;
     std::uint64_t rankedClipboardRevision = 0;

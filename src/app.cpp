@@ -7,6 +7,8 @@
 #include <span>
 #include <utility>
 
+#include "util/casefold.h"
+
 namespace tapir {
 namespace {
 
@@ -50,6 +52,7 @@ void app::refreshResults(AppState& app) {
         }
         app.rankedSnapshot = app.snapshot.get();
         app.rankedQuery = app.text.value();
+        util::CaseFold(app.rankedQuery, app.rankedFoldedQuery);
         app.rankedAppsMode = true;
         ++app.resultsRevision;
 
@@ -63,7 +66,7 @@ void app::refreshResults(AppState& app) {
         app.probe.beginRank();
         app.resultCount = fuzzy::Rank(
             std::span<const fuzzy::Entry>(entries.data(), entries.size()),
-            app.text.value(), app.results,
+            app.rankedFoldedQuery, app.results,
             app.probe.enabled ? &app.probe.marks : nullptr);
         app.probe.finishRank(entries.size(), app.resultCount,
                              static_cast<unsigned>(app.text.value().size()));
@@ -79,6 +82,7 @@ void app::refreshResults(AppState& app) {
         return;
     }
     app.rankedQuery = app.text.value();
+    util::CaseFold(app.rankedQuery, app.rankedFoldedQuery);
     app.rankedAppsMode = false;
     ++app.resultsRevision;
 
@@ -88,7 +92,7 @@ void app::refreshResults(AppState& app) {
     app.hoveredRow = -1;
     if (app.clipboard == nullptr) return;
     app.rankedClipboardRevision = app.clipboardRevision;
-    app.resultCount = app.clipboard->Rank(app.text.value(), app.results);
+    app.resultCount = app.clipboard->Rank(app.rankedFoldedQuery, app.results);
     clampSelection(app);
 }
 

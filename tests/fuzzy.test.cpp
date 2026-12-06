@@ -9,23 +9,36 @@
 
 #include "fuzzy.h"
 #include "index.h"
+#include "util/casefold.h"
 
 namespace {
 
 using tapir::fuzzy::Entry;
 using tapir::fuzzy::Result;
+using tapir::util::CaseFold;
+
+// Folds a raw query for use with the pre-folded fuzzy::Score / fuzzy::Rank API.
+// All existing tests pass raw (mixed-case) queries; this adapts them without
+// changing the expected scores, which are defined for case-insensitive matching.
+std::wstring Fq(std::wstring_view raw) {
+  std::wstring out;
+  CaseFold(raw, out);
+  return out;
+}
 
 template <std::size_t N>
-std::size_t ScoreAll(std::array<Entry, N>& entries, std::wstring_view query,
+std::size_t ScoreAll(std::array<Entry, N>& entries, std::wstring_view rawQuery,
                      std::array<Result, N>& out) {
-  return tapir::fuzzy::Rank(entries, query, out);
+  const std::wstring foldedQuery = Fq(rawQuery);
+  return tapir::fuzzy::Rank(entries, foldedQuery, out);
 }
 
 Result ScoreOne(std::wstring_view name, std::wstring_view folded,
-                 std::wstring_view query, std::uint32_t launches = 0) {
+                 std::wstring_view rawQuery, std::uint32_t launches = 0) {
   Result result;
+  const std::wstring foldedQuery = Fq(rawQuery);
   const Entry entry{name, folded, {}, launches};
-  REQUIRE(tapir::fuzzy::Score(entry, query, result));
+  REQUIRE(tapir::fuzzy::Score(entry, foldedQuery, result));
   return result;
 }
 
@@ -68,7 +81,7 @@ TEST_CASE("fuzzy: folds non-ASCII uppercase by code unit") {
 TEST_CASE("fuzzy: a missing subsequence is not a match") {
   Result result;
   const Entry entry{L"Visual Studio 2022", L"visual studio 2022", {}, 0};
-  CHECK_FALSE(tapir::fuzzy::Score(entry, L"vsc", result));
+  CHECK_FALSE(tapir::fuzzy::Score(entry, Fq(L"vsc"), result));
 }
 
 TEST_CASE("fuzzy: launch count gives a capped additive boost") {
@@ -123,7 +136,7 @@ TEST_CASE("fuzzy: result indices address the entry array, not the output span") 
     entries.push_back(Entry{names[i], names[i], {}, i});
   }
   std::array<Result, 8> out{};
-  REQUIRE_EQ(tapir::fuzzy::Rank(entries, L"app", out), 8);
+  REQUIRE_EQ(tapir::fuzzy::Rank(entries, Fq(L"app"), out), 8);
   CHECK_GE(out[0].index, out.size());
   CHECK_EQ(entries[out[0].index].launchCount, 299u);
   CHECK(std::all_of(out.begin(), out.end(), [&](const Result& result) {
@@ -304,8 +317,8 @@ TEST_CASE("fuzzy: an empty alias changes nothing") {
   const Entry plain{name, folded, {}, 0};
   const Entry aliased{name, folded, {}, 0};
   Result withPlain, withAliased;
-  REQUIRE(tapir::fuzzy::Score(plain, L"vscode", withPlain));
-  REQUIRE(tapir::fuzzy::Score(aliased, L"vscode", withAliased));
+  REQUIRE(tapir::fuzzy::Score(plain, Fq(L"vscode"), withPlain));
+  REQUIRE(tapir::fuzzy::Score(aliased, Fq(L"vscode"), withAliased));
   CHECK_EQ(withPlain.score, withAliased.score);
 
   // Identical entries with and without an empty alias rank identically and
@@ -325,17 +338,17 @@ TEST_CASE("fuzzy: alias exact and prefix bonuses use case-insensitive rules") {
   const Entry plain{name, folded, {}, 0};
   const Entry aliased{name, folded, L"vscode", 0};
   Result baseExact, aliasedExact, basePrefix, aliasedPrefix;
-  REQUIRE(tapir::fuzzy::Score(plain, L"vscode", baseExact));
-  REQUIRE(tapir::fuzzy::Score(aliased, L"vscode", aliasedExact));
-  REQUIRE(tapir::fuzzy::Score(plain, L"vsc", basePrefix));
-  REQUIRE(tapir::fuzzy::Score(aliased, L"vsc", aliasedPrefix));
+  REQUIRE(tapir::fuzzy::Score(plain, Fq(L"vscode"), baseExact));
+  REQUIRE(tapir::fuzzy::Score(aliased, Fq(L"vscode"), aliasedExact));
+  REQUIRE(tapir::fuzzy::Score(plain, Fq(L"vsc"), basePrefix));
+  REQUIRE(tapir::fuzzy::Score(aliased, Fq(L"vsc"), aliasedPrefix));
   CHECK_EQ(aliasedExact.score, baseExact.score + 150);
   CHECK_EQ(aliasedPrefix.score, basePrefix.score + 70);
   // An alias that is a scattered subsequence of the query gives no bonus.
   const Entry reversed{name, folded, L"ecodsv", 0};
   Result baseScattered, aliasedScattered;
-  REQUIRE(tapir::fuzzy::Score(plain, L"vscode", baseScattered));
-  REQUIRE(tapir::fuzzy::Score(reversed, L"vscode", aliasedScattered));
+  REQUIRE(tapir::fuzzy::Score(plain, Fq(L"vscode"), baseScattered));
+  REQUIRE(tapir::fuzzy::Score(reversed, Fq(L"vscode"), aliasedScattered));
   CHECK_EQ(aliasedScattered.score, baseScattered.score);
 }
 
@@ -442,13 +455,13 @@ TEST_CASE("fuzzy: vsc still filters the long VLC cache entry") {
 TEST_CASE("fuzzy: a dominant alias match suppresses name highlights") {
   const Entry entry{L"Google Chrome", L"google chrome", L"chr", 0};
   Result result;
-  REQUIRE(tapir::fuzzy::Score(entry, L"chr", result));
+  REQUIRE(tapir::fuzzy::Score(entry, Fq(L"chr"), result));
   CHECK(result.viaAlias);
   CHECK_EQ(result.matchedCount, 0);
 
   const Entry plain{L"Google Chrome", L"google chrome", {}, 0};
   Result plainResult;
-  REQUIRE(tapir::fuzzy::Score(plain, L"chr", plainResult));
+  REQUIRE(tapir::fuzzy::Score(plain, Fq(L"chr"), plainResult));
   CHECK_FALSE(plainResult.viaAlias);
   REQUIRE_EQ(plainResult.matchedCount, 3);
   CHECK_EQ(plainResult.matched[0], 7);
@@ -468,7 +481,7 @@ TEST_CASE("fuzzy: a name match keeps its highlight positions") {
 TEST_CASE("fuzzy: a non-dominant alias bonus keeps name highlights") {
   const Entry entry{L"chr", L"chr", L"chrome", 0};
   Result result;
-  REQUIRE(tapir::fuzzy::Score(entry, L"chr", result));
+  REQUIRE(tapir::fuzzy::Score(entry, Fq(L"chr"), result));
   CHECK_FALSE(result.viaAlias);
   CHECK_EQ(result.matchedCount, 3);
 }

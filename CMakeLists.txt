@@ -85,6 +85,8 @@ add_executable(${APP_NAME} WIN32
   src/update_check.h
   src/window.cpp
   src/window.h
+  src/util/casefold.cpp
+  src/util/casefold.h
   src/util/config_path.cpp
   src/util/config_path.h
   src/util/details_layout.cpp
@@ -130,6 +132,7 @@ if(TAPIR_BUILD_TESTS)
     tests/themes.test.cpp
     src/util/text_layout_cache.h
     tests/fuzzy.test.cpp
+    tests/casefold.test.cpp
     tests/icon_cache.test.cpp
     tests/index_cache.test.cpp
     tests/index_watch_logic.test.cpp
@@ -165,6 +168,7 @@ if(TAPIR_BUILD_TESTS)
     src/popup_logic.h
     src/status_format.cpp
     src/status_format.h
+    src/util/casefold.cpp
     src/util/config_path.cpp
     src/util/details_layout.cpp
     src/util/stats_format.cpp

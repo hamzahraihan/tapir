@@ -61,7 +61,9 @@ bool IsIgnored(std::wstring_view executableName,
 // In-memory clipboard history, used on the UI thread only. Entries are ordered
 // newest first, so index 0 is the most recent copy. Caps and dedupe apply on
 // every Push. `Rank` keeps an empty query in recency order (newest first) while
-// any non-empty query is scored through the shared fuzzy engine.
+// any non-empty query is scored through the shared fuzzy engine. The query
+// passed to `Rank` must already be case-folded (see `util::CaseFold`); the
+// fuzzy scorer never folds the query internally.
 class History {
  public:
   explicit History(const Settings::History& limits);
