@@ -14,6 +14,7 @@
 - Release build: `/O2`, `/GL` with `/LTCG`, static CRT, strip debug info into a separate PDB. Report binary size at the end of each milestone.
 - On this machine a fully parallel Release LTCG build can hit MSVC `C1060: compiler is out of heap space`. Build Release with `cmake --build build --config Release -j 2`; do not change compiler flags to work around it.
 - At the end of each task report: what changed, what you tested, measured numbers where relevant, what is left, and any assumptions.
+- A user-visible failure is never silent. The visible half lives in the command bar as one short sentence (`src/status_format.*`, `CommandBarView`/`PaletteView::status`) and the diagnostic half in `tapir.log` as `tapir: <operation> failed - <reason>`. Both halves describe the same event, so change them together. No dialogs, no error codes, no tray balloons.
 
 ## 12. Definition of done (v0.1)
 

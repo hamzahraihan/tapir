@@ -17,6 +17,7 @@
 #include "paste_flow.h"
 #include "popup_logic.h"
 #include "render.h"
+#include "status_format.h"
 #include "util/details_layout.h"
 #include "util/latency_probe.h"
 #include "util/monitor_policy.h"
@@ -552,6 +553,7 @@ void draw(AppState& app) {
     view.commands.moreLabel = L" Actions";
     view.commands.showMore = true;
     view.commands.showFilter = !app.moreMenuOpen && !app.text.value().empty();
+    view.status = app.statusText;
     // Only animation frames wait for the compositor. An input frame is drawn in
     // response to a keystroke and must reach the screen now, not one vblank
     // later, or posted keys queue behind the present (#58).
@@ -559,6 +561,26 @@ void draw(AppState& app) {
                        app.selectionAnimation.active();
     gfx::render(*app.gfx, view, paced);
     app.probe.finishUi();
+}
+
+// The visible half of a failure (#77). `tapir.log` keeps the machine-readable
+// line (`paste::failureText`, or the Win32 error behind a refused launch); this
+// is the sentence the command bar shows. One line at a time: a new failure
+// replaces the old one instead of stacking.
+void setStatus(AppState& app, std::wstring_view text) {
+    if (text.empty() || app.statusText == text) return;
+    app.statusText.assign(text);
+    if (app.popup == nullptr || !app.visible) return;
+    // MSAA clients read the sentence as the client object's description; the
+    // event is what tells an assistive client to read it again.
+    notifyAccessibleEvent(app, EVENT_OBJECT_DESCRIPTIONCHANGE, CHILDID_SELF);
+    draw(app);
+}
+
+void clearStatus(AppState& app) {
+    if (app.statusText.empty()) return;
+    app.statusText.clear();
+    if (app.popup != nullptr && app.visible) draw(app);
 }
 
 constexpr UINT_PTR kCompactTimerId = 2;
@@ -1111,6 +1133,9 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
     }
     if (entry == nullptr) {
         OutputDebugStringA("tapir: paste failed - no selected clipboard item\n");
+        diagnostics::append(util::config::logPath(),
+                            "tapir: paste failed - no selected clipboard item\n");
+        setStatus(app, L"Could not paste: nothing is selected");
         return;
     }
 
@@ -1173,6 +1198,11 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
             line += paste::failureText(flow.failure());
             line += "\n";
             OutputDebugStringA(line.c_str());
+            diagnostics::append(util::config::logPath(), line);
+            // The flow hid the popup before it validated the target, so record
+            // the sentence now and bring the popup back below; otherwise a
+            // failed paste would be silent on screen.
+            setStatus(app, status::pasteFailure(flow.failure()));
             break;
         }
         default:
@@ -1181,6 +1211,28 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
         flow.observe(observation, static_cast<std::int64_t>(GetTickCount64()));
     }
     attach.detach();
+    // Paste hid the popup to get out of the way. A failure leaves the user
+    // with nothing on screen, so bring it back carrying the sentence; success
+    // stays hidden because the paste already happened.
+    if (flow.failure() != paste::Failure::None) {
+        // Keep the stored target: show() would replace it with whatever holds
+        // the foreground now. The failed target stays the target, so a retry
+        // reports the same failure instead of pasting into a random window.
+        const HWND savedTarget = app.previous;
+        show(app);
+        app.previous = savedTarget;
+    }
+}
+
+void openSelected(AppState& app) {
+    if (app.demoMode) return;
+    if (app::launchSelected(app)) {
+        hide(app);
+        return;
+    }
+    OutputDebugStringA("tapir: launch failed\n");
+    diagnostics::append(util::config::logPath(), "tapir: launch failed\n");
+    setStatus(app, status::launchFailure());
 }
 
 void activateSelected(AppState& app, bool copyOnly) {
@@ -1190,7 +1242,7 @@ void activateSelected(AppState& app, bool copyOnly) {
         runPasteFlow(app, copyOnly ? paste::Mode::CopyOnly : paste::Mode::Paste);
         return;
     }
-    if (app::launchSelected(app)) hide(app);
+    openSelected(app);
 }
 
 // Reads the row's visible text without touching the renderer's cached layouts.
@@ -1379,7 +1431,7 @@ public:
                                                  BSTR* pszDescription) override {
         if (pszDescription == nullptr) return E_INVALIDARG;
         *pszDescription = nullptr;
-        if (isSelfChild(varChild)) return setBstr(pszDescription, L"");
+        if (isSelfChild(varChild)) return setBstr(pszDescription, app_.statusText);
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
         if (app_.moreMenuOpen) return setBstr(pszDescription, L"");
@@ -1686,7 +1738,7 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
     const index::App* selected = app.appsMode ? app::appAtResult(app, app.selected) : nullptr;
     switch (action) {
     case popup::MoreAction::Open:
-        if (app::launchSelected(app)) hide(app);
+        openSelected(app);
         break;
     case popup::MoreAction::RunAsAdmin:
         if (selected != nullptr) {
@@ -1695,7 +1747,15 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
             info.lpVerb = L"runas";
             info.lpFile = selected->target.c_str();
             info.nShow = SW_SHOWNORMAL;
-            if (ShellExecuteExW(&info) != FALSE) hide(app);
+            if (ShellExecuteExW(&info) != FALSE) {
+                hide(app);
+            } else {
+                // Elevation can be refused (UAC cancelled, policy) and the log
+                // line alone would leave the popup looking inert.
+                diagnostics::append(util::config::logPath(),
+                                    "tapir: launch failed - run as administrator refused\n");
+                setStatus(app, status::launchFailure());
+            }
         }
         break;
     case popup::MoreAction::OpenFileLocation:
@@ -1703,7 +1763,13 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
             const std::wstring params = L"/select,\"" + selected->target + L"\"";
             const auto result = ShellExecuteW(nullptr, L"open", L"explorer.exe",
                                               params.c_str(), nullptr, SW_SHOWNORMAL);
-            if (reinterpret_cast<std::intptr_t>(result) > 32) hide(app);
+            if (reinterpret_cast<std::intptr_t>(result) > 32) {
+                hide(app);
+            } else {
+                diagnostics::append(util::config::logPath(),
+                                    "tapir: launch failed - explorer did not open the folder\n");
+                setStatus(app, status::launchFailure());
+            }
         }
         break;
     case popup::MoreAction::CopyPath:
@@ -1775,6 +1841,10 @@ bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
     if (message == WM_CHAR) {
         const wchar_t ch = static_cast<wchar_t>(wParam);
         if (ch >= 0x20 && ch != 0x7F) {
+            // Typing is a new attempt: the previous failure sentence stops being
+            // true. Enter and Tab are handled below this branch, so the keystroke
+            // that *causes* a failure never clears the message it produces.
+            clearStatus(app);
             if (app.moreMenuOpen) app.moreFilter.push_back(ch);
             else app.text.insert(std::wstring_view(&ch, 1));
         }
@@ -1847,6 +1917,7 @@ bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         break;
     case VK_TAB:
         closeMoreMenu(app);
+        clearStatus(app);
         app.appsMode = !app.appsMode;
         app.text.clear();
         break;
@@ -1855,7 +1926,7 @@ bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         case popup::EnterAction::None:
             break;
         case popup::EnterAction::Launch:
-            if (app::launchSelected(app)) hide(app);
+            openSelected(app);
             break;
         case popup::EnterAction::Paste:
             activateSelected(app, false);
@@ -1915,6 +1986,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_KEYDOWN:
         if (app) snapActive(*app);
+        // Any key except the one that runs an action is a new attempt, so a
+        // failure sentence only lives until the user does something else.
+        if (app && wParam != VK_RETURN) clearStatus(*app);
         if (wParam == VK_ESCAPE) {
             if (app && app->moreMenuOpen) {
                 closeMoreMenu(*app);
@@ -2361,6 +2435,7 @@ void show(AppState& app) {
 
 void hide(AppState& app) {
     if (app.popup == nullptr || !app.visible) return;
+    clearStatus(app);
     closeMoreMenu(app);
     stopSelectionTimer(app);
     app.selectionAnimation.reset();

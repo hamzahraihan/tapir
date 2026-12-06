@@ -712,8 +712,8 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
                  x + capW + 6.0f * scale, capY, labelW + scale, 22.0f * scale);
 }
 
-void drawCommandBar(Impl& p, const CommandBarView& bar, float y, float width,
-                     float height, float scale) {
+void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status,
+                    float y, float width, float height, float scale) {
     p.target->FillRectangle(D2D1::RectF(0.0f, y, width, y + scale), p.surface.Get());
     const float capY = y + (height - 22.0f * scale) * 0.5f;
     float left = 16.0f * scale;
@@ -740,6 +740,18 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, float y, float width,
     if (!bar.primaryKey.empty()) {
         x -= blockWidth(bar.primaryKey, bar.primaryLabel);
         drawActionBlock(p, bar.primaryKey, bar.primaryLabel, x, capY, height, scale);
+    }
+
+    // A failure sentence shares the bar with the hints instead of adding a row,
+    // so the command bar keeps its height and the popup never resizes for a
+    // message. The action hints stay right-aligned; the sentence grows left to
+    // right and is clipped with an ellipsis before it can reach them.
+    if (!status.empty()) {
+        const float available = x - 12.0f * scale - left;
+        if (available > 0.0f) {
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), status,
+                         left, y, available, height);
+        }
     }
 }
 
@@ -868,7 +880,7 @@ void Painter::draw(const PaletteView& view) {
                 y += rowHeight;
             }
         }
-        drawCommandBar(p, view.commands, y, listWidth, barHeight, scale);
+        drawCommandBar(p, view.commands, view.status, y, listWidth, barHeight, scale);
     }
     if (showDetails) {
         drawDetailsPane(p, view.details, listWidth, 0.0f, paneWidth, height, scale);
