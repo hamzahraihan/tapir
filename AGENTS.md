@@ -87,7 +87,7 @@ Rules:
 Navigation:
 
 - **UI data flow.** `render::PaletteView` is defined in `src/render.h`, assembled in `window.cpp::draw`, and its theme brushes are created in `render.cpp::recreateBrushes`. Read this when changing any Apps or Clipboard screen.
-- **UI verification.** `tapir.exe --demo` with `tools/capture.ps1` captures real-surface screenshots, and README documents the harness. Read this when a change needs visual proof.
+- **UI verification.** `tapir.exe --demo` with `tools/capture.ps1` captures real-surface screenshots, and README documents the harness. The demo path renders the built-in defaults; `--demo-config=<path>` (`tools/capture.ps1 -DemoConfig`) renders one fixture from `tools/fixtures/` instead. Read this when a change needs visual proof.
 - **Support surfaces.** ADR-0004 bounds the tray, Settings and local update manifest; ADR-0002 and ADR-0003 hold the tray command and Settings reset/status details.
 
 ## 4. UI specification

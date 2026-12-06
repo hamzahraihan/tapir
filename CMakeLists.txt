@@ -140,6 +140,7 @@ if(TAPIR_BUILD_TESTS)
     tests/startup.test.cpp
     tests/update_check.test.cpp
     tests/update_manifest.test.cpp
+    tests/capture_fixture.test.cpp
     src/anim.cpp
     src/clipboard.cpp
     src/config.cpp
@@ -171,6 +172,10 @@ if(TAPIR_BUILD_TESTS)
     src/update_check.h
   )
   target_include_directories(tapir_tests PRIVATE src third_party/doctest third_party)
+  # The capture-fixture test reads tools/fixtures/*.toml from the source tree so a
+  # stale fixture fails CI instead of making a capture silently render defaults.
+  target_compile_definitions(tapir_tests PRIVATE
+    TAPIR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(tapir_tests PRIVATE user32 advapi32)
   add_test(NAME tapir_tests COMMAND tapir_tests)
   find_program(TAPIR_POWERSHELL NAMES pwsh powershell REQUIRED)

@@ -1,5 +1,6 @@
 #include "app.h"
 #include "clipboard.h"
+#include "config.h"
 #include "constants.h"
 #include "diagnostics.h"
 #include "util/config_path.h"
@@ -10,6 +11,8 @@
 #include "tray.h"
 #include "window.h"
 
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <windows.h>
@@ -20,6 +23,7 @@ namespace {
 
 constexpr std::wstring_view kDemoQueryPrefix = L"--demo-query=";
 constexpr std::wstring_view kDemoModePrefix = L"--demo-mode=";
+constexpr std::wstring_view kDemoConfigPrefix = L"--demo-config=";
 
 std::wstring instanceName(std::wstring_view suffix) {
     return std::wstring(kAppName) + L"-" + std::wstring(suffix);
@@ -32,6 +36,9 @@ struct DemoArgs {
     // Compact mode hides the list for an empty Apps query; captures of the
     // empty-query Recent group need it expanded.
     bool expandedList = false;
+    // Empty means "built-in defaults": demo never reads config.toml, so a
+    // capture cannot depend on the developer's own settings.
+    std::wstring configPath;
 };
 
 DemoArgs parseDemoArgs() {
@@ -51,10 +58,28 @@ DemoArgs parseDemoArgs() {
             const std::wstring mode = arg.substr(kDemoModePrefix.size());
             args.clipboardMode = mode == L"clipboard";
             args.expandedList = mode == L"apps-expanded";
+        } else if (arg.rfind(kDemoConfigPrefix, 0) == 0) {
+            args.demo = true;
+            args.configPath = arg.substr(kDemoConfigPrefix.size());
         }
     }
     LocalFree(reinterpret_cast<HLOCAL>(argv));
     return args;
+}
+
+// The demo path skips config.toml so screenshots do not depend on the machine.
+// --demo-config=<path> opts in to exactly one file through the same pure parser
+// the app uses. An unreadable or invalid file fails the run: silently capturing
+// the built-in defaults would make the harness prove the wrong thing.
+bool loadDemoConfig(const std::wstring& path, tapir::Settings& settings) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return false;
+    const std::string text{std::istreambuf_iterator<char>(input),
+                           std::istreambuf_iterator<char>()};
+    const tapir::config::ParseResult parsed = tapir::config::parse(text);
+    if (!parsed.valid) return false;
+    settings = parsed.settings;
+    return true;
 }
 
 } // namespace
@@ -85,6 +110,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     app.demoQuery = demoArgs.demoQuery;
 
     if (demoArgs.demo) {
+        if (!demoArgs.configPath.empty() &&
+            !loadDemoConfig(demoArgs.configPath, app.settings)) {
+            return 2;
+        }
+        // --demo-mode=apps-expanded still wins over the fixture's compact key:
+        // the mode is what the capture is asking for.
         app.settings.window.compact = !demoArgs.expandedList;
         app.appIndex = std::make_unique<tapir::index::Index>();
         app.appIndex->LoadDemo();
