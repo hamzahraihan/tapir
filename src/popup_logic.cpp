@@ -7,12 +7,17 @@
 
 namespace tapir::popup {
 
-std::span<const MoreItem> moreActions(bool appsMode) noexcept {
+std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp) noexcept {
   static constexpr MoreItem kApps[]{
       {MoreAction::Open, L"Open"},
       {MoreAction::RunAsAdmin, L"Run as administrator"},
       {MoreAction::OpenFileLocation, L"Open file location"},
       {MoreAction::CopyPath, L"Copy path"},
+  };
+  // Packaged apps are started from their AUMID; there is no executable to
+  // elevate and no path to reveal or copy.
+  static constexpr MoreItem kPackagedApps[]{
+      {MoreAction::Open, L"Open"},
   };
   static constexpr MoreItem kClipboard[]{
       {MoreAction::Paste, L"Paste"},
@@ -20,12 +25,15 @@ std::span<const MoreItem> moreActions(bool appsMode) noexcept {
       {MoreAction::TogglePin, L"Pin / Unpin"},
       {MoreAction::DeleteItem, L"Delete"},
   };
-  return appsMode ? kApps : kClipboard;
+  if (!appsMode) return kClipboard;
+  if (packagedApp) return kPackagedApps;
+  return kApps;
 }
 
-std::size_t filterMoreActions(bool appsMode, std::wstring_view query,
+std::size_t filterMoreActions(bool appsMode, bool packagedApp,
+                              std::wstring_view query,
                               std::span<MoreItem> out) noexcept {
-  const auto items = moreActions(appsMode);
+  const auto items = moreActions(appsMode, packagedApp);
   std::size_t written = 0;
   for (const MoreItem& item : items) {
     if (written == out.size()) break;
@@ -94,7 +102,7 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   return -1;
 }
 
-std::size_t recentRowCount(std::span<const std::uint32_t> launchCounts) noexcept {
+std::size_t frequentRowCount(std::span<const std::uint32_t> launchCounts) noexcept {
   std::size_t count = 0;
   for (const std::uint32_t launchCount : launchCounts) {
     if (launchCount == 0) break;

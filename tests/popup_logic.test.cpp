@@ -16,6 +16,7 @@ using tapir::popup::accessibleRowCount;
 using tapir::popup::EnterAction;
 using tapir::popup::enterAction;
 using tapir::popup::filterMoreActions;
+using tapir::popup::frequentRowCount;
 using tapir::popup::ghostSuffix;
 using tapir::popup::hasVisibleQuery;
 using tapir::popup::interpolateHeight;
@@ -28,7 +29,6 @@ using tapir::popup::moreActions;
 using tapir::popup::moreMenuRowAtPoint;
 using tapir::popup::needsEmptyState;
 using tapir::popup::pinMarkerLayout;
-using tapir::popup::recentRowCount;
 using tapir::popup::resultRowAtY;
 using tapir::popup::resultRowHitTestAllowed;
 using tapir::popup::resultRowInViewport;
@@ -135,8 +135,8 @@ TEST_CASE("Enter launches in apps mode and Shift+Enter copies only in clipboard 
     CHECK(enterAction(false, true) == EnterAction::CopyOnly);
 }
 
-TEST_CASE("moreActions in apps mode exposes exactly the four fixed actions in order") {
-    const auto items = moreActions(true);
+TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
+    const auto items = moreActions(true, false);
     REQUIRE_EQ(items.size(), 4U);
     CHECK(items[0].action == MoreAction::Open);
     CHECK_EQ(items[0].label, L"Open");
@@ -148,42 +148,61 @@ TEST_CASE("moreActions in apps mode exposes exactly the four fixed actions in or
     CHECK_EQ(items[3].label, L"Copy path");
 }
 
+TEST_CASE("a packaged app offers only Open, because it has no path and cannot be elevated") {
+    const auto items = moreActions(true, true);
+    REQUIRE_EQ(items.size(), 1U);
+    CHECK(items[0].action == MoreAction::Open);
+    CHECK_EQ(items[0].label, L"Open");
+}
+
 TEST_CASE("moreActions in clipboard mode exposes exactly the four fixed actions in order") {
-    const auto items = moreActions(false);
-    REQUIRE_EQ(items.size(), 4U);
-    CHECK(items[0].action == MoreAction::Paste);
-    CHECK_EQ(items[0].label, L"Paste");
-    CHECK(items[1].action == MoreAction::CopyOnly);
-    CHECK_EQ(items[1].label, L"Copy only");
-    CHECK(items[2].action == MoreAction::TogglePin);
-    CHECK_EQ(items[2].label, L"Pin / Unpin");
-    CHECK(items[3].action == MoreAction::DeleteItem);
-    CHECK_EQ(items[3].label, L"Delete");
+    for (const bool packagedApp : {false, true}) {
+        const auto items = moreActions(false, packagedApp);
+        REQUIRE_EQ(items.size(), 4U);
+        CHECK(items[0].action == MoreAction::Paste);
+        CHECK_EQ(items[0].label, L"Paste");
+        CHECK(items[1].action == MoreAction::CopyOnly);
+        CHECK_EQ(items[1].label, L"Copy only");
+        CHECK(items[2].action == MoreAction::TogglePin);
+        CHECK_EQ(items[2].label, L"Pin / Unpin");
+        CHECK(items[3].action == MoreAction::DeleteItem);
+        CHECK_EQ(items[3].label, L"Delete");
+    }
 }
 
 TEST_CASE("empty query keeps every action in both modes") {
     MoreItem appsOut[4]{};
-    const auto appsCount = filterMoreActions(true, L"", appsOut);
+    const auto appsCount = filterMoreActions(true, false, L"", appsOut);
     REQUIRE_EQ(appsCount, 4U);
     CHECK_EQ(appsOut[0].label, L"Open");
     CHECK_EQ(appsOut[3].label, L"Copy path");
 
     MoreItem clipboardOut[4]{};
-    const auto clipboardCount = filterMoreActions(false, L"", clipboardOut);
+    const auto clipboardCount = filterMoreActions(false, false, L"", clipboardOut);
     REQUIRE_EQ(clipboardCount, 4U);
     CHECK_EQ(clipboardOut[0].label, L"Paste");
     CHECK_EQ(clipboardOut[3].label, L"Delete");
 }
 
+TEST_CASE("a packaged app filters to Open and a path-only query matches nothing") {
+    MoreItem out[4]{};
+    CHECK_EQ(filterMoreActions(true, true, L"", out), 1U);
+    CHECK_EQ(out[0].action, MoreAction::Open);
+
+    CHECK_EQ(filterMoreActions(true, true, L"ra", out), 0U);
+    CHECK_EQ(filterMoreActions(true, true, L"loc", out), 0U);
+    CHECK_EQ(filterMoreActions(true, true, L"op", out), 1U);
+}
+
 TEST_CASE("filterMoreActions matches a query as a case-insensitive subsequence") {
     MoreItem out[4]{};
 
-    const auto lowerCount = filterMoreActions(true, L"ra", out);
+    const auto lowerCount = filterMoreActions(true, false, L"ra", out);
     REQUIRE_EQ(lowerCount, 1U);
     CHECK(out[0].action == MoreAction::RunAsAdmin);
     CHECK_EQ(out[0].label, L"Run as administrator");
 
-    const auto upperCount = filterMoreActions(true, L"RA", out);
+    const auto upperCount = filterMoreActions(true, false, L"RA", out);
     REQUIRE_EQ(upperCount, 1U);
     CHECK(out[0].action == MoreAction::RunAsAdmin);
     CHECK_EQ(out[0].label, L"Run as administrator");
@@ -191,20 +210,21 @@ TEST_CASE("filterMoreActions matches a query as a case-insensitive subsequence")
 
 TEST_CASE("non-matching query yields zero actions in both modes") {
     MoreItem out[4]{};
-    CHECK_EQ(filterMoreActions(true, L"zzz", out), 0U);
-    CHECK_EQ(filterMoreActions(false, L"zzz", out), 0U);
+    CHECK_EQ(filterMoreActions(true, false, L"zzz", out), 0U);
+    CHECK_EQ(filterMoreActions(true, true, L"zzz", out), 0U);
+    CHECK_EQ(filterMoreActions(false, false, L"zzz", out), 0U);
 }
 
-TEST_CASE("recentRowCount counts the launched prefix of the visible rows") {
+TEST_CASE("frequentRowCount counts the launched prefix of the visible rows") {
     const std::array<std::uint32_t, 5> allLaunched{11, 6, 4, 2, 1};
-    CHECK_EQ(recentRowCount(allLaunched), 5U);
+    CHECK_EQ(frequentRowCount(allLaunched), 5U);
 
     const std::array<std::uint32_t, 5> launchedThenUnlaunched{11, 6, 0, 2, 1};
-    CHECK_EQ(recentRowCount(launchedThenUnlaunched), 2U);
+    CHECK_EQ(frequentRowCount(launchedThenUnlaunched), 2U);
 
     const std::array<std::uint32_t, 3> unlaunched{0, 0, 0};
-    CHECK_EQ(recentRowCount(unlaunched), 0U);
-    CHECK_EQ(recentRowCount(std::span<const std::uint32_t>{}), 0U);
+    CHECK_EQ(frequentRowCount(unlaunched), 0U);
+    CHECK_EQ(frequentRowCount(std::span<const std::uint32_t>{}), 0U);
 }
 
 TEST_CASE("result-row hit-testing is disabled while the More menu is open") {
@@ -252,7 +272,7 @@ TEST_CASE("result row hit-testing accounts for inline section headers") {
     const std::array<std::size_t, 2> headers{0, 2};
 
     CHECK_EQ(resultRowAtY(search - 1.0f, 4, headers, search, header, row), -1);
-    // The Recent header sits above row 0 and is not a row.
+    // A section header sits above row 0 and is not a row.
     CHECK_EQ(resultRowAtY(search + 4.0f, 4, headers, search, header, row), -1);
     CHECK_EQ(resultRowAtY(search + header + 4.0f, 4, headers, search, header, row), 0);
     CHECK_EQ(resultRowAtY(search + header + row + 4.0f, 4, headers, search, header, row), 1);
@@ -270,7 +290,7 @@ TEST_CASE("result row hit-testing accounts for inline section headers") {
 
 TEST_CASE("filterMoreActions caps output at the span size") {
     MoreItem out[1]{};
-    const auto count = filterMoreActions(true, L"o", out);
+    const auto count = filterMoreActions(true, false, L"o", out);
     REQUIRE_EQ(count, 1U);
     CHECK(out[0].action == MoreAction::Open);
     CHECK_EQ(out[0].label, L"Open");

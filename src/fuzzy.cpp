@@ -125,7 +125,7 @@ bool NameLess(std::wstring_view a, std::wstring_view b) noexcept {
 
 // An empty query scores only by launch count, so every unlaunched entry is a
 // tie. Rank still has to put some order on that tail; name order makes browsing
-// the whole list below the Recent group read predictably.
+// the whole list below the Frequent group read predictably.
 void SortUnlaunchedTail(std::span<const Entry> entries,
                         std::span<Result> results) noexcept {
   std::size_t first = 0;

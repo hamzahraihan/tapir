@@ -618,7 +618,7 @@ std::vector<App> Index::DemoApps() {
     app.iconKey = iconPath != nullptr ? iconPath : L"";
     app.shortLabel = L"App";
     app.key = L"demo:" + std::wstring(slug);
-    // Curated launch counts so the demo shows a Recent group without touching
+    // Curated launch counts so the demo shows a Frequent group without touching
     // the real launches.dat. Apps with a count also get the usage boost, so the
     // counts are kept off the apps the fuzzy capture queries match.
     app.launchCount = launches;

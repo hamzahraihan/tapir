@@ -143,7 +143,7 @@ TEST_CASE("fuzzy: an empty query ranks by launch count") {
 }
 
 TEST_CASE("fuzzy: an empty query groups launched apps ahead of the rest") {
-  // The Apps screen splits the visible rows on this prefix to build the Recent
+  // The Apps screen splits the visible rows on this prefix to build the Frequent
   // section, so every launched app has to rank above every unlaunched one.
   std::array<Entry, 5> entries{{
       {L"Zulu", L"zulu", {}, 0},
@@ -156,7 +156,7 @@ TEST_CASE("fuzzy: an empty query groups launched apps ahead of the rest") {
   REQUIRE_EQ(ScoreAll(entries, L"", out), 5);
   CHECK_EQ(entries[out[0].index].name, L"Mike");
   CHECK_EQ(entries[out[1].index].name, L"Bravo");
-  // Unlaunched rows are a tie; they read alphabetically below the Recent group.
+  // Unlaunched rows are a tie; they read alphabetically below the Frequent group.
   CHECK_EQ(entries[out[2].index].name, L"Alpha");
   CHECK_EQ(entries[out[3].index].name, L"Kilo");
   CHECK_EQ(entries[out[4].index].name, L"Zulu");

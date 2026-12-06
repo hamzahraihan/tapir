@@ -23,8 +23,13 @@ struct MoreItem {
   std::wstring_view label;
 };
 
-std::span<const MoreItem> moreActions(bool appsMode) noexcept;
-std::size_t filterMoreActions(bool appsMode, std::wstring_view query,
+// Apps launched through an AppsFolder AUMID (packaged and UWP apps) have no
+// file path and cannot be elevated by ShellExecuteEx, so their menu collapses
+// to Open: an action that can only fail is not offered. Clipboard mode ignores
+// the flag.
+std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp) noexcept;
+std::size_t filterMoreActions(bool appsMode, bool packagedApp,
+                              std::wstring_view query,
                               std::span<MoreItem> out) noexcept;
 
 EnterAction enterAction(bool appsMode, bool shift) noexcept;
@@ -42,9 +47,9 @@ bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip) noexcept;
 // Length of the leading run of rows that were launched before. Empty-query
-// ranking puts launched apps first, so the Recent group is always a prefix of
-// the rows in display order.
-std::size_t recentRowCount(std::span<const std::uint32_t> launchCounts) noexcept;
+// ranking puts launched apps first, so the Frequent group - ranked by launch
+// count, not by any timestamp - is always a prefix of the rows in display order.
+std::size_t frequentRowCount(std::span<const std::uint32_t> launchCounts) noexcept;
 // Maps a point inside the result list to the row under it. Section headers are
 // drawn inline above each section's first row, so they shift every later row
 // down. headerRows holds the row index of each header in ascending order.
