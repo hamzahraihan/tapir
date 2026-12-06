@@ -34,7 +34,7 @@ struct DemoArgs {
     std::wstring demoQuery = L"code";
     bool clipboardMode = false;
     // Compact mode hides the list for an empty Apps query; captures of the
-    // empty-query Recent group need it expanded.
+    // empty-query Frequent group need it expanded.
     bool expandedList = false;
     // Empty means "built-in defaults": demo never reads config.toml, so a
     // capture cannot depend on the developer's own settings.

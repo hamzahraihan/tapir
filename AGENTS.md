@@ -115,7 +115,7 @@ Navigation:
 - **Search row:** about 62 DIP tall. Large input text (18 to 20 DIP), muted placeholder (`Search apps...` or `Search clipboard...`), a mode glyph on the left.
 - **Rows:** about 48 DIP tall. Icon 32 DIP, title 14 DIP, subtitle 12 DIP in the muted color, no right-aligned type label on result rows (see ADR-0001).
 - **Selected row:** rounded rectangle (radius about 6 DIP) filled with the accent color at low alpha, plus a thin accent pill (about 3 DIP wide) on the left edge, like Fluent list selection. **Hover:** a subtler fill of the same shape.
-- **Section header (optional):** small muted label such as `Top result` or `Recent` (shown when the query is empty).
+- **Section header (optional):** small muted label: `Best match` / `Other` while a query is active, `Frequent` / `All apps` for an empty Apps query, and `Recent` for clipboard mode.
 - **Empty state:** centered muted `No results`.
 - **Command bar (footer):** about 40 DIP tall. Left: current mode and the `Tab` hint. Right: the primary action (`Enter  Open` or `Enter  Paste`) and `Ctrl+K  More`. Keys are drawn as small rounded key-cap rectangles.
 - **Details pane:** a right-hand pane for clipboard mode that shows the full raw text of the selected entry, wraps long lines, and scrolls with the wheel when the pointer is over it. Enable with `details_pane = true` in `[window]`; off by default.

@@ -286,7 +286,7 @@ std::size_t launchedRowCount(const AppState& app, std::size_t visible) {
         const fuzzy::Result* result = app::resultAtRow(app, i);
         launchCounts[i] = result != nullptr ? result->launchCount : 0;
     }
-    return popup::recentRowCount(
+    return popup::frequentRowCount(
         std::span<const std::uint32_t>(launchCounts.data(), rows));
 }
 
@@ -299,6 +299,7 @@ SectionPlan planSections(const AppState& app) {
     const std::size_t visible = std::min(app::visibleRowCount(app), kMaxResults);
 
     if (!app.appsMode) {
+        // Clipboard rows are newest first, so this group really is recency.
         plan.sections[plan.count++] = {L"Recent", 0, visible};
         return plan;
     }
@@ -313,10 +314,11 @@ SectionPlan planSections(const AppState& app) {
     }
 
     // Empty query: the ranking already puts apps with persisted launch counts
-    // first, so they form the leading rows and get their own Recent group.
+    // first, so they form the leading rows and get their own Frequent group.
+    // It is ranked by launch count, not by a timestamp, so it is not "Recent".
     const std::size_t launched = launchedRowCount(app, visible);
     if (launched > 0) {
-        plan.sections[plan.count++] = {L"Recent", 0, launched};
+        plan.sections[plan.count++] = {L"Frequent", 0, launched};
         if (visible > launched) {
             plan.sections[plan.count++] = {L"All apps", launched, visible - launched};
         }
@@ -688,9 +690,25 @@ void tickCompact(AppState& app) {
     }
 }
 
+// Packaged apps are launched by AUMID, so Run as administrator, Open file
+// location and Copy path cannot work for them. A missing selection is treated
+// the same way: the only action left is Open, which is a no-op without a target.
+bool moreTargetIsPackaged(const AppState& app) {
+    if (!app.appsMode) return false;
+    const index::App* target = app::appAtResult(app, app.selected);
+    // Every shell:AppsFolder entry has an AUMID, not just packaged apps. The
+    // packaged (MSIX/UWP) ones are the ones whose AUMID joins a package family
+    // to an app id with '!', and index::Launch uses the same test to pick
+    // IApplicationActivationManager over ShellExecuteEx. Those have no file
+    // path and cannot be elevated.
+    return target == nullptr ||
+           target->aumid.find(L'!') != std::wstring::npos;
+}
+
 void refreshMoreMenu(AppState& app) {
     if (!app.moreMenuOpen) return;
-    app.moreCount = popup::filterMoreActions(app.appsMode, app.moreFilter, app.moreItems);
+    app.moreCount = popup::filterMoreActions(app.appsMode, moreTargetIsPackaged(app),
+                                             app.moreFilter, app.moreItems);
     if (app.moreSelected >= app.moreCount) {
         app.moreSelected = app.moreCount > 0 ? app.moreCount - 1 : 0;
     }
