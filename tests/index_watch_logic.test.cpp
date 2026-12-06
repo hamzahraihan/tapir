@@ -11,8 +11,11 @@ namespace {
 
 using tapir::indexwatch::ChangeAction;
 using tapir::indexwatch::FileChange;
+using tapir::indexwatch::appsFolderDebounceDelayMs;
 using tapir::indexwatch::isRelevantChange;
 using tapir::indexwatch::isShortcutName;
+using tapir::indexwatch::kAppsFolderBurstCapMs;
+using tapir::indexwatch::kAppsFolderDebounceMs;
 using tapir::indexwatch::kIndexRebuildDebounceMs;
 using tapir::indexwatch::needsRebuild;
 
@@ -81,4 +84,40 @@ TEST_CASE("indexwatch: a mixed batch with one relevant change forces a rebuild")
 
 TEST_CASE("indexwatch: debounce interval is 300 ms") {
   CHECK_EQ(kIndexRebuildDebounceMs, 300u);
+}
+
+TEST_CASE("indexwatch: appsfolder debounce is longer than the start-menu one") {
+  CHECK_EQ(kAppsFolderDebounceMs, 800u);
+  CHECK_GT(kAppsFolderDebounceMs, kIndexRebuildDebounceMs);
+  CHECK_GE(kAppsFolderDebounceMs, 750u);
+  CHECK_LE(kAppsFolderDebounceMs, 1000u);
+}
+
+TEST_CASE("indexwatch: first trigger of a burst waits the full debounce") {
+  CHECK_EQ(appsFolderDebounceDelayMs(0), kAppsFolderDebounceMs);
+}
+
+TEST_CASE("indexwatch: a mid-burst trigger still waits the full debounce") {
+  CHECK_EQ(appsFolderDebounceDelayMs(1), kAppsFolderDebounceMs);
+  CHECK_EQ(appsFolderDebounceDelayMs(700), kAppsFolderDebounceMs);
+  CHECK_EQ(appsFolderDebounceDelayMs(kAppsFolderBurstCapMs -
+                                     kAppsFolderDebounceMs),
+           kAppsFolderDebounceMs);
+}
+
+TEST_CASE("indexwatch: near the burst cap the delay is clamped to what is left") {
+  const std::uint64_t elapsed = kAppsFolderBurstCapMs - 1;
+  CHECK_EQ(appsFolderDebounceDelayMs(elapsed), 1u);
+  CHECK_EQ(appsFolderDebounceDelayMs(elapsed - 10), 11u);
+}
+
+TEST_CASE("indexwatch: at or past the burst cap the delay is zero") {
+  CHECK_EQ(appsFolderDebounceDelayMs(kAppsFolderBurstCapMs), 0u);
+  CHECK_EQ(appsFolderDebounceDelayMs(kAppsFolderBurstCapMs + 1), 0u);
+  CHECK_EQ(appsFolderDebounceDelayMs(60000), 0u);
+}
+
+TEST_CASE("indexwatch: the burst cap is at least two debounces") {
+  // Otherwise a burst would be cut off before even one full debounce could run.
+  CHECK_GT(kAppsFolderBurstCapMs, kAppsFolderDebounceMs);
 }

@@ -1,9 +1,11 @@
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -93,6 +95,10 @@ class Index {
   void LoadDemo();
   bool Ready() const;
   std::shared_ptr<const Snapshot> Current() const;
+  // Time since the last successful publish, or nullopt when nothing has been
+  // published yet. Used for the stale-on-show refresh: packaged (MSIX) installs
+  // are not reliably reported by shell notifications.
+  std::optional<std::chrono::steady_clock::duration> SnapshotAge() const;
   static bool Launch(const App& app, HWND owner);
   void RecordLaunch(const App& app);
 
@@ -121,12 +127,18 @@ class Index {
   std::mutex refreshMutex_;
   std::condition_variable refreshCv_;
   bool refreshPending_ = false;
+  // True while the worker is building, so a trigger that lands mid-build sets
+  // refreshPending_ and runs again after the current build publishes instead of
+  // bumping the generation and throwing the in-flight build away.
+  bool refreshBuilding_ = false;
   bool refreshStop_ = false;
   std::uint64_t refreshGeneration_ = 0;
   tapir::Settings refreshSettings_;
   HWND refreshNotifyWindow_ = nullptr;
   unsigned int refreshNotifyMessage_ = 0;
   bool refreshFeedback_ = false;
+  // Stamped by Publish() under mutex_ so the stale-on-show check is race-free.
+  std::optional<std::chrono::steady_clock::time_point> lastPublish_;
   void RefreshWorker();
 };
 

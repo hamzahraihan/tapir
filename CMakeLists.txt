@@ -95,6 +95,8 @@ add_executable(${APP_NAME} WIN32
   src/util/monitor_policy.h
   src/util/placement.cpp
   src/util/placement.h
+  src/util/shell_notify.cpp
+  src/util/shell_notify.h
   src/util/start_menu_watcher.cpp
   src/util/start_menu_watcher.h
   src/util/startup.cpp

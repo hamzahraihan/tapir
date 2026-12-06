@@ -38,4 +38,16 @@ bool needsRebuild(std::span<const FileChange> changes, bool bufferOverflow) noex
   return false;
 }
 
+std::uint32_t appsFolderDebounceDelayMs(std::uint64_t sinceFirstTriggerMs) noexcept {
+  if (sinceFirstTriggerMs >= kAppsFolderBurstCapMs) return 0;
+  const std::uint64_t remaining = kAppsFolderBurstCapMs - sinceFirstTriggerMs;
+  return remaining < kAppsFolderDebounceMs
+             ? static_cast<std::uint32_t>(remaining)
+             : kAppsFolderDebounceMs;
+}
+
+bool snapshotIsStale(std::uint64_t ageSeconds) noexcept {
+  return ageSeconds >= kSnapshotStaleAfterSeconds;
+}
+
 }  // namespace tapir::indexwatch
