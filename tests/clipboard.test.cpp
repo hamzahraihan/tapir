@@ -188,7 +188,7 @@ TEST_CASE("clipboard: a query filters through the fuzzy scorer and reports match
   history.Push(L"Unrelated text");
 
   std::array<tapir::fuzzy::Result, 8> out{};
-  const std::size_t count = history.Rank(L"vsc", out);
+  const std::size_t count = history.Rank(L"vsc", out);  // "vsc" is already folded
   REQUIRE_EQ(count, 1u);
   const Entry* match = history.EntryAt(out[0].index);
   REQUIRE(match != nullptr);

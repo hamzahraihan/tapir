@@ -22,6 +22,10 @@ struct Entry {
   // case-insensitive exact/prefix rules as the name.
   std::wstring_view alias;
   std::uint32_t launchCount = 0;
+  // True when folded.size() == name.size(). When false the folded result has
+  // a different number of code units (e.g. German ß → ss) so matched indices
+  // cannot be mapped back to `name`; `matchedCount` is zeroed for such entries.
+  bool aligned = true;
 };
 
 struct Result {
@@ -39,16 +43,20 @@ struct Result {
   bool viaAlias = false;
 };
 
-// Case folding is per UTF-16 code unit, with an ASCII fast path. Supplementary
-// planes and special-case folds are out of scope for v1.
+// Per-code-unit ASCII fast-path fold (A–Z plus the invariant BMP table).
+// Whole-string folding is in `util::CaseFold` (LCMapStringEx + ASCII fast
+// path); `FoldInto` delegates to it.
 char16_t Fold(char16_t c) noexcept;
 void FoldInto(std::wstring_view text, std::wstring& out);
 
-// Returns false when query is not a subsequence of entry.folded.
-bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept;
+// `foldedQuery` must already be case-folded by the caller (via
+// `util::CaseFold` or `FoldInto`); `Score` never folds the query itself.
+// Returns false when `foldedQuery` is not a subsequence of `entry.folded`.
+bool Score(const Entry& entry, std::wstring_view foldedQuery, Result& out) noexcept;
 
-// Writes at most out.size() results, best first, and returns the count written.
-std::size_t Rank(std::span<const Entry> entries, std::wstring_view query,
+// Writes at most `out.size()` results, best first, and returns the count
+// written. `foldedQuery` must be pre-folded (see `Score` above).
+std::size_t Rank(std::span<const Entry> entries, std::wstring_view foldedQuery,
                  std::span<Result> out, MatchMarks* marks = nullptr) noexcept;
 
 }  // namespace tapir::fuzzy

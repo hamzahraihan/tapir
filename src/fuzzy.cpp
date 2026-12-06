@@ -4,6 +4,8 @@
 #include <bit>
 #include <string_view>
 
+#include "util/casefold.h"
+
 namespace tapir::fuzzy {
 namespace {
 
@@ -50,28 +52,30 @@ int LaunchBoost(std::uint32_t launchCount) noexcept {
   return std::min(kLaunchCap, static_cast<int>(30 * levels));
 }
 
-bool EqualsFolded(std::wstring_view folded, std::wstring_view query) noexcept {
-  if (folded.size() != query.size()) return false;
+// `foldedQuery` is already case-folded; these compare it character-by-
+// character against `folded` (or `entry.alias`) with no further folding.
+bool EqualsFolded(std::wstring_view folded, std::wstring_view foldedQuery) noexcept {
+  if (folded.size() != foldedQuery.size()) return false;
   for (std::size_t i = 0; i < folded.size(); ++i) {
-    if (folded[i] != Fold(query[i])) return false;
+    if (folded[i] != foldedQuery[i]) return false;
   }
   return true;
 }
 
-bool StartsWithFolded(std::wstring_view folded, std::wstring_view query) noexcept {
-  if (folded.size() <= query.size()) return false;
-  for (std::size_t i = 0; i < query.size(); ++i) {
-    if (folded[i] != Fold(query[i])) return false;
+bool StartsWithFolded(std::wstring_view folded, std::wstring_view foldedQuery) noexcept {
+  if (folded.size() <= foldedQuery.size()) return false;
+  for (std::size_t i = 0; i < foldedQuery.size(); ++i) {
+    if (folded[i] != foldedQuery[i]) return false;
   }
   return true;
 }
 
-bool CanMatchRest(std::wstring_view folded, std::wstring_view query,
+bool CanMatchRest(std::wstring_view folded, std::wstring_view foldedQuery,
                   std::size_t queryIndex, std::size_t from) noexcept {
-  for (std::size_t i = from; i < folded.size() && queryIndex < query.size(); ++i) {
-    if (folded[i] == Fold(query[queryIndex])) ++queryIndex;
+  for (std::size_t i = from; i < folded.size() && queryIndex < foldedQuery.size(); ++i) {
+    if (folded[i] == foldedQuery[queryIndex]) ++queryIndex;
   }
-  return queryIndex == query.size();
+  return queryIndex == foldedQuery.size();
 }
 
 int CountUnmatchedWords(std::wstring_view name, const Result& out,
@@ -157,9 +161,7 @@ char16_t Fold(char16_t c) noexcept {
 }
 
 void FoldInto(std::wstring_view text, std::wstring& out) {
-  out.clear();
-  out.reserve(text.size());
-  for (const char16_t c : text) out.push_back(Fold(c));
+  util::CaseFold(text, out);
 }
 
 bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
@@ -177,11 +179,17 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
   int consecutiveTotal = 0;
   int wordStartTotal = 0;
 
+  // `query` is pre-folded: no per-char Fold call here.
+  // When the entry is not index-aligned (folded.size() != name.size()),
+  // matched positions would point into the folded buffer, not into `name`,
+  // so zero the matched count and treat the result as alias-like (plain title).
+  const bool canRecordPositions = entry.aligned;
+
   for (std::size_t queryIndex = 0; queryIndex < query.size(); ++queryIndex) {
     std::size_t fallback = folded.size();
     std::size_t wordStart = folded.size();
     for (std::size_t i = searchFrom; i < folded.size(); ++i) {
-      if (folded[i] != Fold(query[queryIndex])) continue;
+      if (folded[i] != query[queryIndex]) continue;
       if (!CanMatchRest(folded, query, queryIndex + 1, i + 1)) continue;
       if (fallback == folded.size()) fallback = i;
       if (IsWordStart(entry.name, i)) {
@@ -195,7 +203,7 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
       return false;
     }
 
-    if (out.matchedCount < kMaxMatched) {
+    if (canRecordPositions && out.matchedCount < kMaxMatched) {
       out.matched[out.matchedCount] = static_cast<std::uint32_t>(match);
       ++out.matchedCount;
     }
@@ -220,7 +228,7 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
   out.score += static_cast<int>(query.size()) * kMatchedChar;
   out.score += consecutiveTotal;
   out.score += std::max(kGapCap, static_cast<int>(std::min(0, gapTotal * kGapPenalty)));
-  if (query.size() >= 3 && out.matchedCount != 0) {
+  if (canRecordPositions && query.size() >= 3 && out.matchedCount != 0) {
     const std::size_t span = previousMatch - firstMatch + 1;
     out.score += kSparsePenaltyPerChar * static_cast<int>(span - query.size());
     int wordCount = 0;
@@ -254,6 +262,7 @@ bool Score(const Entry& entry, std::wstring_view query, Result& out) noexcept {
       out.matchedCount = 0;
     }
   }
+  if (!canRecordPositions) out.matchedCount = 0;
   return true;
 }
 

@@ -326,7 +326,8 @@ void FinalizeSnapshot(Snapshot& snapshot) {
         std::wstring_view(snapshot.storage.data() + foldedOffsets[i],
                           app.folded.size()),
         {},
-        app.launchCount};
+        app.launchCount,
+        app.folded.size() == app.name.size()};
     if (aliasOffsets[i] != kNoAlias) {
       entry.alias = std::wstring_view(snapshot.storage.data() + aliasOffsets[i],
                                       AliasFor(app.name).size());
