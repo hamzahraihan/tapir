@@ -702,6 +702,10 @@ void openMoreMenu(AppState& app) {
     app.moreSelected = 0;
     app.hoveredRow = -1;
     refreshMoreMenu(app);
+    // A painted popup has no HMENU to raise the system menu events, so raise
+    // them from the client object. The MSAA-UIA proxy forwards these as
+    // MenuOpened/MenuClosed, which gives screen readers an audible boundary.
+    notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPSTART, CHILDID_SELF);
     notifyStructureChanged(app);
 }
 
@@ -1336,10 +1340,14 @@ public:
         if (pszName == nullptr) return E_INVALIDARG;
         *pszName = nullptr;
         if (isSelfChild(varChild)) {
+            if (app_.moreMenuOpen) return setBstr(pszName, L"More actions");
             return setBstr(pszName, app_.appsMode ? L"Search results" : L"Clipboard history");
         }
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) {
+            return setBstr(pszName, app_.moreItems[id - 1].label);
+        }
         const std::wstring_view title = resultTitle(app_, static_cast<std::size_t>(id - 1));
         return setBstr(pszName, title.empty() ? std::wstring_view(L"(empty)") : title);
     }
@@ -1356,6 +1364,7 @@ public:
         if (isSelfChild(varChild)) return setBstr(pszDescription, L"");
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) return setBstr(pszDescription, L"");
         return setBstr(pszDescription, resultSubtitle(app_, static_cast<std::size_t>(id - 1)));
     }
 
@@ -1364,12 +1373,12 @@ public:
         VariantInit(pvarRole);
         pvarRole->vt = VT_I4;
         if (isSelfChild(varChild)) {
-            pvarRole->lVal = ROLE_SYSTEM_LIST;
+            pvarRole->lVal = app_.moreMenuOpen ? ROLE_SYSTEM_MENUPOPUP : ROLE_SYSTEM_LIST;
             return S_OK;
         }
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        pvarRole->lVal = ROLE_SYSTEM_LISTITEM;
+        pvarRole->lVal = app_.moreMenuOpen ? ROLE_SYSTEM_MENUITEM : ROLE_SYSTEM_LISTITEM;
         return S_OK;
     }
 
@@ -1385,6 +1394,15 @@ public:
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
         const std::size_t index = static_cast<std::size_t>(id - 1);
+        if (app_.moreMenuOpen) {
+            LONG menuState = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_SELECTABLE;
+            if (index == app_.moreSelected) {
+                menuState |= STATE_SYSTEM_SELECTED;
+                if (app_.focused) menuState |= STATE_SYSTEM_FOCUSED;
+            }
+            pvarState->lVal = menuState;
+            return S_OK;
+        }
         LONG state = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_SELECTABLE;
         if (index == app_.selected) state |= STATE_SYSTEM_SELECTED;
         if (index == app_.selected && app_.focused) state |= STATE_SYSTEM_FOCUSED;
@@ -1399,6 +1417,7 @@ public:
         if (isSelfChild(varChild)) return setBstr(pszHelp, L"");
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) return setBstr(pszHelp, L"");
         return setBstr(pszHelp, resultSubtitle(app_, static_cast<std::size_t>(id - 1)));
     }
 
@@ -1445,6 +1464,7 @@ public:
         if (isSelfChild(varChild)) return S_FALSE;
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        if (app_.moreMenuOpen) return setBstr(pszDefaultAction, L"Invoke");
         return setBstr(pszDefaultAction, app_.appsMode ? L"Open" : L"Paste");
     }
 
@@ -1461,6 +1481,11 @@ public:
         if ((flagsSelect & (SELFLAG_TAKESELECTION | SELFLAG_TAKEFOCUS)) == 0) return S_FALSE;
         if ((flagsSelect & SELFLAG_TAKEFOCUS) != 0 && app_.popup != nullptr) {
             SetFocus(app_.popup);
+        }
+        if (app_.moreMenuOpen) {
+            app_.moreSelected = static_cast<std::size_t>(id - 1);
+            notifyAccessibleEvent(app_, EVENT_OBJECT_SELECTION, id);
+            return S_OK;
         }
         selectResult(app_, static_cast<std::size_t>(id - 1));
         return S_OK;
@@ -1488,6 +1513,7 @@ public:
         } else {
             long id = 0;
             if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+            if (app_.moreMenuOpen) return S_FALSE;
             if (!rowScreenRect(app_, static_cast<std::size_t>(id - 1), &rect)) return S_FALSE;
         }
         *pxLeft = rect.left;
@@ -1552,6 +1578,10 @@ public:
     HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT varChild) override {
         long id = 0;
         if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
+        // Menu items are invoked through the keyboard or the mouse handler, not
+        // through the list's default action; the list action would launch the
+        // selected app behind the open menu.
+        if (app_.moreMenuOpen) return S_FALSE;
         selectResult(app_, static_cast<std::size_t>(id - 1));
         activateSelected(app_, false);
         return S_OK;
@@ -1568,6 +1598,9 @@ public:
 private:
     std::size_t rowCount() const noexcept {
         if (!app_.visible) return 0;
+        // While the menu owns the client object, its filtered actions are the
+        // rows; the result list is not reachable until it closes.
+        if (app_.moreMenuOpen) return app_.moreCount;
         return popup::accessibleRowCount(
             popup::listVisible(app_.settings.window.compact, app_.appsMode,
                                app_.text.value()),
@@ -1616,6 +1649,11 @@ void deleteSelected(AppState& app) {
 
 void closeMoreMenu(AppState& app) {
     const bool wasOpen = app.moreMenuOpen;
+    // Raise the end event before the state flips: an in-process consumer
+    // resolves the source while the menu is still committed, so it sees
+    // ROLE_SYSTEM_MENUPOPUP. An out-of-process client may resolve it later and
+    // see the result list instead; that is acceptable and #48 documents it.
+    if (wasOpen) notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPEND, CHILDID_SELF);
     app.moreMenuOpen = false;
     app.moreCount = 0;
     if (wasOpen) notifyStructureChanged(app);
