@@ -28,6 +28,8 @@ Verdict: hotkey visibility, hidden idle CPU, show animation, startup, and binary
 | Startup to hotkey ready | median 247.68 ms, range 200.66-275.55 ms, n=5 | < 500 ms | Process start to first popup visible after posting WM_HOTKEY. Includes process creation and window setup. |
 | Executable size | 0.89 MiB | < 2 MiB | `build\Release\tapir.exe`, 932,352 bytes, after the Start Menu watcher and update-information reader. |
 
+> **Superseded memory figures (2026-12-06, #61).** The working-set row above and its disposition bullet were sampled after `EmptyWorkingSet` had run on hide. That call is sticky: it evicts shareable image pages so the hidden sample reads 0.12 MiB, and it cannot lower private commit at all. The honest steady state is about 49 MiB total working set over about 14 MiB private bytes, almost all of it file-backed `MEM_IMAGE` pages across the loaded DLLs (see `baseline41.md` and #57). The budget now measures private bytes, and the app no longer calls `EmptyWorkingSet`.
+
 ## Not measured
 
 - Icon-cache memory dropped on hide: the cache is retained by design within its size limit; no external counter exposes it.

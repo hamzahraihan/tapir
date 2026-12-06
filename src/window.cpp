@@ -26,7 +26,6 @@
 #include <oleacc.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
-#include <psapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
@@ -564,7 +563,6 @@ constexpr UINT_PTR kCompactTimerId = 2;
 constexpr UINT_PTR kSelectionTimerId = 6;
 constexpr UINT_PTR kReloadTimerId = 3;
 constexpr UINT_PTR kHistorySaveTimerId = 4;
-constexpr UINT_PTR kTrimTimerId = 5;
 constexpr UINT_PTR kIndexRebuildTimerId = 7;
 constexpr UINT kFrameIntervalMs = 16;
 constexpr UINT kReloadDebounceMs = 300;
@@ -1974,9 +1972,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 app->appIndex->Refresh(app->settings, app->popup, kIndexReadyMessage);
             }
         }
-        else if (wParam == kTrimTimerId) {
-            EmptyWorkingSet(GetCurrentProcess());
-        }
         return 0;
     case kSettingsChangedMessage:
         if (app && !app->demoMode && app->popup != nullptr) {
@@ -2274,7 +2269,6 @@ void destroy(AppState& app) {
 void show(AppState& app) {
     if (app.popup == nullptr || app.visible) return;
     app.previous = GetForegroundWindow();
-    KillTimer(app.popup, kTrimTimerId);
     stopCompactTimer(app);
     app.compactAnimation.reset();
     app::refreshResults(app);
@@ -2322,7 +2316,9 @@ void hide(AppState& app) {
     if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
     if (app.gfx != nullptr) gfx::trim(*app.gfx);
     ShowWindow(app.popup, SW_HIDE);
-    SetTimer(app.popup, kTrimTimerId, 250, nullptr);
+    // No EmptyWorkingSet here. It cannot lower private commit, and it only
+    // evicts shareable image pages that the next show pays to fault back in;
+    // the popup's real cost is private memory (#61).
     app.focused = false;
     notifyAccessibleEvent(app, EVENT_OBJECT_HIDE, CHILDID_SELF);
     app.visible = false;
