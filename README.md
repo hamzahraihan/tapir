@@ -25,7 +25,7 @@ Press `Ctrl+Space`. Find an app or paste from clipboard history. tapir is a Spot
 |---|---|---|
 | ![tapir app search results](assets/screenshots/apps-code.png) | ![tapir acronym search for chr](assets/screenshots/apps-chr.png) | ![tapir clipboard history](assets/screenshots/clipboard.png) |
 
-The images use `tapir.exe --demo`, a curated, side-effect-free mode for reproducible captures. It does not read your app index or clipboard history.
+The images use `tapir.exe --demo`, a curated, side-effect-free mode for reproducible captures. It does not read your app index, your clipboard history, or your `config.toml`: every shot shows the built-in defaults. Pass `--demo-config=<file>` (or `tools/capture.ps1 -DemoConfig <file>`) to render one fixture instead; `tools/fixtures/capture-mica-light.toml` is the alternate appearance (Nord light, Mica, 760 DIP).
 
 ## Why tapir
 
@@ -176,7 +176,7 @@ You need Visual Studio Build Tools with the C++ workload, CMake 3.24 or newer, a
 	cmake -S . -B build
 	cmake --build build --config Release
 
-The Release configuration enables link-time code generation and writes a separate PDB. The executable is written to `build\Release\tapir.exe`. Measured numbers are in [the budget report](docs/budget-report.md). To repeat them, run `tools/measure.ps1` from PowerShell 7 on Windows after a Release build. The harness uses local performance counters and screen capture only. To regenerate the README images, run `tools/capture.ps1` from PowerShell 7 after a Release build; it uses `ffmpeg` and the curated `--demo` mode. The script passes `--demo-mode=apps-expanded` for the full-list stills; `--demo-mode=clipboard` remains available for clipboard captures.
+The Release configuration enables link-time code generation and writes a separate PDB. The executable is written to `build\Release\tapir.exe`. Measured numbers are in [the budget report](docs/budget-report.md). To repeat them, run `tools/measure.ps1` from PowerShell 7 on Windows after a Release build. The harness uses local performance counters and screen capture only. To regenerate the README images, run `tools/capture.ps1` from PowerShell 7 after a Release build; it uses `ffmpeg` and the curated `--demo` mode. The script passes `--demo-mode=apps-expanded` for the full-list stills; `--demo-mode=clipboard` remains available for clipboard captures. The committed images come from a run without a fixture, so they always show the built-in defaults; add `-DemoConfig tools\fixtures\capture-mica-light.toml` to prove a different theme and backdrop render through the same harness without touching your own config. An unreadable or invalid fixture stops the run with exit code 2 instead of quietly capturing the defaults.
 
 Build and run the tests with:
 
