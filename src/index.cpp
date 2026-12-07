@@ -4,6 +4,7 @@
 #include "icons.h"
 #include "index_cache.h"
 #include "util/config_path.h"
+#include "util/text.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -23,6 +24,7 @@
 #undef INITGUID
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -940,6 +942,30 @@ void Loader::DrainReady() {
   }
 }
 
+void Loader::PrimeKeys(std::vector<std::wstring> keys, unsigned dpi) {
+  if (!target_ || keys.empty()) return;
+  std::vector<std::wstring> toQueue;
+  toQueue.reserve(keys.size());
+  for (const std::wstring& key : keys) {
+    if (key.empty()) continue;
+    // cache_ is UI-thread-only; no lock needed.
+    if (cache_.Contains(key)) continue;
+    toQueue.push_back(key);
+  }
+  if (toQueue.empty()) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (std::wstring& key : toQueue) {
+    const bool alreadyQueued =
+        std::any_of(queue_.begin(), queue_.end(),
+                    [&](const Request& r) { return r.key == key; });
+    if (alreadyQueued) continue;
+    // Record a pending empty bitmap so a subsequent Get() does not re-request.
+    cache_.Put(key, ComPtr<ID2D1Bitmap>{});
+    queue_.push_back(Request{std::move(key), dpi});
+  }
+  if (!queue_.empty()) cv_.notify_one();
+}
+
 HBITMAP Loader::Extract(std::wstring_view parsingName, unsigned dpi) {
   const std::wstring path(parsingName);
   if (path.empty()) return GenericApplicationIcon(dpi);
@@ -966,6 +992,10 @@ HBITMAP Loader::Extract(std::wstring_view parsingName, unsigned dpi) {
 void Loader::Worker() {
   // Extract calls the shell image factory, which requires COM on this thread.
   const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // TAPIR_ICON_PROBE=1 enables per-extraction timing logs (docs/budget-report.md).
+  const bool probeEnabled =
+      GetEnvironmentVariableW(L"TAPIR_ICON_PROBE", nullptr, 0) > 0;
+  const std::wstring logPath = probeEnabled ? util::config::logPath() : L"";
   std::unique_lock<std::mutex> lock(mutex_);
   for (;;) {
     cv_.wait(lock, [this] { return stop_ || !queue_.empty(); });
@@ -973,7 +1003,17 @@ void Loader::Worker() {
     const Request request = std::move(queue_.front());
     queue_.pop_front();
     lock.unlock();
+    const auto t0 = std::chrono::steady_clock::now();
     HBITMAP bitmap = Extract(request.key, request.dpi);
+    const auto t1 = std::chrono::steady_clock::now();
+    if (probeEnabled) {
+      const double ms =
+          std::chrono::duration<double, std::milli>(t1 - t0).count();
+      diagnostics::append(
+          logPath,
+          ("icon: " + tapir::util::wideToUtf8(request.key) +
+           " " + std::to_string(ms) + " ms\n"));
+    }
     lock.lock();
     if (bitmap != nullptr) {
       ready_.push_back(Ready{request.key, bitmap});

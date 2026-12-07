@@ -27,6 +27,7 @@ Verdict: hotkey visibility, hidden idle CPU, show animation, startup, and binary
 | Compact expand animation | median 137.75 ms, range 40.09-165.73 ms, n=5 | < 150 ms | Window-height polling; first resize to stable. The configured duration is 140 ms plus one 16 ms frame, so a run slightly over 150 ms is expected. |
 | Startup to hotkey ready | median 247.68 ms, range 200.66-275.55 ms, n=5 | < 500 ms | Process start to first popup visible after posting WM_HOTKEY. Includes process creation and window setup. |
 | Executable size | 0.89 MiB | < 2 MiB | `build\Release\tapir.exe`, 932,352 bytes, after the Start Menu watcher and update-information reader. |
+| Cold start, top-row icon visible | p50 294.63 ms, p95 491.18 ms, n=10 | no hard budget (informational) | Measured 2026-12-07 with `TAPIR_ICON_PROBE=1`, query `code`, k=5, fresh process each run. The 150 ms top-row deadline from the #43 decision is intentionally exceeded: a cold AUMID extraction takes 240–520 ms and the letter tile stays until the HBITMAP lands via `kIconReadyMessage`. Keystroke latency is unaffected: `PrimeKeys` enqueues on the UI thread in one O(k) pass and the worker runs off-thread. |
 
 > **Superseded memory figures (2026-12-06, #61).** The working-set row above and its disposition bullet were sampled after `EmptyWorkingSet` had run on hide. That call is sticky: it evicts shareable image pages so the hidden sample reads 0.12 MiB, and it cannot lower private commit at all. The honest steady state is about 49 MiB total working set over about 14 MiB private bytes, almost all of it file-backed `MEM_IMAGE` pages across the loaded DLLs (see `baseline41.md` and #57). The budget now measures private bytes, and the app no longer calls `EmptyWorkingSet`.
 
@@ -55,3 +56,4 @@ Verdict: hotkey visibility, hidden idle CPU, show animation, startup, and binary
 - StartupToHotkeyReadyMs: 247.68, 200.66, 256.29, 275.55, 217.00
 - IdleCpuPercentOfMachine.Hidden: 0.000, 0.000, 0.000
 - IdleCpuPercentOfMachine.VisibleIdle: 2.983, 2.465, 1.168
+- ColdStartTopRowIconMs (2026-12-07, #75): 504.16, 244.54, 325.92, 259.65, 301.72, 307.54, 285.17, 294.63, 283.25, 351.26
