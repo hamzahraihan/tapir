@@ -14,19 +14,34 @@ why. It also records the small files and demo flags those additions introduced.
 
 ## Decision
 
-### 1. Result rows are exposed through MSAA/UI Automation
+### 1. The popup exposes a Pane + Edit + List/Menu tree through MSAA/UI Automation
 
-The custom-drawn result list has no child windows, so `src/window.cpp` provides
-a minimal `IAccessible` client object through `WM_GETOBJECT`. The popup client
-is `ROLE_SYSTEM_LIST` and each result is a one-based simple child
-`ROLE_SYSTEM_LISTITEM`. Names come from the visible title, descriptions come
-from the visible subtitle or relative timestamp, and selection/focus events are
-raised only when the selected row actually moves. The list reports zero children
-while the popup is hidden, the More menu is open, or the compact list is
-collapsed.
+The custom-drawn popup has no child windows, so `src/window.cpp` provides an
+`IAccessible` client object through `WM_GETOBJECT`. The popup client is
+`ROLE_SYSTEM_PANE` named `tapir`, not `ROLE_SYSTEM_LIST`. Its child `Edit`
+(`ROLE_SYSTEM_TEXT`, search box) reports the current query, placeholder help,
+keyboard focusability and `Value` pattern (`IValueProvider`, not read-only;
+`SetValue` replaces the current query); `Name` remains `Search apps` /
+`Search clipboard`, `Value` carries the query, and `HelpText` shows the
+placeholder while empty.
 
-Only the result list is exposed. The search box, More menu, and details pane
-remain custom-drawn and are not part of the accessible tree.
+Its second child is `List` `Search results` (or `Clipboard history` in
+clipboard mode), `ROLE_SYSTEM_LIST`, with each result a one-based simple child
+`ROLE_SYSTEM_LISTITEM`; or `Menu` `More actions`, `ROLE_SYSTEM_MENUPOPUP`,
+with one-based `ROLE_SYSTEM_MENUITEM` children when the More menu is open.
+Never both list and menu are present. List names, result rows, subtitles and
+selection shapes are unchanged; menu-item names remain their action labels.
+Menu items expose `Invoke` only, not `ExpandCollapse`. Result-set changes
+raise reorder plus create/show alongside the existing selection events; menu
+popup start/end continue to bridge to `MenuOpened` / `MenuClosed`; focus
+returns to `Search`, not to a result row.
+
+The existing object is grown with `IAccessibleEx` (and
+`IRawElementProviderSimple`, reached through `IServiceProvider` for the UIA
+bridge); we did not add a second native provider. Stable provider runtime ids
+are tagged by node kind and index. The details pane remains custom-drawn and is
+not part of the accessible tree. The list reports no list children while the
+popup is hidden or the compact list is collapsed.
 
 ### 2. Settings can reset fields and describe local state
 
@@ -57,11 +72,17 @@ the pin marker; nothing is written to `history.dat`.
 - `first-run-hint.seen` is a config-directory file and must be documented
   alongside `config.toml`, `history.dat`, `tapir.log`, `launches.dat`, and
   `index.cache`.
-- Linking `oleacc` is a Windows system-library dependency, not a third-party
-  dependency. No timers or polling were added for accessibility events.
-- The accessible tree covers result rows only. Real screen-reader announcements,
-  high-contrast visuals, and per-monitor DPI remain manual test targets; the UIA
-  bridge and MSAA properties were verified with an independent probe.
+- Linking `oleacc` (MSAA) and `uiautomationcore` (`UiautomationCore.lib`, UIA
+  provider helpers and `IAccessibleEx`; CMake `uiautomationcore`) are Windows
+  system-library dependencies, not third-party dependencies. No timers or
+  polling were added for accessibility events. `UiaReturnRawElementProvider` is
+  answered for `WM_GETOBJECT` `UiaRootObjectId` (-25); `OBJID_CLIENT` keeps
+  returning `IAccessible` through `LresultFromObject`.
+- The accessible tree covers the search field, result list or More menu, and
+  result rows or menu items; it does not expose the details pane or Settings.
+  Real screen-reader announcements, high-contrast visuals, and per-monitor DPI
+  remain manual test targets; the UIA bridge and MSAA properties were verified
+  with an independent probe.
 - The Recent section orders by persisted launch count. `launches.dat` does not
   store a last-used timestamp, so "recently launched" is represented by
   "launched at least once" plus the count ordering. Adding recency would require

@@ -109,7 +109,7 @@ add_executable(${APP_NAME} WIN32
   ${CMAKE_CURRENT_BINARY_DIR}/app.rc
 )
 target_include_directories(${APP_NAME} PRIVATE src third_party)
-target_link_libraries(${APP_NAME} PRIVATE user32 shell32 ole32 oleaut32 oleacc shlwapi propsys shcore crypt32 advapi32 d3d11 dxgi d2d1 dwrite dwmapi dcomp gdi32 psapi dxguid)
+target_link_libraries(${APP_NAME} PRIVATE user32 shell32 ole32 oleaut32 oleacc uiautomationcore shlwapi propsys shcore crypt32 advapi32 d3d11 dxgi d2d1 dwrite dwmapi dcomp gdi32 psapi dxguid)
 target_link_options(${APP_NAME} PRIVATE /MANIFEST:NO)
 
 option(TAPIR_BUILD_TESTS "Build tapir unit tests" ON)
