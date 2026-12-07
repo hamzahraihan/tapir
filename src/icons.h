@@ -45,6 +45,12 @@ class Loader {
   // UI thread only. Converts and caches every HBITMAP the worker finished.
   void DrainReady();
 
+  // UI thread only. Enqueues shell extraction for each key that is not yet in
+  // the cache and not already queued. No I/O on the calling thread. Safe to
+  // call in a batch (keystroke storm coalesces naturally because already-queued
+  // keys are skipped).
+  void PrimeKeys(std::vector<std::wstring> keys, unsigned dpi);
+
  private:
   struct Request {
     std::wstring key;

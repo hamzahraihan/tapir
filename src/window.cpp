@@ -2500,6 +2500,24 @@ void show(AppState& app) {
     app.focused = true;
     draw(app);
     app.visible = true;
+
+    // Prefetch icons for the visible rows before the show animation completes.
+    // The worker runs off the UI thread; the top row gets the letter tile until
+    // its HBITMAP lands via kIconReadyMessage. No per-row deadline beyond the
+    // top row is enforced — rows 2..k arrive as the worker finishes them.
+    if (app.appsMode && app.gfx != nullptr && app.gfx->iconLoader &&
+        app.snapshot != nullptr) {
+        const std::size_t k = app::visibleRowCount(app);
+        std::vector<std::wstring> keys;
+        keys.reserve(k);
+        for (std::size_t i = 0; i < k; ++i) {
+            const index::App* found = app::appAtResult(app, i);
+            if (found == nullptr) continue;
+            if (found->iconKey.empty()) continue;
+            keys.push_back(found->iconKey);
+        }
+        app.gfx->iconLoader->PrimeKeys(std::move(keys), app.dpi);
+    }
     if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
     notifyAccessibleEvent(app, EVENT_OBJECT_SHOW, CHILDID_SELF);
     notifyStructureChanged(app);
