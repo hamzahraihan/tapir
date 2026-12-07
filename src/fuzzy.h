@@ -6,8 +6,6 @@
 #include <string>
 #include <string_view>
 
-#include "util/latency_probe.h"
-
 namespace tapir::fuzzy {
 
 // Matched code-unit positions are returned in a fixed array so ranking never
@@ -57,6 +55,6 @@ bool Score(const Entry& entry, std::wstring_view foldedQuery, Result& out) noexc
 // Writes at most `out.size()` results, best first, and returns the count
 // written. `foldedQuery` must be pre-folded (see `Score` above).
 std::size_t Rank(std::span<const Entry> entries, std::wstring_view foldedQuery,
-                 std::span<Result> out, MatchMarks* marks = nullptr) noexcept;
+                 std::span<Result> out) noexcept;
 
 }  // namespace tapir::fuzzy
