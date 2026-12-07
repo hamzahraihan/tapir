@@ -125,6 +125,7 @@ if(TAPIR_BUILD_TESTS)
     tests/first_run_hint.test.cpp
     tests/clipboard.test.cpp
     tests/history_codec.test.cpp
+    tests/history_store.test.cpp
     tests/hotkey.test.cpp
     tests/placement.test.cpp
     tests/config.test.cpp
@@ -158,6 +159,8 @@ if(TAPIR_BUILD_TESTS)
     src/diagnostics.cpp
     src/fuzzy.cpp
     src/history_codec.cpp
+    src/util/history_store.cpp
+    src/util/history_store.h
     src/hotkey.cpp
     src/index_cache.cpp
     src/index_cache.h
@@ -187,7 +190,7 @@ if(TAPIR_BUILD_TESTS)
   # stale fixture fails CI instead of making a capture silently render defaults.
   target_compile_definitions(tapir_tests PRIVATE
     TAPIR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(tapir_tests PRIVATE user32 advapi32)
+  target_link_libraries(tapir_tests PRIVATE user32 advapi32 crypt32)
   add_test(NAME tapir_tests COMMAND tapir_tests)
   find_program(TAPIR_POWERSHELL NAMES pwsh powershell REQUIRED)
   add_custom_target(check
