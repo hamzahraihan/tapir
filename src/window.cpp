@@ -19,7 +19,6 @@
 #include "render.h"
 #include "status_format.h"
 #include "util/details_layout.h"
-#include "util/latency_probe.h"
 #include "util/monitor_policy.h"
 #include "util/placement.h"
 #include "util/shell_notify.h"
@@ -55,7 +54,6 @@ namespace tapir::window {
 namespace {
 
 using tapir::kIndexReadyMessage;
-using tapir::kProfileMessage;
 using tapir::kStartMenuChangedMessage;
 
 bool motionAllowed(const AppState& app) noexcept;
@@ -185,14 +183,6 @@ void openConfigTarget(util::config::OpenTarget target) {
         diagnostics::append(util::config::logPath(),
                             "tray: shell could not open " + util::wideToUtf8(resolved.path) + "\n");
     }
-}
-
-std::filesystem::path probeOutputPath() {
-    std::array<wchar_t, 32768> buffer{};
-    const DWORD length = GetEnvironmentVariableW(
-        L"TAPIR_PROBE_OUT", buffer.data(), static_cast<DWORD>(buffer.size()));
-    if (length == 0 || length >= buffer.size()) return {};
-    return std::filesystem::path(buffer.data());
 }
 
 bool cursorOverTaskbar() {
@@ -474,7 +464,7 @@ void draw(AppState& app) {
 
     const std::wstring_view placeholder = app.moreMenuOpen ? L"Filter actions..."
         : app.appsMode ? L"Search apps..." : L"Search clipboard...";
-    const wchar_t glyph = app.appsMode ? static_cast<wchar_t>(0xE721) : static_cast<wchar_t>(0xE723);
+    const wchar_t glyph = app.appsMode ? static_cast<wchar_t>(0xE721) : static_cast<wchar_t>(0xE77F);
     render::PaletteView view;
     view.search.text = app.moreMenuOpen ? app.moreFilter : app.text.value();
     view.search.placeholder = placeholder;
@@ -619,7 +609,6 @@ void draw(AppState& app) {
     const bool paced = app.showAnimation.active() || app.compactAnimation.active() ||
                        app.selectionAnimation.active();
     gfx::render(*app.gfx, view, paced);
-    app.probe.finishUi();
 }
 
 // The visible half of a failure (#77). `tapir.log` keeps the machine-readable
@@ -866,7 +855,6 @@ void onContentChanged(AppState& app) {
 void onContentChangedRaw(AppState& app) {
     refreshMoreMenu(app);
     snapShow(app);
-    app.probe.markInput();
     app::refreshResults(app);
     if (app.popup == nullptr) return;
     const int target = desiredHeightDip(app);
@@ -3161,13 +3149,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app && dispatchEditing(hwnd, *app, message, wParam)) return 0;
         break;
     case WM_CHAR:
-        if (app) app->probe.begin(static_cast<unsigned>(app->text.value().size()));
         if (app) snapActive(*app);
         if (app && dispatchEditing(hwnd, *app, message, wParam)) {
-            if (app) app->probe.endKeystroke();
             return 0;
         }
-        if (app) app->probe.endKeystroke();
         break;
     case WM_MOUSEMOVE: {
         if (app) {
@@ -3278,7 +3263,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case kIndexReadyMessage:
         if (app) {
-            app->probeIndexReady = true;
             onContentChanged(*app);
         }
         return 0;
@@ -3434,54 +3418,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
         }
         return 0;
-    case kProfileMessage: {
-        if (app == nullptr) return 0;
-        // All file I/O stays in this handler, outside the WM_CHAR timed path.
-        if (wParam == 1) {
-            app->probe.enable(true);
-            app->probe.reset();
-            return 0;
-        }
-        if (wParam == 4) {
-            app->probe.reset();
-            return 0;
-        }
-        const std::filesystem::path out = probeOutputPath();
-        if (out.empty()) return 0;
-        if (wParam == 2) {
-            std::ofstream dump(out, std::ios::binary | std::ios::trunc);
-            if (dump) {
-                dump << "queryLen\tpublishedQueryLen\tentries\tresults\tioCalls"
-                        "\tinputUs\tmatchDoneUs\tsortDoneUs\tuiDoneUs\tvalid\n";
-                for (const auto& sample : app->probe.samples) {
-                    if (!sample.valid) continue;
-                    dump << sample.queryLen << '\t' << sample.publishedQueryLen << '\t'
-                         << sample.entries << '\t' << sample.results << '\t'
-                         << sample.ioCalls << '\t' << sample.inputUs << '\t'
-                         << sample.matchDoneUs << '\t' << sample.sortDoneUs << '\t'
-                         << sample.uiDoneUs << '\t' << 1 << '\n';
-                }
-            }
-            app->probe.enable(false);
-            return 0;
-        }
-        if (wParam == 3) {
-            const std::filesystem::path status(out.wstring() + L".status");
-            std::ofstream dump(status, std::ios::binary | std::ios::trunc);
-            if (dump) {
-                dump << "indexReady=" << (app->probeIndexReady ? 1 : 0) << '\n'
-                     << "indexEntries="
-                     << (app->snapshot != nullptr ? app->snapshot->entries.size() : 0)
-                     << '\n'
-                     << "results=" << app->resultCount << '\n'
-                     << "publishedQueryLen=" << app->text.value().size() << '\n'
-                     << "ioCalls=" << g_probeIoCalls.load(std::memory_order_relaxed)
-                     << '\n';
-            }
-            return 0;
-        }
-        return 0;
-    }
     default:
         break;
     }
