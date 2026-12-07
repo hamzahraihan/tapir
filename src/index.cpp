@@ -491,6 +491,12 @@ bool Index::Ready() const {
   return snapshot_ != nullptr;
 }
 
+std::optional<std::chrono::steady_clock::duration> Index::SnapshotAge() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!lastPublish_.has_value()) return std::nullopt;
+  return std::chrono::steady_clock::now() - *lastPublish_;
+}
+
 void Index::Start(const tapir::Settings& settings, HWND notifyWindow,
                   unsigned int notifyMessage) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -535,12 +541,18 @@ void Index::Refresh(const tapir::Settings& settings, HWND notifyWindow,
     refreshNotifyWindow_ = notifyWindow;
     refreshNotifyMessage_ = notifyMessage;
     refreshFeedback_ = feedback;
-    {
+    refreshPending_ = true;
+    // Bumping the generation throws the worker's in-flight build away. That is
+    // the right call when a newer request supersedes an older one, but not for
+    // the notification path: an install burst arrives mid-build and would make
+    // the worker restart from scratch on every message. While a build is
+    // running, only set the pending flag so the worker publishes the current
+    // snapshot and then runs once more.
+    if (!refreshBuilding_) {
       std::lock_guard<std::mutex> guard(mutex_);
       ++generation_;
       refreshGeneration_ = generation_;
     }
-    refreshPending_ = true;
     if (!refreshWorker_.joinable()) {
       refreshWorker_ = std::thread([this] { RefreshWorker(); });
     }
@@ -566,6 +578,7 @@ void Index::RefreshWorker() {
       tableCopy = launchTable_;
       generation = refreshGeneration_;
     }
+    refreshBuilding_ = true;
     lock.unlock();
     ConfigDir();
     std::shared_ptr<const Snapshot> built = BuildSnapshot(settings, tableCopy);
@@ -579,6 +592,7 @@ void Index::RefreshWorker() {
       }
     }
     lock.lock();
+    refreshBuilding_ = false;
   }
 }
 
@@ -597,6 +611,7 @@ bool Index::Publish(std::shared_ptr<const Snapshot> built, std::uint64_t generat
     std::lock_guard<std::mutex> guard(mutex_);
     if (generation != generation_) return false;
     snapshot_ = std::move(built);
+    lastPublish_ = std::chrono::steady_clock::now();
   }
   return true;
 }

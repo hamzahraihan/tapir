@@ -37,6 +37,10 @@ inline constexpr unsigned int kIndexReadyMessage = WM_APP + 1;
 inline constexpr unsigned int kSettingsChangedMessage = WM_APP + 2;
 inline constexpr UINT kProfileMessage = WM_APP + 5;
 inline constexpr unsigned int kStartMenuChangedMessage = WM_APP + 7;
+// SHChangeNotifyRegister delivery message for the shell:AppsFolder PIDL
+// (see docs/research/appsfolder-notifications.md); every message means the
+// folder view is dirty, so it schedules one debounced re-enumeration.
+inline constexpr unsigned int kAppsFolderChangedMessage = WM_APP + 8;
 
 struct AppState {
     ~AppState();
@@ -73,6 +77,16 @@ struct AppState {
     std::unique_ptr<index::Index> appIndex;
     std::unique_ptr<util::StartMenuWatcher> startMenuWatcher;
     bool indexRebuildTimerActive = false;
+    // SHChangeNotifyRegister id for shell:AppsFolder, 0 when unavailable.
+    ULONG appsFolderNotifyId = 0;
+    // RegisterWindowMessageW(L"TaskbarCreated"); 0 when the broadcast is
+    // unavailable. Explorer sends it after a restart, which drops both the shell
+    // notification registration and the tray icon.
+    UINT taskbarCreatedMessage = 0;
+    // Started at the first notification of a burst; used to cap how long further
+    // notifications may keep restarting the rebuild timer.
+    std::uint64_t appsFolderBurstStartTick = 0;
+    bool appsFolderBurstActive = false;
     std::shared_ptr<const index::Snapshot> snapshot;
     std::unique_ptr<clipboard::History> clipboard;
     std::uint64_t clipboardRevision = 0;

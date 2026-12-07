@@ -22,6 +22,7 @@
 #include "util/latency_probe.h"
 #include "util/monitor_policy.h"
 #include "util/placement.h"
+#include "util/shell_notify.h"
 #include "util/startup.h"
 
 #include <oleacc.h>
@@ -725,6 +726,44 @@ bool moreTargetIsPackaged(const AppState& app) {
     // path and cannot be elevated.
     return target == nullptr ||
            target->aumid.find(L'!') != std::wstring::npos;
+}
+
+// Everything that wants a re-enumerated app index funnels through this timer, so
+// a burst of triggers collapses into one build. The Start-menu watcher and the
+// shell:AppsFolder notification path use different delays; whichever fires
+// first arms the timer, and a later trigger may only push it back while the
+// burst cap allows (see indexwatch::appsFolderDebounceDelayMs).
+void scheduleIndexRebuild(AppState& app, UINT delayMs) {
+    if (app.popup == nullptr) return;
+    if (delayMs == 0) {
+        // Burst cap reached: let the already-armed timer fire instead of
+        // restarting it, and let a running build finish.
+        if (app.indexRebuildTimerActive) return;
+        delayMs = 1;
+    }
+    KillTimer(app.popup, kIndexRebuildTimerId);
+    if (SetTimer(app.popup, kIndexRebuildTimerId, delayMs, nullptr) != 0) {
+        app.indexRebuildTimerActive = true;
+    } else {
+        // No timer available: refresh right away rather than losing the change.
+        app.indexRebuildTimerActive = false;
+        if (!app.demoMode && app.appIndex != nullptr) {
+            app.appIndex->Refresh(app.settings, app.popup, kIndexReadyMessage);
+        }
+    }
+}
+
+// Called from the shell:AppsFolder notification handler. The first trigger of a
+// burst opens the window; later ones may only extend it up to the cap.
+void scheduleAppsFolderRebuild(AppState& app) {
+    const std::uint64_t now = GetTickCount64();
+    if (!app.appsFolderBurstActive) {
+        app.appsFolderBurstActive = true;
+        app.appsFolderBurstStartTick = now;
+    }
+    const std::uint64_t elapsed = now - app.appsFolderBurstStartTick;
+    scheduleIndexRebuild(app,
+                         tapir::indexwatch::appsFolderDebounceDelayMs(elapsed));
 }
 
 void refreshMoreMenu(AppState& app) {
@@ -1957,6 +1996,25 @@ bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
 LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     AppState* app = stateFromHwnd(hwnd);
 
+    // TaskbarCreated arrives as a registered message, so it cannot be a case
+    // label. Explorer's restart drops both the shell:AppsFolder registration and
+    // the tray icon: re-register and put the icon back.
+    if (app != nullptr && app->taskbarCreatedMessage != 0 &&
+        message == app->taskbarCreatedMessage) {
+        if (!app->demoMode) {
+            tapir::util::unregisterAppsFolderNotifications(app->appsFolderNotifyId);
+            app->appsFolderNotifyId = tapir::util::registerAppsFolderNotifications(
+                hwnd, tapir::kAppsFolderChangedMessage);
+            const HICON icon =
+                LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kIconResourceId));
+            if (!tray::create(hwnd, icon)) {
+                diagnostics::append(util::config::logPath(),
+                                    "tray icon registration failed after explorer restart");
+            }
+        }
+        return 0;
+    }
+
     switch (message) {
     case WM_CREATE: {
         const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
@@ -2098,6 +2156,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         else if (app && wParam == kIndexRebuildTimerId) {
             KillTimer(hwnd, kIndexRebuildTimerId);
             app->indexRebuildTimerActive = false;
+            app->appsFolderBurstActive = false;
             if (!app->demoMode && app->appIndex != nullptr) {
                 app->appIndex->Refresh(app->settings, app->popup, kIndexReadyMessage);
             }
@@ -2111,10 +2170,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case kStartMenuChangedMessage:
         if (app && !app->demoMode && app->popup != nullptr) {
-            KillTimer(hwnd, kIndexRebuildTimerId);
-            SetTimer(hwnd, kIndexRebuildTimerId,
-                     tapir::indexwatch::kIndexRebuildDebounceMs, nullptr);
-            app->indexRebuildTimerActive = true;
+            scheduleIndexRebuild(*app, tapir::indexwatch::kIndexRebuildDebounceMs);
+        }
+        return 0;
+    case kAppsFolderChangedMessage:
+        // Every notification means "shell:AppsFolder is dirty"; the PIDLs are
+        // ignored and the project already has a full rebuild that coalesces.
+        if (app && !app->demoMode && app->popup != nullptr) {
+            tapir::util::acknowledgeAppsFolderChange(wParam, lParam);
+            scheduleAppsFolderRebuild(*app);
         }
         return 0;
     case kIndexReadyMessage:
@@ -2365,6 +2429,11 @@ bool create(AppState& app, unsigned dpi) {
             diagnostics::append(util::config::logPath(), "tray icon registration failed");
         }
         tray::setAnimationsChecked(app.settings.general.animations);
+        // The registration is brokered by the shell process, so Explorer's
+        // restart drops it; the TaskbarCreated handler re-registers.
+        app.taskbarCreatedMessage = RegisterWindowMessageW(L"TaskbarCreated");
+        app.appsFolderNotifyId = tapir::util::registerAppsFolderNotifications(
+            app.popup, tapir::kAppsFolderChangedMessage);
     }
     ShowWindow(app.popup, SW_HIDE);
     return true;
@@ -2377,7 +2446,11 @@ void destroy(AppState& app) {
     app.showAnimation.reset();
     app.compactAnimation.reset();
     settings::close();
-    if (!app.demoMode) tray::destroy();
+    if (!app.demoMode) {
+        tapir::util::unregisterAppsFolderNotifications(app.appsFolderNotifyId);
+        app.appsFolderNotifyId = 0;
+        tray::destroy();
+    }
     // Drop the provider's own reference. Clients that still hold a marshaled
     // reference keep it alive until they release it.
     if (g_accessibleRoot != nullptr) {
@@ -2431,6 +2504,26 @@ void show(AppState& app) {
     notifyAccessibleEvent(app, EVENT_OBJECT_SHOW, CHILDID_SELF);
     notifyStructureChanged(app);
     notifyAccessibleFocus(app);
+
+    // Packaged (MSIX) installs are not reliably reported by shell notifications
+    // (docs/research/appsfolder-notifications.md section 5), so the index can go
+    // stale without any trigger. Refresh after the first frame is up: the cached
+    // snapshot already drew, and kIndexReadyMessage repaints when the build lands.
+    // Packaged (MSIX) installs are not reliably reported by shell notifications
+    // (docs/research/appsfolder-notifications.md section 5), so the index can go
+    // stale without any trigger. Refresh after the first frame is up: the cached
+    // snapshot already drew, and kIndexReadyMessage repaints when the build lands.
+    if (!app.demoMode && app.appIndex != nullptr && !app.indexRebuildTimerActive) {
+        const auto age = app.appIndex->SnapshotAge();
+        const std::uint64_t ageSeconds =
+            age.has_value()
+                ? static_cast<std::uint64_t>(
+                      std::chrono::duration_cast<std::chrono::seconds>(*age).count())
+                : UINT64_MAX;
+        if (tapir::indexwatch::snapshotIsStale(ageSeconds)) {
+            app.appIndex->Refresh(app.settings, app.popup, kIndexReadyMessage);
+        }
+    }
 }
 
 void hide(AppState& app) {
