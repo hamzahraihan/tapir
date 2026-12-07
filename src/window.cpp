@@ -26,6 +26,10 @@
 #include "util/startup.h"
 
 #include <oleacc.h>
+#include <ole2.h>
+#include <uiautomationcore.h>
+#include <uiautomationclient.h>
+#include <uiautomationcoreapi.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
 #include <shellapi.h>
@@ -34,6 +38,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -56,6 +61,35 @@ using tapir::kStartMenuChangedMessage;
 bool motionAllowed(const AppState& app) noexcept;
 void snapShow(AppState& app);
 
+// Accessibility node kinds and the focus-model switch (uia-search-menu.md §4-§7).
+// Declared before the event helpers so they can name nodes; the concrete
+// AccessibleNode class is defined further down, after the layout helpers it
+// reuses.
+enum class Node { Root = 0, Search = 1, Results = 2, Row = 3, Menu = 4, MenuItem = 5 };
+
+// Root child slots: 1 = Search, 2 = Results (list) or Menu.
+constexpr long kRootChildSearch = 1;
+constexpr long kRootChildSecond = 2;
+
+struct FocusTarget {
+    Node kind = Node::Search;
+    std::size_t index = 0;
+};
+
+// Option A: the Edit owns UIA focus in every state (uia-search-menu.md §7).
+// Switching to option B is a one-line change here: return the highlighted
+// Row/MenuItem instead of Search.
+FocusTarget uiaFocusTarget(const AppState& app) noexcept {
+    (void)app;
+    return {Node::Search, 0};
+}
+
+// Demo-only probe triggers (tools/probe-uia.ps1). They open and close the
+// transient More menu by message so UIA verification does not need to
+// simulate Ctrl+K through the keyboard hook. Guarded by demoMode in wndProc.
+constexpr UINT kProbeMenuOpenMessage = WM_APP + 41;
+constexpr UINT kProbeMenuCloseMessage = WM_APP + 42;
+
 AppState* stateFromHwnd(HWND hwnd) {
     return reinterpret_cast<AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 }
@@ -66,40 +100,64 @@ std::wstring_view appSubtitle(const index::App& app) noexcept {
     return app.shortLabel;
 }
 
-// Child IDs for the result list are one-based result indices, so a row keeps
-// the same ID regardless of how many rows are scrolled into view.
-long selectedChildId(const AppState& app) noexcept {
-    if (popup::accessibleRowCount(
-            popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value()),
-            app.moreMenuOpen, app.resultCount) == 0) {
-        return CHILDID_SELF;
-    }
-    if (!popup::resultRowInViewport(app.selected, app.scrollOffset,
-                                    app::visibleRowCount(app))) {
-        return CHILDID_SELF;
-    }
-    return static_cast<long>(app.selected + 1);
-}
-
 void notifyAccessibleEvent(AppState& app, DWORD event, long childId) noexcept {
     if (!app.visible || app.popup == nullptr) return;
     ::NotifyWinEvent(event, app.popup, OBJID_CLIENT, childId);
 }
 
+// Result-set changes. `EVENT_OBJECT_REORDER` has no UIA equivalent, so a
+// CREATE and a SHOW ride alongside it: the proxy maps both to StructureChanged
+// on the element, and a client holding a stale row element re-queries cleanly
+// (uia-search-menu.md §6, §9.4).
 void notifyStructureChanged(AppState& app) noexcept {
-    notifyAccessibleEvent(app, EVENT_OBJECT_REORDER, CHILDID_SELF);
+    if (app.moreMenuOpen) {
+        notifyAccessibleEvent(app, EVENT_OBJECT_REORDER, 2);
+        notifyAccessibleEvent(app, EVENT_OBJECT_CREATE, 2);
+        notifyAccessibleEvent(app, EVENT_OBJECT_SHOW, 2);
+        return;
+    }
+    const long slot = 2;
+    notifyAccessibleEvent(app, EVENT_OBJECT_REORDER, slot);
+    notifyAccessibleEvent(app, EVENT_OBJECT_CREATE, slot);
+    notifyAccessibleEvent(app, EVENT_OBJECT_SHOW, slot);
 }
 
+// Option A: the Edit owns UIA focus in every state, so FOCUS events target
+// root child 1 (the search node), never a row (uia-search-menu.md §6-§7).
 void notifyAccessibleFocus(AppState& app) noexcept {
-    notifyAccessibleEvent(app, EVENT_OBJECT_FOCUS, selectedChildId(app));
+    notifyAccessibleEvent(app, EVENT_OBJECT_FOCUS, 1);
 }
+
+// Selection events reach nested elements (rows / menu items) that are not
+// direct children of the client object, so NotifyWinEvent's child id cannot
+// name them. Raise UIA's SelectionItem_ElementSelected on the concrete
+// provider instead; the proxy dedupes it with the MSAA event. Implemented
+// after AccessibleNode is declared below.
+void notifySelectionEvent(AppState& app, Node kind, std::size_t index) noexcept;
 
 void notifyAccessibleSelection(AppState& app) noexcept {
-    const long child = selectedChildId(app);
-    if (child == CHILDID_SELF) return;
-    notifyAccessibleEvent(app, EVENT_OBJECT_SELECTION, child);
-    notifyAccessibleEvent(app, EVENT_OBJECT_FOCUS, child);
+    if (app.moreMenuOpen) {
+        if (app.moreSelected < app.moreCount) {
+            notifySelectionEvent(app, Node::MenuItem, app.moreSelected);
+        }
+        return;
+    }
+    const std::size_t visible = app::visibleRowCount(app);
+    if (app.selected >= app.resultCount || app.selected >= visible) return;
+    notifySelectionEvent(app, Node::Row, app.selected);
 }
+
+void notifyMenuItemSelected(AppState& app) noexcept {
+    if (app.moreSelected < app.moreCount) {
+        notifySelectionEvent(app, Node::MenuItem, app.moreSelected);
+    }
+}
+
+// The open/close boundary of the transient menu. The MSAA-UIA proxy forwards
+// these to MenuOpened/MenuClosed, which is the only documented way a
+// custom-drawn menu announces an "opened" edge (uia-search-menu.md §3).
+void notifyMenuOpened(AppState& app) noexcept;
+void notifyMenuClosed(AppState& app) noexcept;
 
 // Opens a config target with its default handler. Missing targets never reach
 // the shell: they produce a reason-only log line instead of an error dialog.
@@ -781,23 +839,35 @@ void openMoreMenu(AppState& app) {
     app.moreSelected = 0;
     app.hoveredRow = -1;
     refreshMoreMenu(app);
-    // A painted popup has no HMENU to raise the system menu events, so raise
-    // them from the client object. The MSAA-UIA proxy forwards these as
-    // MenuOpened/MenuClosed, which gives screen readers an audible boundary.
-    notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPSTART, CHILDID_SELF);
+    // A painted popup has no HMENU to raise the system menu events. Raise
+    // the UIA event on the Menu element and the MSAA menu-popup pair from
+    // client child 2, then the structure change and the first item's
+    // selection (uia-search-menu.md §6):
+    //
+    //   REORDER(CREATE/SHOW) -> MenuOpened -> Selection(item 1)
+    if (app.popup != nullptr) draw(app); // mutate -> draw -> notify
     notifyStructureChanged(app);
+    notifyMenuOpened(app);
+    notifyMenuItemSelected(app);
 }
 
+void onContentChangedRaw(AppState& app);
+
 void onContentChanged(AppState& app) {
-    refreshMoreMenu(app);
-    snapShow(app);
-    app.probe.markInput();
     const std::uint64_t beforeRevision = app.resultsRevision;
-    app::refreshResults(app);
+    onContentChangedRaw(app);
+    // Events are raised only after the query/result mutation has been rendered.
     if (app.resultsRevision != beforeRevision) {
         notifyStructureChanged(app);
         notifyAccessibleSelection(app);
     }
+}
+
+void onContentChangedRaw(AppState& app) {
+    refreshMoreMenu(app);
+    snapShow(app);
+    app.probe.markInput();
+    app::refreshResults(app);
     if (app.popup == nullptr) return;
     const int target = desiredHeightDip(app);
     const int current = currentHeightDip(app);
@@ -1378,6 +1448,19 @@ HRESULT setBstr(BSTR* out, std::wstring_view text) {
     return *out != nullptr ? S_OK : E_OUTOFMEMORY;
 }
 
+// BSTR variant property value.
+HRESULT setBstrV(VARIANT* out, std::wstring_view text) {
+    if (out == nullptr) return E_INVALIDARG;
+    BSTR bstr = SysAllocStringLen(text.data(), static_cast<UINT>(text.size()));
+    if (bstr == nullptr) return E_OUTOFMEMORY;
+    out->vt = VT_BSTR;
+    out->bstrVal = bstr;
+    return S_OK;
+}
+
+// Forward: menu-item default actions actually execute the command.
+void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action);
+
 bool isSelfChild(const VARIANT& var) noexcept {
     return var.vt == VT_I4 && var.lVal == CHILDID_SELF;
 }
@@ -1388,20 +1471,118 @@ bool childIdFromVariant(const VARIANT& var, long* id) noexcept {
     return true;
 }
 
-// Minimal MSAA provider for the custom-drawn results. The popup has no child
-// HWNDs, so the client object is the list and each result index is a simple
-// (one-based) child. UIA's MSAA bridge turns ROLE_SYSTEM_LIST/LISTITEM plus
-// STATE_SYSTEM_SELECTED into list items with selection state.
-class AccessibleRoot final
-    : public Microsoft::WRL::RuntimeClass<
-          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IAccessible> {
+// Accessibility provider for the custom-drawn popup. The popup has no child
+// HWNDs, so the whole UI is one custom tree rooted at the client object
+// (ADR-0003 §1, docs/research/uia-search-menu.md):
+//
+//   Pane "tapir"                  ROLE_SYSTEM_PANE
+//   ├─ Edit "Search apps"         ROLE_SYSTEM_TEXT, Value pattern, child 1
+//   ├─ List "Search results"      ROLE_SYSTEM_LIST (child 2 while the list shows)
+//   │  └─ ListItem "Visual Studio Code"   ROLE_SYSTEM_LISTITEM, simple children
+//   └─ Menu "More actions"        ROLE_SYSTEM_MENUPOPUP (child 2 while the menu is open)
+//      └─ MenuItem "Open"         ROLE_SYSTEM_MENUITEM, Invoke only
+//
+// Every node is the same AccessibleNode class, parameterised by `kind_`. Real
+// objects (Root, Search, Results/Menu) are handed out from `get_accChild`;
+// rows and menu items stay MSAA simple children and are reached through
+// `IAccessibleEx::GetObjectForChild`. `IAccessibleEx` is exposed through
+// `IServiceProvider::QueryService` (clients cannot rely on QueryInterface for
+// it). `IRawElementProviderSimple`, `IRawElementProviderFragment(+Root)`, and
+// conditional `IValueProvider`, `IInvokeProvider`, `ISelectionItemProvider`,
+// `ISelectionProvider` carry UIA properties, patterns and navigation.
+//
+// The MSAA-UIA proxy builds the element tree from the IAccessible hierarchy,
+// so the baseline tree must stay consistent: every child is reachable from
+// its parent and `get_accParent` points back to it.
+// Node, FocusTarget, kRootChildSearch/kRootChildSecond and uiaFocusTarget are
+// declared at the top of the anonymous namespace (before the event helpers).
+
+class AccessibleNode final
+    : public IAccessible,
+      public IServiceProvider,
+      public IAccessibleEx,
+      public IRawElementProviderSimple,
+      // Raw element providers expose children through Fragment navigation;
+      // IAccessibleEx alone only upgrades an MSAA-bridge tree. Every node in
+      // the painted popup is one in-process fragment under one window root.
+      public IRawElementProviderFragment,
+      public IRawElementProviderFragmentRoot,
+      public IValueProvider,
+      public IInvokeProvider,
+      public ISelectionItemProvider,
+      public ISelectionProvider,
+      // Free-threaded marshaler: LresultFromObject marshals this object to an
+      // out-of-process client; FtmBase supplies IMarshal + IAgileObject. WRL
+      // RuntimeClass<ClassicCom> would add the same base; this class is
+      // hand-rolled COM, so inherit it directly.
+      public Microsoft::WRL::FtmBase {
 public:
-    explicit AccessibleRoot(AppState& app) noexcept : app_(app) {}
+    AccessibleNode(AppState& app, Node kind, std::size_t index) noexcept
+        : app_(app), kind_(kind), index_(index) {}
 
-    AccessibleRoot(const AccessibleRoot&) = delete;
-    AccessibleRoot& operator=(const AccessibleRoot&) = delete;
+    AccessibleNode(const AccessibleNode&) = delete;
+    AccessibleNode& operator=(const AccessibleNode&) = delete;
 
-    ~AccessibleRoot() = default;
+    // IUnknown (one implementation serves every inherited vtable slot)
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+        if (ppvObject == nullptr) return E_POINTER;
+        *ppvObject = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown)) {
+            *ppvObject = static_cast<IUnknown*>(static_cast<IAccessible*>(this));
+        } else if (IsEqualIID(riid, IID_IDispatch)) {
+            *ppvObject = static_cast<IDispatch*>(this);
+        } else if (IsEqualIID(riid, IID_IAccessible)) {
+            *ppvObject = static_cast<IAccessible*>(this);
+        } else if (IsEqualIID(riid, IID_IServiceProvider)) {
+            *ppvObject = static_cast<IServiceProvider*>(this);
+        } else if (IsEqualIID(riid, IID_IAccessibleEx)) {
+            *ppvObject = static_cast<IAccessibleEx*>(this);
+        } else if (IsEqualIID(riid, IID_IRawElementProviderSimple)) {
+            *ppvObject = static_cast<IRawElementProviderSimple*>(this);
+        } else if (IsEqualIID(riid, IID_IRawElementProviderFragment)) {
+            *ppvObject = static_cast<IRawElementProviderFragment*>(this);
+        } else if (IsEqualIID(riid, IID_IRawElementProviderFragmentRoot)) {
+            *ppvObject = static_cast<IRawElementProviderFragmentRoot*>(this);
+        } else if (IsEqualIID(riid, IID_IValueProvider) && kind_ == Node::Search) {
+            *ppvObject = static_cast<IValueProvider*>(this);
+        } else if (IsEqualIID(riid, IID_IInvokeProvider) &&
+                   (kind_ == Node::Row || kind_ == Node::MenuItem)) {
+            *ppvObject = static_cast<IInvokeProvider*>(this);
+        } else if (IsEqualIID(riid, IID_ISelectionItemProvider) && kind_ == Node::Row) {
+            *ppvObject = static_cast<ISelectionItemProvider*>(this);
+        } else if (IsEqualIID(riid, IID_ISelectionProvider) && kind_ == Node::Results) {
+            *ppvObject = static_cast<ISelectionProvider*>(this);
+        } else if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
+            // FtmBase implements IMarshal (free-threaded marshaler) +
+            // IAgileObject; it does not implement QueryInterface itself.
+            void* pv = nullptr;
+            if (FtmBase::CanCastTo(riid, &pv)) {
+                *ppvObject = pv;
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
+        } else {
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(std::atomic_fetch_add(&refCount_, 1) + 1);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG refs = static_cast<ULONG>(std::atomic_fetch_sub(&refCount_, 1) - 1);
+        if (refs == 0) {
+            delete this;
+            return 0;
+        }
+        return refs;
+    }
+
+    // IMarshal: provided by Microsoft::WRL::FtmBase.
 
     // IDispatch (accessibility clients use IAccessible directly)
     HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* pctinfo) override {
@@ -1419,15 +1600,22 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Invoke(DISPID, REFIID, LCID, WORD, DISPPARAMS*, VARIANT*,
-                                     EXCEPINFO*, UINT*) override {
+                                      EXCEPINFO*, UINT*) override {
         return E_NOTIMPL;
     }
 
-    // IAccessible
+    // IAccessible -----------------------------------------------------------
+    // acc* calls are relative to this node; child ids are the node's own
+    // simple-child ids (one-based rows / menu items), never the parent's.
     HRESULT STDMETHODCALLTYPE get_accParent(IDispatch** ppdispParent) override {
         if (ppdispParent == nullptr) return E_INVALIDARG;
-        *ppdispParent = nullptr;
-        return S_FALSE;
+        if (parent_ == nullptr) {
+            *ppdispParent = nullptr;
+            return S_FALSE;
+        }
+        *ppdispParent = static_cast<IDispatch*>(static_cast<IAccessible*>(parent_));
+        (*ppdispParent)->AddRef();
+        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE get_accChildCount(long* pcountChildren) override {
@@ -1439,55 +1627,51 @@ public:
     HRESULT STDMETHODCALLTYPE get_accChild(VARIANT varChild, IDispatch** ppdispChild) override {
         if (ppdispChild == nullptr) return E_INVALIDARG;
         *ppdispChild = nullptr;
+        if (kind_ != Node::Root) return S_FALSE; // rows/items are simple children
         long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return S_FALSE;
-        // Results are simple children, not separate IDispatch objects.
-        return S_FALSE;
+        if (!childIdFromVariant(varChild, &id) || !validRootChild(id)) return S_FALSE;
+        AccessibleNode* child = childObject(id);
+        if (child == nullptr) return S_FALSE;
+        *ppdispChild = static_cast<IDispatch*>(static_cast<IAccessible*>(child));
+        (*ppdispChild)->AddRef();
+        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE get_accName(VARIANT varChild, BSTR* pszName) override {
         if (pszName == nullptr) return E_INVALIDARG;
         *pszName = nullptr;
-        if (isSelfChild(varChild)) {
-            if (app_.moreMenuOpen) return setBstr(pszName, L"More actions");
-            return setBstr(pszName, app_.appsMode ? L"Search results" : L"Clipboard history");
-        }
-        long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        if (app_.moreMenuOpen) {
-            return setBstr(pszName, app_.moreItems[id - 1].label);
-        }
-        const std::wstring_view title = resultTitle(app_, static_cast<std::size_t>(id - 1));
-        return setBstr(pszName, title.empty() ? std::wstring_view(L"(empty)") : title);
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        return setBstr(pszName, target->nameText());
     }
 
-    HRESULT STDMETHODCALLTYPE get_accValue(VARIANT, BSTR* pszValue) override {
+    HRESULT STDMETHODCALLTYPE get_accValue(VARIANT varChild, BSTR* pszValue) override {
         if (pszValue == nullptr) return E_INVALIDARG;
-        return setBstr(pszValue, L"");
+        *pszValue = nullptr;
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        if (target->kind_ != Node::Search) return setBstr(pszValue, std::wstring_view{});
+        return setBstr(pszValue, target->valueText());
     }
 
+    // accDescription has no UIA mapping (uia-search-menu.md §1); legacy MSAA
+    // reads HelpText / accHelp. Keep a faithful duplicate for old clients.
     HRESULT STDMETHODCALLTYPE get_accDescription(VARIANT varChild,
-                                                 BSTR* pszDescription) override {
+                                                  BSTR* pszDescription) override {
         if (pszDescription == nullptr) return E_INVALIDARG;
         *pszDescription = nullptr;
-        if (isSelfChild(varChild)) return setBstr(pszDescription, app_.statusText);
-        long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        if (app_.moreMenuOpen) return setBstr(pszDescription, L"");
-        return setBstr(pszDescription, resultSubtitle(app_, static_cast<std::size_t>(id - 1)));
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        return setBstr(pszDescription, target->descriptionText());
     }
 
     HRESULT STDMETHODCALLTYPE get_accRole(VARIANT varChild, VARIANT* pvarRole) override {
         if (pvarRole == nullptr) return E_INVALIDARG;
         VariantInit(pvarRole);
         pvarRole->vt = VT_I4;
-        if (isSelfChild(varChild)) {
-            pvarRole->lVal = app_.moreMenuOpen ? ROLE_SYSTEM_MENUPOPUP : ROLE_SYSTEM_LIST;
-            return S_OK;
-        }
-        long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        pvarRole->lVal = app_.moreMenuOpen ? ROLE_SYSTEM_MENUITEM : ROLE_SYSTEM_LISTITEM;
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        pvarRole->lVal = target->msaaRole();
         return S_OK;
     }
 
@@ -1495,113 +1679,103 @@ public:
         if (pvarState == nullptr) return E_INVALIDARG;
         VariantInit(pvarState);
         pvarState->vt = VT_I4;
-        if (isSelfChild(varChild)) {
-            pvarState->lVal = STATE_SYSTEM_FOCUSABLE |
-                              (app_.focused ? STATE_SYSTEM_FOCUSED : 0);
-            return S_OK;
-        }
-        long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        const std::size_t index = static_cast<std::size_t>(id - 1);
-        if (app_.moreMenuOpen) {
-            LONG menuState = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_SELECTABLE;
-            if (index == app_.moreSelected) {
-                menuState |= STATE_SYSTEM_SELECTED;
-                if (app_.focused) menuState |= STATE_SYSTEM_FOCUSED;
-            }
-            pvarState->lVal = menuState;
-            return S_OK;
-        }
-        LONG state = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_SELECTABLE;
-        if (index == app_.selected) state |= STATE_SYSTEM_SELECTED;
-        if (index == app_.selected && app_.focused) state |= STATE_SYSTEM_FOCUSED;
-        if (!rowVisibleInViewport(app_, index)) state |= STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN;
-        pvarState->lVal = state;
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        pvarState->lVal = target->nodeState();
         return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE get_accHelp(VARIANT varChild, BSTR* pszHelp) override {
         if (pszHelp == nullptr) return E_INVALIDARG;
         *pszHelp = nullptr;
-        if (isSelfChild(varChild)) return setBstr(pszHelp, L"");
-        long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        if (app_.moreMenuOpen) return setBstr(pszHelp, L"");
-        return setBstr(pszHelp, resultSubtitle(app_, static_cast<std::size_t>(id - 1)));
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        return setBstr(pszHelp, target->helpText());
     }
 
-    HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR* pszHelpFile, VARIANT, long* pidTopic) override {
+    HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR* pszHelpFile, VARIANT,
+                                                long* pidTopic) override {
         if (pszHelpFile != nullptr) *pszHelpFile = nullptr;
         if (pidTopic != nullptr) *pidTopic = 0;
         return S_FALSE;
     }
 
-    HRESULT STDMETHODCALLTYPE get_accKeyboardShortcut(VARIANT varChild,
-                                                      BSTR* pszKeyboardShortcut) override {
+    HRESULT STDMETHODCALLTYPE get_accKeyboardShortcut(VARIANT,
+                                                       BSTR* pszKeyboardShortcut) override {
         if (pszKeyboardShortcut == nullptr) return E_INVALIDARG;
         *pszKeyboardShortcut = nullptr;
-        if (isSelfChild(varChild)) return setBstr(pszKeyboardShortcut, L"");
-        long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        return setBstr(pszKeyboardShortcut, L"");
+        if (kind_ == Node::Menu) return setBstr(pszKeyboardShortcut, L"Ctrl+K");
+        return setBstr(pszKeyboardShortcut, std::wstring_view{});
     }
 
     HRESULT STDMETHODCALLTYPE get_accFocus(VARIANT* pvarChild) override {
         if (pvarChild == nullptr) return E_INVALIDARG;
         VariantInit(pvarChild);
         if (!app_.focused) return S_FALSE;
-        pvarChild->vt = VT_I4;
-        pvarChild->lVal = selectedChildId(app_);
-        return S_OK;
+        const FocusTarget target = uiaFocusTarget(app_);
+        if (focusTargetIsNode(target)) {
+            pvarChild->vt = VT_I4;
+            pvarChild->lVal = CHILDID_SELF;
+            return S_OK;
+        }
+        if (kind_ == Node::Root && target.kind == Node::Search) {
+            pvarChild->vt = VT_I4;
+            pvarChild->lVal = kRootChildSearch;
+            return S_OK;
+        }
+        return S_FALSE;
     }
 
     HRESULT STDMETHODCALLTYPE get_accSelection(VARIANT* pvarChildren) override {
         if (pvarChildren == nullptr) return E_INVALIDARG;
         VariantInit(pvarChildren);
-        if (rowCount() == 0) return S_FALSE;
-        const long child = selectedChildId(app_);
-        if (child == CHILDID_SELF) return S_FALSE;
+        if (childCount() == 0) return S_FALSE;
+        const long child = selectionChildId();
+        if (child == 0) return S_FALSE;
         pvarChildren->vt = VT_I4;
         pvarChildren->lVal = child;
         return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE get_accDefaultAction(VARIANT varChild,
-                                                   BSTR* pszDefaultAction) override {
+                                                    BSTR* pszDefaultAction) override {
         if (pszDefaultAction == nullptr) return E_INVALIDARG;
         *pszDefaultAction = nullptr;
-        if (isSelfChild(varChild)) return S_FALSE;
-        long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        if (app_.moreMenuOpen) return setBstr(pszDefaultAction, L"Invoke");
-        return setBstr(pszDefaultAction, app_.appsMode ? L"Open" : L"Paste");
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        const wchar_t* action = target->defaultActionText();
+        if (action == nullptr || action[0] == L'\0') return S_FALSE;
+        return setBstr(pszDefaultAction, action);
     }
 
     HRESULT STDMETHODCALLTYPE accSelect(long flagsSelect, VARIANT varChild) override {
-        if (isSelfChild(varChild)) {
-            if ((flagsSelect & SELFLAG_TAKEFOCUS) != 0 && app_.popup != nullptr) {
-                SetFocus(app_.popup);
-                return S_OK;
-            }
+        const bool self = isSelfChild(varChild);
+        if ((flagsSelect & SELFLAG_TAKEFOCUS) != 0 && app_.popup != nullptr) {
+            ::SetFocus(app_.popup);
+        }
+        if ((flagsSelect & (SELFLAG_TAKESELECTION | SELFLAG_TAKEFOCUS)) == 0) return S_FALSE;
+        if (self) {
+            selectSelf();
             return S_FALSE;
         }
         long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        if ((flagsSelect & (SELFLAG_TAKESELECTION | SELFLAG_TAKEFOCUS)) == 0) return S_FALSE;
-        if ((flagsSelect & SELFLAG_TAKEFOCUS) != 0 && app_.popup != nullptr) {
-            SetFocus(app_.popup);
-        }
-        if (app_.moreMenuOpen) {
-            app_.moreSelected = static_cast<std::size_t>(id - 1);
-            notifyAccessibleEvent(app_, EVENT_OBJECT_SELECTION, id);
+        if (!childIdFromVariant(varChild, &id)) return E_INVALIDARG;
+        if (kind_ == Node::Results && id - 1 < rowCount()) {
+            selectResult(app_, static_cast<std::size_t>(id - 1));
             return S_OK;
         }
-        selectResult(app_, static_cast<std::size_t>(id - 1));
-        return S_OK;
+        if (kind_ == Node::Menu && id - 1 < app_.moreCount) {
+            app_.moreSelected = static_cast<std::size_t>(id - 1);
+            app_.hoveredRow = -1;
+            draw(app_);
+            notifySelectionEvent(app_, Node::MenuItem, app_.moreSelected);
+            return S_OK;
+        }
+        return S_FALSE;
     }
 
     HRESULT STDMETHODCALLTYPE accLocation(long* pxLeft, long* pyTop, long* pcxWidth,
-                                          long* pcyHeight, VARIANT varChild) override {
+                                           long* pcyHeight, VARIANT varChild) override {
         if (pxLeft == nullptr || pyTop == nullptr || pcxWidth == nullptr ||
             pcyHeight == nullptr) {
             return E_INVALIDARG;
@@ -1610,33 +1784,21 @@ public:
         *pyTop = 0;
         *pcxWidth = 0;
         *pcyHeight = 0;
-        RECT rect{};
-        if (isSelfChild(varChild)) {
-            if (app_.popup == nullptr || !GetClientRect(app_.popup, &rect)) return S_FALSE;
-            POINT origin{0, 0};
-            if (!ClientToScreen(app_.popup, &origin)) return S_FALSE;
-            rect.left += origin.x;
-            rect.right += origin.x;
-            rect.top += origin.y;
-            rect.bottom += origin.y;
-        } else {
-            long id = 0;
-            if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-            if (app_.moreMenuOpen) return S_FALSE;
-            if (!rowScreenRect(app_, static_cast<std::size_t>(id - 1), &rect)) return S_FALSE;
-        }
-        *pxLeft = rect.left;
-        *pyTop = rect.top;
-        *pcxWidth = rect.right - rect.left;
-        *pcyHeight = rect.bottom - rect.top;
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        if (!target->nodeScreenRect(pxLeft, pyTop, pcxWidth, pcyHeight)) return S_FALSE;
         return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE accNavigate(long navDir, VARIANT varStart,
-                                          VARIANT* pvarEndUpAt) override {
+                                           VARIANT* pvarEndUpAt) override {
         if (pvarEndUpAt == nullptr) return E_INVALIDARG;
         VariantInit(pvarEndUpAt);
-        if (isSelfChild(varStart)) {
+        long startId = CHILDID_SELF;
+        if (!isSelfChild(varStart)) {
+            if (!childIdFromVariant(varStart, &startId)) return E_INVALIDARG;
+        }
+        if (startId == CHILDID_SELF) {
             if (childCount() == 0) return S_FALSE;
             if (navDir == NAVDIR_FIRSTCHILD || navDir == NAVDIR_LASTCHILD) {
                 pvarEndUpAt->vt = VT_I4;
@@ -1645,22 +1807,21 @@ public:
             }
             return S_FALSE;
         }
-        long id = 0;
-        if (!childIdFromVariant(varStart, &id) || !validChild(id)) return E_INVALIDARG;
+        if (startId < 1 || static_cast<std::size_t>(startId) > childCount()) return S_FALSE;
         switch (navDir) {
         case NAVDIR_NEXT:
         case NAVDIR_DOWN:
-            if (id < childCount()) {
+            if (startId < childCount()) {
                 pvarEndUpAt->vt = VT_I4;
-                pvarEndUpAt->lVal = id + 1;
+                pvarEndUpAt->lVal = startId + 1;
                 return S_OK;
             }
             return S_FALSE;
         case NAVDIR_PREVIOUS:
         case NAVDIR_UP:
-            if (id > 1) {
+            if (startId > 1) {
                 pvarEndUpAt->vt = VT_I4;
-                pvarEndUpAt->lVal = id - 1;
+                pvarEndUpAt->lVal = startId - 1;
                 return S_OK;
             }
             return S_FALSE;
@@ -1672,28 +1833,46 @@ public:
     HRESULT STDMETHODCALLTYPE accHitTest(long xLeft, long yTop, VARIANT* pvarChild) override {
         if (pvarChild == nullptr) return E_INVALIDARG;
         VariantInit(pvarChild);
+        pvarChild->vt = VT_I4;
+        pvarChild->lVal = CHILDID_SELF;
         if (app_.popup == nullptr) return S_FALSE;
         POINT point{xLeft, yTop};
         if (!ScreenToClient(app_.popup, &point)) return S_FALSE;
-        const int row = rowAtPoint(app_, point.x, point.y);
-        pvarChild->vt = VT_I4;
-        pvarChild->lVal = row >= 0
-                              ? static_cast<long>(app_.scrollOffset +
-                                                  static_cast<std::size_t>(row) + 1)
-                              : CHILDID_SELF;
+        const float scale = static_cast<float>(app_.dpi) / 96.0f;
+        const float xDip = static_cast<float>(point.x) / scale;
+        const float yDip = static_cast<float>(point.y) / scale;
+        if (kind_ == Node::Root) {
+            if (yDip <= render::kSearchRowHeightDip &&
+                xDip <= static_cast<float>(popupWidths(app_).listDip)) {
+                pvarChild->lVal = kRootChildSearch;
+            } else if (secondSlotVisible()) {
+                pvarChild->lVal = kRootChildSecond;
+            }
+            return S_OK;
+        }
+        if (kind_ == Node::Results) {
+            const int row = rowAtPoint(app_, point.x, point.y);
+            pvarChild->lVal = row >= 0
+                                  ? static_cast<long>(app_.scrollOffset +
+                                                      static_cast<std::size_t>(row) + 1)
+                                  : CHILDID_SELF;
+            return S_OK;
+        }
+        if (kind_ == Node::Menu) {
+            const details_layout::Widths widths = popupWidths(app_);
+            const int item = popup::moreMenuRowAtPoint(
+                xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
+                render::kSearchRowHeightDip + 8.0f, render::kMoreMenuRowHeightDip);
+            pvarChild->lVal = item >= 0 ? item + 1 : CHILDID_SELF;
+            return S_OK;
+        }
         return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT varChild) override {
-        long id = 0;
-        if (!childIdFromVariant(varChild, &id) || !validChild(id)) return E_INVALIDARG;
-        // Menu items are invoked through the keyboard or the mouse handler, not
-        // through the list's default action; the list action would launch the
-        // selected app behind the open menu.
-        if (app_.moreMenuOpen) return S_FALSE;
-        selectResult(app_, static_cast<std::size_t>(id - 1));
-        activateSelected(app_, false);
-        return S_OK;
+        AccessibleNode* target = nodeFromVariant(varChild);
+        if (target == nullptr) return E_INVALIDARG;
+        return target->doDefaultAction();
     }
 
     HRESULT STDMETHODCALLTYPE put_accName(VARIANT, BSTR) override {
@@ -1704,39 +1883,912 @@ public:
         return E_NOTIMPL;
     }
 
+    // IServiceProvider ------------------------------------------------------
+    // Clients find IAccessibleEx through QueryService, never QueryInterface
+    // (uia-search-menu.md §4).
+    HRESULT STDMETHODCALLTYPE QueryService(REFGUID guidService, REFIID riid,
+                                            void** ppvObject) override {
+        if (ppvObject == nullptr) return E_INVALIDARG;
+        *ppvObject = nullptr;
+        if (IsEqualIID(guidService, IID_IAccessibleEx) ||
+            IsEqualIID(guidService, IID_IUnknown)) {
+            return QueryInterface(riid, ppvObject);
+        }
+        return E_NOINTERFACE;
+    }
+
+    // IAccessibleEx ---------------------------------------------------------
+    // Simple children (rows, menu items) come out of GetObjectForChild; the
+    // real child objects (Search, Results, Menu) come out of get_accChild.
+    HRESULT STDMETHODCALLTYPE GetObjectForChild(long idChild, IAccessibleEx** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if ((kind_ != Node::Results && kind_ != Node::Menu) || idChild < 1) return S_FALSE;
+        if (static_cast<std::size_t>(idChild - 1) >= childCount()) return S_FALSE;
+        AccessibleNode* child = childObject(idChild);
+        if (child == nullptr) return S_FALSE;
+        *pRetVal = static_cast<IAccessibleEx*>(child);
+        (*pRetVal)->AddRef();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetIAccessiblePair(IAccessible** ppAcc, long* pidChild) override {
+        if (ppAcc == nullptr || pidChild == nullptr) return E_INVALIDARG;
+        *ppAcc = nullptr;
+        *pidChild = 0;
+        if (parent_ == nullptr) return S_FALSE;
+        *pidChild = parentChildId_;
+        *ppAcc = static_cast<IAccessible*>(parent_);
+        (*ppAcc)->AddRef();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        // { UiaAppendRuntimeId, kind * 1000 + index }. The Search id (1000) is
+        // constant for the process lifetime; slot 2 is a Results node (2000)
+        // or a Menu node (4000), so identity never collides across Ctrl+K.
+        const int kind = static_cast<int>(kind_);
+        LONG values[2] = {UiaAppendRuntimeId,
+                          static_cast<long>(kind * 1000 + index_)};
+        SAFEARRAY* arr = SafeArrayCreateVector(VT_I4, 0, 2);
+        if (arr == nullptr) return E_OUTOFMEMORY;
+        LONG i0 = 0, i1 = 1;
+        if (SafeArrayPutElement(arr, &i0, &values[0]) != S_OK ||
+            SafeArrayPutElement(arr, &i1, &values[1]) != S_OK) {
+            SafeArrayDestroy(arr);
+            return E_FAIL;
+        }
+        *pRetVal = arr;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE ConvertReturnedElement(IRawElementProviderSimple* pIn,
+                                                      IAccessibleEx** ppRetValOut) override {
+        if (ppRetValOut == nullptr) return E_INVALIDARG;
+        *ppRetValOut = nullptr;
+        if (pIn == nullptr) return S_OK;
+        return pIn->QueryInterface(IID_IAccessibleEx,
+                                   reinterpret_cast<void**>(ppRetValOut));
+    }
+
+    // IRawElementProviderSimple ---------------------------------------------
+    HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = ProviderOptions_ServerSideProvider;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID patternId,
+                                                  IUnknown** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        switch (patternId) {
+        case UIA_ValuePatternId:
+            if (kind_ == Node::Search) {
+                return QueryInterface(IID_IValueProvider,
+                                      reinterpret_cast<void**>(pRetVal));
+            }
+            break;
+        case UIA_InvokePatternId:
+            if (kind_ == Node::Row || kind_ == Node::MenuItem) {
+                return QueryInterface(IID_IInvokeProvider,
+                                      reinterpret_cast<void**>(pRetVal));
+            }
+            break;
+        case UIA_SelectionItemPatternId:
+            if (kind_ == Node::Row) {
+                return QueryInterface(IID_ISelectionItemProvider,
+                                      reinterpret_cast<void**>(pRetVal));
+            }
+            break;
+        case UIA_SelectionPatternId:
+            if (kind_ == Node::Results) {
+                return QueryInterface(IID_ISelectionProvider,
+                                      reinterpret_cast<void**>(pRetVal));
+            }
+            break;
+        default:
+            break;
+        }
+        // No ExpandCollapse: the menu has no submenus and Ctrl+K is a keyboard
+        // command, not an expandable control (uia-search-menu.md §3).
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        VariantInit(pRetVal);
+        switch (propertyId) {
+        case UIA_NamePropertyId:
+            return setBstrV(pRetVal, nameText());
+        case UIA_ControlTypePropertyId:
+            pRetVal->vt = VT_I4;
+            pRetVal->lVal = controlType();
+            return S_OK;
+        case UIA_HelpTextPropertyId:
+            if (kind_ == Node::Search) {
+                return setBstrV(pRetVal,
+                                valueText().empty() ? placeholderText() : std::wstring_view{});
+            }
+            if (kind_ == Node::Row) return setBstrV(pRetVal, resultSubtitle(app_, index_));
+            return S_OK;
+        case UIA_ClassNamePropertyId:
+            if (kind_ == Node::Root) return setBstrV(pRetVal, kAppName);
+            return S_OK;
+        case UIA_FrameworkIdPropertyId:
+            return setBstrV(pRetVal, L"Win32");
+        case UIA_IsEnabledPropertyId:
+        case UIA_IsControlElementPropertyId:
+        case UIA_IsContentElementPropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = VARIANT_TRUE;
+            return S_OK;
+        case UIA_IsKeyboardFocusablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = kind_ == Node::Search ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        case UIA_HasKeyboardFocusPropertyId: {
+            const FocusTarget target = uiaFocusTarget(app_);
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal =
+                app_.focused && target.kind == kind_ &&
+                    (kind_ != Node::Row && kind_ != Node::MenuItem || target.index == index_)
+                    ? VARIANT_TRUE
+                    : VARIANT_FALSE;
+            return S_OK;
+        }
+        case UIA_IsPasswordPropertyId:
+        case UIA_IsOffscreenPropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = kind_ == Node::Search && !app_.visible ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        case UIA_IsValuePatternAvailablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = kind_ == Node::Search ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        case UIA_IsInvokePatternAvailablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal =
+                (kind_ == Node::Row || kind_ == Node::MenuItem)
+                    ? VARIANT_TRUE
+                    : VARIANT_FALSE;
+            return S_OK;
+        case UIA_IsSelectionItemPatternAvailablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = kind_ == Node::Row ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        case UIA_IsSelectionPatternAvailablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = kind_ == Node::Results ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        case UIA_IsExpandCollapsePatternAvailablePropertyId:
+        case UIA_IsTextPatternAvailablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = VARIANT_FALSE;
+            return S_OK;
+        case UIA_AcceleratorKeyPropertyId:
+            if (kind_ == Node::Menu) return setBstrV(pRetVal, L"Ctrl+K");
+            return S_OK; // VT_EMPTY: not supplied by this provider
+        case UIA_ValueValuePropertyId:
+            if (kind_ == Node::Search) return setBstrV(pRetVal, valueText());
+            return S_OK; // VT_EMPTY: not supplied by this provider
+        default:
+            // Not supplied by this provider: VT_EMPTY + S_OK lets UIA ask
+            // the host provider or map from the baseline IAccessible tree.
+            return S_OK;
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(
+        IRawElementProviderSimple** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (kind_ != Node::Root) return S_OK;
+        return UiaHostProviderFromHwnd(app_.popup, pRetVal);
+    }
+
+    // IRawElementProviderFragment -------------------------------------------
+    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction,
+                                        IRawElementProviderFragment** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        AccessibleNode* result = nullptr;
+        switch (direction) {
+        case NavigateDirection_Parent:
+            result = parent_;
+            break;
+        case NavigateDirection_FirstChild:
+            if (childCount() > 0) result = childObject(1);
+            break;
+        case NavigateDirection_LastChild:
+            if (childCount() > 0) result = childObject(childCount());
+            break;
+        case NavigateDirection_NextSibling:
+            if (parent_ != nullptr && parentChildId_ + 1 <= parent_->childCount()) {
+                result = parent_->childObject(parentChildId_ + 1);
+            }
+            break;
+        case NavigateDirection_PreviousSibling:
+            if (parent_ != nullptr && parentChildId_ > 1) {
+                result = parent_->childObject(parentChildId_ - 1);
+            }
+            break;
+        }
+        if (result == nullptr) return S_OK;
+        *pRetVal = static_cast<IRawElementProviderFragment*>(result);
+        (*pRetVal)->AddRef();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        pRetVal->left = 0;
+        pRetVal->top = 0;
+        pRetVal->width = 0;
+        pRetVal->height = 0;
+        long left = 0, top = 0, width = 0, height = 0;
+        if (!nodeScreenRect(&left, &top, &width, &height)) return S_OK;
+        pRetVal->left = left;
+        pRetVal->top = top;
+        pRetVal->width = width;
+        pRetVal->height = height;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetFocus() override {
+        if (app_.popup != nullptr) (void)::SetFocus(app_.popup);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        AccessibleNode* root = this;
+        while (root->parent_ != nullptr) root = root->parent_;
+        *pRetVal = static_cast<IRawElementProviderFragmentRoot*>(root);
+        (*pRetVal)->AddRef();
+        return S_OK;
+    }
+
+    // IRawElementProviderFragmentRoot --------------------------------------
+    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(
+        double, double, IRawElementProviderFragment** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = static_cast<IRawElementProviderFragment*>(this);
+        (*pRetVal)->AddRef();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (kind_ != Node::Root) return S_OK;
+        if (AccessibleNode* search = ensureSearch()) {
+            *pRetVal = static_cast<IRawElementProviderFragment*>(search);
+            (*pRetVal)->AddRef();
+        }
+        return S_OK;
+    }
+
+    // IValueProvider ---------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR val) override {
+        if (kind_ != Node::Search) return UIA_E_NOTSUPPORTED;
+        if (val == nullptr) return E_INVALIDARG;
+        // Mutate, then draw (onContentChanged refreshes and repaints), then
+        // notify — a SetValue from Inspect must not be a lie.
+        const std::wstring value = val;
+        if (app_.moreMenuOpen) app_.moreFilter = value;
+        else app_.text.replace(value);
+        onContentChanged(app_);
+        notifyAccessibleEvent(app_, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_Value(BSTR* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        if (kind_ != Node::Search) {
+            *pRetVal = nullptr;
+            return UIA_E_NOTSUPPORTED;
+        }
+        return setBstr(pRetVal, valueText());
+    }
+
+    HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        if (kind_ != Node::Search) {
+            *pRetVal = FALSE;
+            return UIA_E_NOTSUPPORTED;
+        }
+        *pRetVal = FALSE;
+        return S_OK;
+    }
+
+    // IInvokeProvider --------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE Invoke() override {
+        switch (kind_) {
+        case Node::Row:
+            selectResult(app_, index_);
+            activateSelected(app_, false);
+            return S_OK;
+        case Node::MenuItem:
+            invokeMenuItem();
+            return S_OK;
+        default:
+            return UIA_E_NOTSUPPORTED;
+        }
+    }
+
+    // ISelectionItemProvider ---------------------------------------------------
+    HRESULT STDMETHODCALLTYPE Select() override {
+        switch (kind_) {
+        case Node::Row:
+            selectResult(app_, index_);
+            return S_OK;
+        case Node::MenuItem:
+            app_.moreSelected = index_;
+            app_.hoveredRow = -1;
+            draw(app_);
+            notifySelectionEvent(app_, Node::MenuItem, index_);
+            return S_OK;
+        default:
+            return UIA_E_NOTSUPPORTED;
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE AddToSelection() override {
+        // Single selection: adding is the same as selecting.
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
+        return E_FAIL; // a single selection is required; nothing to remove
+    }
+
+    HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = rowSelectedAbsolute() ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_SelectionContainer(
+        IRawElementProviderSimple** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (parent_ == nullptr) return S_OK;
+        *pRetVal = static_cast<IRawElementProviderSimple*>(parent_);
+        (*pRetVal)->AddRef();
+        return S_OK;
+    }
+
+    // ISelectionProvider --------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        const long child = selectionChildId();
+        if (child == 0) return S_OK; // nothing selected: empty (null) array
+        AccessibleNode* item = childObject(child);
+        if (item == nullptr) return S_OK;
+        SAFEARRAY* arr = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
+        if (arr == nullptr) return E_OUTOFMEMORY;
+        IUnknown* provider = static_cast<IRawElementProviderSimple*>(item);
+        provider->AddRef();
+        LONG element = 0;
+        if (SafeArrayPutElement(arr, &element, provider) != S_OK) {
+            provider->Release();
+            SafeArrayDestroy(arr);
+            return E_FAIL;
+        }
+        *pRetVal = arr;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_CanSelectMultiple(BOOL* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_IsSelectionRequired(BOOL* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = TRUE;
+        return S_OK;
+    }
+
+    // Child factory (used by get_accChild, GetObjectForChild, GetSelection and
+    // the free helpers that raise UIA events on nested elements). It lazy
+    // creates and caches children, so it is const and the cache is mutable.
+    AccessibleNode* childObject(long childId) const {
+        if (kind_ == Node::Root) {
+            if (childId == kRootChildSearch) return ensureSearch();
+            if (childId == kRootChildSecond) return secondSlotObject();
+            return nullptr;
+        }
+        if (kind_ == Node::Results && childId - 1 < rowCount()) {
+            if (rows_.size() < static_cast<std::size_t>(childId)) {
+                rows_.resize(static_cast<std::size_t>(childId));
+            }
+            if (rows_[childId - 1] == nullptr) {
+                AccessibleNode* node = new (std::nothrow)
+                    AccessibleNode(app_, Node::Row, static_cast<std::size_t>(childId - 1));
+                if (node != nullptr) {
+                    node->parent_ = const_cast<AccessibleNode*>(this);
+                    node->parentChildId_ = childId;
+                    rows_[childId - 1].Attach(node);
+                    // ComPtr::Attach takes ownership of the initial reference.
+                }
+            }
+            return rows_[childId - 1].Get();
+        }
+        if (kind_ == Node::Menu && childId - 1 < app_.moreCount) {
+            if (menuItems_.size() < static_cast<std::size_t>(childId)) {
+                menuItems_.resize(static_cast<std::size_t>(childId));
+            }
+            if (menuItems_[childId - 1] == nullptr) {
+                AccessibleNode* node = new (std::nothrow)
+                    AccessibleNode(app_, Node::MenuItem,
+                                   static_cast<std::size_t>(childId - 1));
+                if (node != nullptr) {
+                    node->parent_ = const_cast<AccessibleNode*>(this);
+                    node->parentChildId_ = childId;
+                    menuItems_[childId - 1].Attach(node);
+                    // ComPtr::Attach takes ownership of the initial reference.
+                }
+            }
+            return menuItems_[childId - 1].Get();
+        }
+        return nullptr;
+    }
+
 private:
+    AccessibleNode* ensureSearch() const {
+        if (search_ == nullptr) {
+            AccessibleNode* node =
+                new (std::nothrow) AccessibleNode(app_, Node::Search, 0);
+            if (node != nullptr) {
+                node->parent_ = const_cast<AccessibleNode*>(this);
+                node->parentChildId_ = kRootChildSearch;
+                search_.Attach(node);
+                // ComPtr::Attach takes ownership of the initial reference.
+            }
+        }
+        return search_.Get();
+    }
+
+    AccessibleNode* secondSlotObject() const {
+        if (app_.moreMenuOpen) {
+            if (menu_ == nullptr) {
+                AccessibleNode* node = new (std::nothrow) AccessibleNode(app_, Node::Menu, 0);
+                if (node != nullptr) {
+                    node->parent_ = const_cast<AccessibleNode*>(this);
+                    node->parentChildId_ = kRootChildSecond;
+                    menu_.Attach(node);
+                    // ComPtr::Attach takes ownership of the initial reference.
+                }
+            }
+            return menu_.Get();
+        }
+        if (listSlotVisible()) {
+            if (results_ == nullptr) {
+                AccessibleNode* node =
+                    new (std::nothrow) AccessibleNode(app_, Node::Results, 0);
+                if (node != nullptr) {
+                    node->parent_ = const_cast<AccessibleNode*>(this);
+                    node->parentChildId_ = kRootChildSecond;
+                    results_.Attach(node);
+                    // ComPtr::Attach takes ownership of the initial reference.
+                }
+            }
+            return results_.Get();
+        }
+        return nullptr;
+    }
+
+    // Root slots: 1 = Search, 2 = Results (list) or Menu.
+    bool secondSlotVisible() const noexcept {
+        return app_.moreMenuOpen || listSlotVisible();
+    }
+
+    bool listSlotVisible() const noexcept {
+        return !app_.moreMenuOpen &&
+               popup::listVisible(app_.settings.window.compact, app_.appsMode,
+                                  app_.text.value());
+    }
+
+    bool validRootChild(long id) const noexcept {
+        if (id == kRootChildSearch) return true;
+        if (id == kRootChildSecond) return secondSlotVisible();
+        return false;
+    }
+
+    long childCount() const noexcept {
+        switch (kind_) {
+        case Node::Root:
+            return kRootChildSearch + (secondSlotVisible() ? 1 : 0);
+        case Node::Results:
+            return static_cast<long>(rowCount());
+        case Node::Menu:
+            return static_cast<long>(app_.moreCount);
+        default:
+            return 0;
+        }
+    }
+
     std::size_t rowCount() const noexcept {
-        if (!app_.visible) return 0;
-        // While the menu owns the client object, its filtered actions are the
-        // rows; the result list is not reachable until it closes.
-        if (app_.moreMenuOpen) return app_.moreCount;
         return popup::accessibleRowCount(
             popup::listVisible(app_.settings.window.compact, app_.appsMode,
                                app_.text.value()),
             app_.moreMenuOpen, app_.resultCount);
     }
 
-    long childCount() const noexcept { return static_cast<long>(rowCount()); }
+    long selectionChildId() const noexcept {
+        switch (kind_) {
+        case Node::Results: {
+            if (app_.selected >= rowCount()) return 0;
+            return static_cast<long>(app_.selected + 1);
+        }
+        case Node::Menu:
+            if (app_.moreSelected >= app_.moreCount) return 0;
+            return static_cast<long>(app_.moreSelected + 1);
+        default:
+            return 0;
+        }
+    }
 
-    bool validChild(long id) const noexcept {
-        return id > 0 && static_cast<std::size_t>(id) <= rowCount();
+    // A Row's index is the absolute result index; the MSAA child id is +1.
+    bool rowSelectedAbsolute() const noexcept {
+        if (kind_ != Node::Row) return false;
+        if (index_ >= app_.resultCount) return false;
+        return app_.selected == index_;
+    }
+
+    LONG nodeState() const noexcept {
+        switch (kind_) {
+        case Node::Search:
+            // Option A: exactly one element claims STATE_SYSTEM_FOCUSED (§6).
+            return STATE_SYSTEM_FOCUSABLE |
+                   (app_.focused ? STATE_SYSTEM_FOCUSED : 0);
+        case Node::Row: {
+            LONG state = STATE_SYSTEM_SELECTABLE;
+            if (rowSelectedAbsolute()) state |= STATE_SYSTEM_SELECTED;
+            if (!rowVisibleInViewport(app_, index_)) {
+                state |= STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN;
+            }
+            return state;
+        }
+        case Node::MenuItem: {
+            LONG state = STATE_SYSTEM_SELECTABLE;
+            if (app_.moreSelected == index_) state |= STATE_SYSTEM_SELECTED;
+            return state;
+        }
+        default:
+            return 0;
+        }
+    }
+
+    std::wstring_view valueText() const noexcept {
+        if (kind_ != Node::Search) return {};
+        // While the menu is open the same row filters the actions.
+        return app_.moreMenuOpen ? app_.moreFilter : app_.text.value();
+    }
+
+    std::wstring_view placeholderText() const noexcept {
+        return app_.moreMenuOpen ? std::wstring_view(L"Filter actions...")
+                                 : app_.appsMode ? std::wstring_view(L"Search apps...")
+                                                 : std::wstring_view(L"Search clipboard...");
+    }
+
+    std::wstring_view rowName() const noexcept {
+        const std::wstring_view title = resultTitle(app_, index_);
+        return title.empty() ? std::wstring_view(L"(empty)") : title;
+    }
+
+    std::wstring_view menuItemName() const noexcept {
+        if (index_ >= app_.moreCount) return {};
+        return app_.moreItems[index_].label;
+    }
+
+    AccessibleNode* nodeFromVariant(const VARIANT& varChild) const {
+        if (isSelfChild(varChild)) return const_cast<AccessibleNode*>(this);
+        long id = 0;
+        if (!childIdFromVariant(varChild, &id)) return nullptr;
+        if (id > childCount()) return nullptr;
+        return childObject(id);
+    }
+
+    std::wstring nameText() const {
+        switch (kind_) {
+        case Node::Root:
+            return std::wstring(kAppName);
+        case Node::Search:
+            // The Edit name must never carry the query text (Edit spec).
+            return app_.appsMode ? L"Search apps" : L"Search clipboard";
+        case Node::Results:
+            return app_.appsMode ? L"Search results" : L"Clipboard history";
+        case Node::Row:
+            return std::wstring(rowName());
+        case Node::Menu:
+            return L"More actions";
+        case Node::MenuItem:
+            return std::wstring(menuItemName());
+        }
+        return {};
+    }
+
+    long msaaRole() const noexcept {
+        switch (kind_) {
+        case Node::Root: return ROLE_SYSTEM_PANE;
+        case Node::Search: return ROLE_SYSTEM_TEXT;
+        case Node::Results: return ROLE_SYSTEM_LIST;
+        case Node::Row: return ROLE_SYSTEM_LISTITEM;
+        case Node::Menu: return ROLE_SYSTEM_MENUPOPUP;
+        case Node::MenuItem: return ROLE_SYSTEM_MENUITEM;
+        }
+        return ROLE_SYSTEM_CLIENT;
+    }
+
+    std::wstring helpText() const {
+        switch (kind_) {
+        case Node::Search:
+            // Edit spec: while the field is empty the cue banner is the HelpText.
+            return std::wstring(valueText().empty() ? placeholderText() : std::wstring_view{});
+        case Node::Row:
+            return resultSubtitle(app_, index_);
+        default:
+            return {};
+        }
+    }
+
+    std::wstring descriptionText() const {
+        switch (kind_) {
+        case Node::Root: return app_.statusText;
+        case Node::Row: return resultSubtitle(app_, index_);
+        default: return {};
+        }
+    }
+
+    const wchar_t* defaultActionText() const noexcept {
+        switch (kind_) {
+        case Node::Row: return app_.appsMode ? L"Open" : L"Paste";
+        case Node::MenuItem: return L"Invoke";
+        default: return L"";
+        }
+    }
+
+    HRESULT doDefaultAction() {
+        switch (kind_) {
+        case Node::Row:
+            selectResult(app_, index_);
+            activateSelected(app_, false);
+            return S_OK;
+        case Node::MenuItem:
+            invokeMenuItem();
+            return S_OK;
+        default:
+            return S_FALSE;
+        }
+    }
+
+    long controlType() const noexcept {
+        switch (kind_) {
+        case Node::Root: return UIA_PaneControlTypeId;
+        case Node::Search: return UIA_EditControlTypeId;
+        case Node::Results: return UIA_ListControlTypeId;
+        case Node::Row: return UIA_ListItemControlTypeId;
+        case Node::Menu: return UIA_MenuControlTypeId;
+        case Node::MenuItem: return UIA_MenuItemControlTypeId;
+        }
+        return UIA_CustomControlTypeId;
+    }
+
+    bool focusTargetIsNode(FocusTarget target) const noexcept {
+        if (target.kind != kind_) return false;
+        if (kind_ == Node::Row || kind_ == Node::MenuItem) {
+            return target.index == index_;
+        }
+        return true;
+    }
+
+    void selectSelf() {
+        switch (kind_) {
+        case Node::Row:
+            selectResult(app_, index_);
+            break;
+        case Node::MenuItem:
+            app_.moreSelected = index_;
+            app_.hoveredRow = -1;
+            draw(app_);
+            notifySelectionEvent(app_, Node::MenuItem, index_);
+            break;
+        default:
+            break;
+        }
+    }
+
+    void invokeMenuItem() {
+        if (index_ >= app_.moreCount) return;
+        executeMoreAction(app_.popup, app_, app_.moreItems[index_].action);
+    }
+
+    bool nodeScreenRect(long* pxLeft, long* pyTop, long* pcxWidth,
+                        long* pcyHeight) const {
+        if (app_.popup == nullptr) return false;
+        const float scale = static_cast<float>(app_.dpi) / 96.0f;
+        POINT origin{0, 0};
+        if (!ClientToScreen(app_.popup, &origin)) return false;
+        const details_layout::Widths widths = popupWidths(app_);
+        const float listW = static_cast<float>(widths.listDip);
+        switch (kind_) {
+        case Node::Root: {
+            RECT rect{};
+            if (!GetClientRect(app_.popup, &rect)) return false;
+            *pxLeft = origin.x;
+            *pyTop = origin.y;
+            *pcxWidth = rect.right - rect.left;
+            *pcyHeight = rect.bottom - rect.top;
+            return true;
+        }
+        case Node::Search:
+            *pxLeft = origin.x;
+            *pyTop = origin.y;
+            *pcxWidth = static_cast<long>(std::lround(listW * scale));
+            *pcyHeight = static_cast<long>(std::lround(render::kSearchRowHeightDip * scale));
+            return true;
+        case Node::Results: {
+            const int shown = std::max(1, static_cast<int>(app::visibleRowCount(app_)));
+            const int headers = sectionHeaderCount(app_);
+            const float topDip = render::kSearchRowHeightDip +
+                                 static_cast<float>(headers) * render::kSectionHeaderHeightDip;
+            *pxLeft = origin.x;
+            *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
+            *pcxWidth = static_cast<long>(std::lround(listW * scale));
+            *pcyHeight = static_cast<long>(std::lround(
+                static_cast<float>(shown) * render::kResultRowHeightDip * scale));
+            return true;
+        }
+        case Node::Row: {
+            RECT rect{};
+            if (!rowScreenRect(app_, index_, &rect)) return false;
+            *pxLeft = rect.left;
+            *pyTop = rect.top;
+            *pcxWidth = rect.right - rect.left;
+            *pcyHeight = rect.bottom - rect.top;
+            return true;
+        }
+        case Node::Menu: {
+            const int rows = app_.moreCount > 0 ? static_cast<int>(app_.moreCount) : 1;
+            const float topDip = render::kSearchRowHeightDip + 8.0f;
+            *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
+            *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
+            *pcxWidth =
+                static_cast<long>(std::lround(std::min(260.0f, listW - 32.0f) * scale));
+            *pcyHeight = static_cast<long>(std::lround(
+                (static_cast<float>(rows) * render::kMoreMenuRowHeightDip + 12.0f) * scale));
+            return true;
+        }
+        case Node::MenuItem: {
+            if (index_ >= app_.moreCount) return false;
+            const float topDip = render::kSearchRowHeightDip + 8.0f + 6.0f +
+                                 static_cast<float>(index_) * render::kMoreMenuRowHeightDip;
+            *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
+            *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
+            *pcxWidth =
+                static_cast<long>(std::lround(std::min(260.0f, listW - 32.0f) * scale));
+            *pcyHeight =
+                static_cast<long>(std::lround(render::kMoreMenuRowHeightDip * scale));
+            return true;
+        }
+        }
+        return false;
     }
 
     AppState& app_;
+    Node kind_;
+    std::size_t index_;
+    mutable AccessibleNode* parent_ = nullptr;
+    mutable long parentChildId_ = CHILDID_SELF;
+    std::atomic<ULONG> refCount_{1};
+    // Free-threaded marshaler backing IMarshal + IAgileObject comes from
+    // Microsoft::WRL::FtmBase (its `marshaller_`, created in FtmBase()).
+    // Child cache. Rows keep their id regardless of scrolling; a new query may
+    // change what an id points at, and the proxy re-queries after StructureChanged.
+    // The cache is lazy and created on demand, so the factory methods that
+    // populate it are const and the members are mutable.
+    mutable Microsoft::WRL::ComPtr<AccessibleNode> search_;
+    mutable Microsoft::WRL::ComPtr<AccessibleNode> results_;
+    mutable Microsoft::WRL::ComPtr<AccessibleNode> menu_;
+    mutable std::vector<Microsoft::WRL::ComPtr<AccessibleNode>> rows_;
+    mutable std::vector<Microsoft::WRL::ComPtr<AccessibleNode>> menuItems_;
 };
 
+// Option A: the Edit owns UIA focus in every state (uia-search-menu.md §7).
 // The MSAA client object is created on the first WM_GETOBJECT and kept alive
 // for the rest of the process. It reads live state on every call, so it never
-// needs rebuilding, and holding a reference here keeps it valid while a client
-// marshals the interface into another process.
-Microsoft::WRL::ComPtr<AccessibleRoot> g_accessibleRoot;
+// needs rebuilding, and holding a reference here keeps it valid while a
+// client marshals the interface into another process.
+Microsoft::WRL::ComPtr<AccessibleNode> g_accessibleRoot;
+
+// Resolves the live UIA provider for a root child slot so nested elements can
+// be named by UIA events. Returns nullptr while the slot is not reachable
+// (compact collapsed, menu closed, ...).
+AccessibleNode* accessibleSlotObject(AppState& app, long slot) noexcept {
+    (void)app;
+    if (!g_accessibleRoot) return nullptr;
+    return g_accessibleRoot->childObject(slot);
+}
+
+void notifySelectionEvent(AppState& app, Node kind, std::size_t index) noexcept {
+    if (!app.visible) return;
+    const long child = static_cast<long>(index + 1);
+    AccessibleNode* provider = nullptr;
+    if (kind == Node::Row) {
+        AccessibleNode* results = accessibleSlotObject(app, 2);
+        if (results != nullptr) {
+            provider = results->childObject(child);
+        }
+    } else if (kind == Node::MenuItem) {
+        AccessibleNode* menu = accessibleSlotObject(app, 2);
+        if (menu != nullptr) {
+            provider = menu->childObject(child);
+        }
+    }
+    // Legacy MSAA clients still get a selection event. In the nested tree the
+    // proxy also receives the native UIA event on the concrete row/menu item;
+    // WinEvent has no non-window object id for the Results/Menu container.
+    notifyAccessibleEvent(app, EVENT_OBJECT_SELECTION, child);
+    if (provider == nullptr) return;
+    UiaRaiseAutomationEvent(
+        static_cast<IRawElementProviderSimple*>(provider),
+        UIA_SelectionItem_ElementSelectedEventId);
+}
+
+void notifyMenuOpened(AppState& app) noexcept {
+    if (!app.visible) return;
+    // EVENT_SYSTEM_MENUPOPUPSTART maps to UIA_MenuOpenedEventId; adding
+    // UiaRaiseAutomationEvent here would announce the boundary twice.
+    notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPSTART, CHILDID_SELF);
+}
+
+void notifyMenuClosed(AppState& app) noexcept {
+    // The menu state has already been committed and rendered. The event source
+    // is the formerly slot-2 Menu element; UIA_MenuClosedEventId does not
+    // require querying slot 2 back as a Menu after it has disappeared.
+    notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPEND, CHILDID_SELF);
+}
+
+void ensureAccessibleRoot(AppState& app) {
+    if (g_accessibleRoot) return;
+    AccessibleNode* root = new (std::nothrow) AccessibleNode(app, Node::Root, 0);
+    if (root != nullptr) {
+        // The node starts at refcount 1 and Attach does not AddRef, so the
+        // ComPtr takes that reference over. Releasing here would delete it and
+        // leave g_accessibleRoot dangling.
+        g_accessibleRoot.Attach(root);
+    }
+}
 
 LRESULT accessibilityObject(AppState& app, WPARAM wParam) {
-    if (!g_accessibleRoot) {
-        g_accessibleRoot = Microsoft::WRL::Make<AccessibleRoot>(app);
-        if (!g_accessibleRoot) return 0;
-    }
-    return LresultFromObject(IID_IAccessible, wParam, g_accessibleRoot.Get());
+    ensureAccessibleRoot(app);
+    if (!g_accessibleRoot) return 0;
+    return LresultFromObject(IID_IAccessible, wParam,
+                             static_cast<IUnknown*>(static_cast<IAccessible*>(g_accessibleRoot.Get())));
+}
+
+// UIA's WM_GETOBJECT with UiaRootObjectId asks for the raw provider directly;
+// answering it with LresultFromObject would hand out the IAccessible and make
+// the proxy fall back to field-by-field identity comparison.
+LRESULT accessibilityRawObject(AppState& app, HWND hwnd, WPARAM wParam, LPARAM lParam) {
+    ensureAccessibleRoot(app);
+    if (!g_accessibleRoot) return 0;
+    return UiaReturnRawElementProvider(
+        hwnd, wParam, lParam,
+        static_cast<IRawElementProviderSimple*>(g_accessibleRoot.Get()));
 }
 
 void togglePinSelected(AppState& app) {
@@ -1756,16 +2808,18 @@ void deleteSelected(AppState& app) {
     if (app.clipboard->Remove(app.results[app.selected].index)) markHistoryChanged(app);
 }
 
-void closeMoreMenu(AppState& app) {
+void closeMoreMenu(AppState& app, bool notifyFocus = true) {
     const bool wasOpen = app.moreMenuOpen;
-    // Raise the end event before the state flips: an in-process consumer
-    // resolves the source while the menu is still committed, so it sees
-    // ROLE_SYSTEM_MENUPOPUP. An out-of-process client may resolve it later and
-    // see the result list instead; that is acceptable and #48 documents it.
-    if (wasOpen) notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPEND, CHILDID_SELF);
+    // Mutate, render, then notify (uia-search-menu.md §6). After
+    // MenuClosed, report the structure change and focus back on Search.
     app.moreMenuOpen = false;
     app.moreCount = 0;
-    if (wasOpen) notifyStructureChanged(app);
+    if (wasOpen) {
+        if (app.popup != nullptr) draw(app); // mutate -> draw -> notify
+        notifyMenuClosed(app);
+        notifyStructureChanged(app);
+        if (notifyFocus) notifyAccessibleFocus(app);
+    }
 }
 
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
@@ -1835,21 +2889,27 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
     case VK_UP:
         if (app.moreCount > 0) {
             app.moreSelected = (app.moreSelected + app.moreCount - 1) % app.moreCount;
+            notifyMenuItemSelected(app);
         }
         return true;
     case VK_DOWN:
         if (app.moreCount > 0) {
             app.moreSelected = (app.moreSelected + 1) % app.moreCount;
+            notifyMenuItemSelected(app);
         }
         return true;
     case VK_PRIOR:
     case VK_NEXT: {
         const std::int64_t delta = key == VK_PRIOR ? -4 : 4;
         const std::int64_t next = static_cast<std::int64_t>(app.moreSelected) + delta;
-        app.moreSelected = app.moreCount > 0
+        const std::size_t chosen = app.moreCount > 0
             ? static_cast<std::size_t>(std::clamp<std::int64_t>(
                   next, 0, static_cast<std::int64_t>(app.moreCount) - 1))
             : 0;
+        if (chosen != app.moreSelected) {
+            app.moreSelected = chosen;
+            notifyMenuItemSelected(app);
+        }
         return true;
     }
     case VK_BACK:
@@ -1876,7 +2936,31 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
     }
 }
 
-bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
+bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam);
+
+std::wstring queryValue(const AppState& app) {
+    if (app.moreMenuOpen) return app.moreFilter;
+    return std::wstring(app.text.value());
+}
+
+// Runs one editing message, then draws, then notifies any committed query
+// change on the Search node (uia-search-menu.md §6: mutate -> draw -> notify).
+bool dispatchEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
+    const std::wstring before = queryValue(app);
+    const bool appsModeBefore = app.appsMode;
+    if (!handleEditingRaw(hwnd, app, message, wParam)) return false;
+    onContentChanged(app);
+    if (queryValue(app) != before) {
+        notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+    }
+    if (app.appsMode != appsModeBefore) {
+        notifyAccessibleEvent(app, EVENT_OBJECT_NAMECHANGE, kRootChildSearch);
+        notifyAccessibleFocus(app);
+    }
+    return true;
+}
+
+bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
     if (message == WM_CHAR) {
         const wchar_t ch = static_cast<wchar_t>(wParam);
         if (ch >= 0x20 && ch != 0x7F) {
@@ -1886,6 +2970,7 @@ bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             clearStatus(app);
             if (app.moreMenuOpen) app.moreFilter.push_back(ch);
             else app.text.insert(std::wstring_view(&ch, 1));
+            // dispatchEditing emits EVENT_OBJECT_VALUECHANGE after draw.
         }
         return true;
     }
@@ -1955,10 +3040,11 @@ bool handleEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         else return false;
         break;
     case VK_TAB:
-        closeMoreMenu(app);
+        closeMoreMenu(app, /*notifyFocus=*/false);
         clearStatus(app);
         app.appsMode = !app.appsMode;
         app.text.clear();
+        // dispatchEditing emits NAMECHANGE + FOCUS after draw.
         break;
     case VK_RETURN:
         switch (popup::enterAction(app.appsMode, shift)) {
@@ -2026,10 +3112,18 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_ERASEBKGND:
         return 1;
     case WM_GETOBJECT:
-        // The popup has no child HWNDs. Expose its custom-drawn result list as
-        // an MSAA client object; UIA bridges MSAA into its own tree.
-        if (app != nullptr && static_cast<LONG>(lParam) == OBJID_CLIENT) {
-            return accessibilityObject(*app, wParam);
+        // The popup has no child HWNDs. Expose its custom-drawn tree as an
+        // MSAA client object; UIA bridges MSAA into its own tree and reaches
+        // IAccessibleEx through IServiceProvider::QueryService. UI Automation
+        // probes UiaRootObjectId (-25, "OBJID_APPOBJECTS" in the issue's
+        // terms); answer it with a raw element provider, NOT LresultFromObject.
+        if (app != nullptr) {
+            if (static_cast<LONG>(lParam) == OBJID_CLIENT) {
+                return accessibilityObject(*app, wParam);
+            }
+            if (static_cast<LONG>(lParam) == UiaRootObjectId) {
+                return accessibilityRawObject(*app, hwnd, wParam, lParam);
+            }
         }
         break;
     case WM_PAINT: {
@@ -2049,26 +3143,27 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app && wParam != VK_RETURN) clearStatus(*app);
         if (wParam == VK_ESCAPE) {
             if (app && app->moreMenuOpen) {
+                const std::wstring before = queryValue(*app);
                 closeMoreMenu(*app);
                 onContentChanged(*app);
+                if (queryValue(*app) != before) {
+                    notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+                }
             } else if (app && !app->text.value().empty()) {
                 app->text.clear();
                 onContentChanged(*app);
+                notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
             } else if (app) {
                 hide(*app);
             }
             return 0;
         }
-        if (app && handleEditing(hwnd, *app, message, wParam)) {
-            onContentChanged(*app);
-            return 0;
-        }
+        if (app && dispatchEditing(hwnd, *app, message, wParam)) return 0;
         break;
     case WM_CHAR:
         if (app) app->probe.begin(static_cast<unsigned>(app->text.value().size()));
         if (app) snapActive(*app);
-        if (app && handleEditing(hwnd, *app, message, wParam)) {
-            onContentChanged(*app);
+        if (app && dispatchEditing(hwnd, *app, message, wParam)) {
             if (app) app->probe.endKeystroke();
             return 0;
         }
@@ -2322,6 +3417,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app && app->gfx && app->gfx->iconLoader) {
             app->gfx->iconLoader->DrainReady();
             draw(*app);
+        }
+        return 0;
+    case kProbeMenuOpenMessage:
+    case kProbeMenuCloseMessage:
+        // Demo-only probe triggers: UIA verification drives the transient
+        // menu by message instead of simulating Ctrl+K through the keyboard
+        // hook. They never run outside --demo (tools/probe-uia.ps1).
+        if (app && app->demoMode) {
+            if (message == kProbeMenuOpenMessage) {
+                openMoreMenu(*app);
+                onContentChanged(*app);
+            } else {
+                closeMoreMenu(*app);
+                onContentChanged(*app);
+            }
         }
         return 0;
     case kProfileMessage: {
