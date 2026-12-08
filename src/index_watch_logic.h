@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace tapir::indexwatch {
@@ -44,5 +46,12 @@ bool isShortcutName(std::wstring_view name) noexcept;
 bool isRelevantChange(const FileChange& change) noexcept;
 
 bool needsRebuild(std::span<const FileChange> changes, bool bufferOverflow) noexcept;
+
+// One line per completed rebuild, e.g.
+// "index: rebuild (appsfolder) 412 apps 780 ms". `source` names what
+// triggered the rebuild; `appCount` is the published index size; `elapsedMs`
+// is the measured rebuild duration. No trailing newline.
+std::string formatRebuildLine(std::string_view source, std::size_t appCount,
+                              std::uint64_t elapsedMs);
 
 }  // namespace tapir::indexwatch

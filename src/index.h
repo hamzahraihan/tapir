@@ -90,7 +90,8 @@ class Index {
   void Restart(const tapir::Settings& settings, HWND notifyWindow,
                unsigned int notifyMessage);
   void Refresh(const tapir::Settings& settings, HWND notifyWindow,
-               unsigned int notifyMessage, bool feedback = false);
+               unsigned int notifyMessage, bool feedback = false,
+               std::string_view source = "refresh");
   void LoadCached();
   void LoadDemo();
   bool Ready() const;
@@ -143,6 +144,9 @@ class Index {
   HWND refreshNotifyWindow_ = nullptr;
   unsigned int refreshNotifyMessage_ = 0;
   bool refreshFeedback_ = false;
+  // Triggering source for the pending/in-flight rebuild, reported in the
+  // per-rebuild log line. Set by Refresh; read at build start.
+  std::string refreshSource_ = "refresh";
   // Stamped by Publish() under mutex_ so the stale-on-show check is race-free.
   std::optional<std::chrono::steady_clock::time_point> lastPublish_;
   void RefreshWorker();

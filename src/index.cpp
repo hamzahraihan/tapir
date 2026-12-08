@@ -3,6 +3,7 @@
 #include "diagnostics.h"
 #include "icons.h"
 #include "index_cache.h"
+#include "index_watch_logic.h"
 #include "util/config_path.h"
 #include "util/text.h"
 
@@ -535,7 +536,8 @@ void Index::Restart(const tapir::Settings& settings, HWND notifyWindow,
 }
 
 void Index::Refresh(const tapir::Settings& settings, HWND notifyWindow,
-                    unsigned int notifyMessage, bool feedback) {
+                    unsigned int notifyMessage, bool feedback,
+                    std::string_view source) {
   {
     std::lock_guard<std::mutex> lock(refreshMutex_);
     if (refreshStop_) return;
@@ -543,6 +545,7 @@ void Index::Refresh(const tapir::Settings& settings, HWND notifyWindow,
     refreshNotifyWindow_ = notifyWindow;
     refreshNotifyMessage_ = notifyMessage;
     refreshFeedback_ = feedback;
+    refreshSource_.assign(source.empty() ? std::string_view("unknown") : source);
     refreshPending_ = true;
     // Bumping the generation throws the worker's in-flight build away. That is
     // the right call when a newer request supersedes an older one, but not for
@@ -573,6 +576,7 @@ void Index::RefreshWorker() {
     const HWND notifyWindow = refreshNotifyWindow_;
     const unsigned int notifyMessage = refreshNotifyMessage_;
     const bool feedback = refreshFeedback_;
+    const std::string source = refreshSource_;
     tapir::launches::Table tableCopy;
     std::uint64_t generation = 0;
     {
@@ -583,9 +587,19 @@ void Index::RefreshWorker() {
     refreshBuilding_ = true;
     lock.unlock();
     ConfigDir();
+    const auto rebuildStartedAt = std::chrono::steady_clock::now();
     std::shared_ptr<const Snapshot> built = BuildSnapshot(settings, tableCopy);
+    const std::size_t appCount = built->apps.size();
     const bool published = Publish(std::move(built), generation);
     if (published) {
+      const auto elapsedMs = static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now() - rebuildStartedAt)
+              .count());
+      // One line per completed rebuild, in tapir.log only; never per event.
+      diagnostics::append(util::config::logPath(),
+                          indexwatch::formatRebuildLine(source, appCount, elapsedMs) +
+                              '\n');
       if (feedback) {
         diagnostics::append(util::config::logPath(), "app index refresh completed\n");
       }
