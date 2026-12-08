@@ -126,9 +126,28 @@ HBITMAP. The decision is the **deadline** for the first visible row, not k:
   warm (5–100 ms) and arrive as the worker finishes them. The letter tile is
   the fallback for any row still pending when its `DrainReady` batch lands.
 
-These numbers are the input to the HITL decision recorded on map #39; the
-actual adoption of (k = max visible rows, top-row deadline ≈ 150 ms) into the
-show path is the implementation step, not this ticket.
+These numbers are the input to the HITL decision recorded on map #39.
+
+### Implemented in #92
+
+The recommendation's rendering half is shipped; the conclusion that k should be
+max visible rows and the top-row acceptance deadline ~150 ms is unchanged.
+`render::drawResultRow` draws a rounded `surface` letter tile (app name's first
+letter in `accent`) immediately whenever an apps row has no cached icon.
+`icons::Loader::Get` returns a cached bitmap or records a pending empty entry,
+queues background extraction and returns without blocking; `PrimeKeys` remains
+the batch prefetch. When the worker finishes, it posts `kIconReadyMessage`;
+the UI handler calls `DrainReady` (convert and cache ready `HBITMAP`s) and then
+`draw`, swapping in the real icon. There is no UI-thread extraction wait and no
+new per-row timer.
+
+Same-session query `code`, k=5, n=10 probes and first-frame / after-swap pixel
+checks are appended to `docs/budget-report.md`. The rendering fallback changes;
+it does not speed up cold shell extraction. Warm shell-extraction probe p50/p95
+for the top row was 32.73 / 45.97 ms after vs 37.98 / 40.26 ms before. A
+separate query-preset screenshot check hid/showed the popup 10 times with the
+top-row icon already cached; the real icon was present in **10/10** captures at
+150 ms. Cold in-process cache captures show letter-first then real-after-swap.
 
 ## Probe plumbing (prototype branch, not merged)
 

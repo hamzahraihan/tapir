@@ -1,6 +1,7 @@
 #include "popup_logic.h"
 
 #include <cmath>
+#include <cwctype>
 
 #include "fuzzy.h"
 #include "input.h"
@@ -166,6 +167,15 @@ int interpolateHeight(int fromDip, int toDip, float progress) noexcept {
 
 bool motionAllowed(bool configAnimations, bool clientAreaAnimations) noexcept {
   return configAnimations && clientAreaAnimations;
+}
+
+wchar_t letterTileInitial(std::wstring_view name) noexcept {
+  for (wchar_t ch : name) {
+    if (std::iswspace(static_cast<wint_t>(ch)) != 0) continue;
+    const wint_t upper = std::towupper(static_cast<wint_t>(ch));
+    return upper == WEOF ? ch : static_cast<wchar_t>(upper);
+  }
+  return L'?';
 }
 
 }  // namespace tapir::popup

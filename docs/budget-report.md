@@ -57,3 +57,120 @@ Verdict: hotkey visibility, hidden idle CPU, show animation, startup, and binary
 - IdleCpuPercentOfMachine.Hidden: 0.000, 0.000, 0.000
 - IdleCpuPercentOfMachine.VisibleIdle: 2.983, 2.465, 1.168
 - ColdStartTopRowIconMs (2026-12-07, #75): 504.16, 244.54, 325.92, 259.65, 301.72, 307.54, 285.17, 294.63, 283.25, 351.26
+
+## Icon letter-tile fallback (#92, 2026-12-08)
+
+### What changed in the measured path
+
+Apps rows now render an immediate rounded **surface** tile containing the app
+name's first letter in **accent** when `ID2D1Bitmap* icon == nullptr`. They no
+longer fall back to the kind glyph in this case. `Loader::Get` still returns a
+cached bitmap when one exists; on a cache miss it records a pending entry and
+queues background extraction without blocking the UI thread. The existing
+`kIconReadyMessage` handler calls `Loader::DrainReady` (which converts finished
+shell `HBITMAP`s into cached D2D bitmaps) and then `draw(*app)`, so the real
+icon replaces the letter tile. No deadline timer changes extraction; the 150 ms
+figure is the acceptance budget, not a UI-thread wait. Clipboard rows keep their
+existing kind glyphs.
+
+### Probe setup
+
+- Date: 2026-12-08; base `cf95ab0` vs working tree; Release MSVC; no commit.
+- `TAPIR_ICON_PROBE=1`; app query **`code`**; **k = 5**
+  (`[window] max_visible_rows = 5`); **n = 10** fresh processes per side;
+  top-row key `shell:AppsFolder\Microsoft.VisualStudioCode`.
+- Real `index.cache` copied into a fresh config directory per run; query results
+  include Visual Studio Code. OS shell cache was warm (fresh **tapir** process
+  and cold in-process icon cache; no OS shell-cache flush). Scratch configs/logs
+  are under `G:\Temp\tmp\opencode\icon92\`.
+- The printed `icon: <key> <ms> ms` probe measures shell `Extract` duration for
+  the top-row key, not screenshot time-to-pixel. p50/p95 use linear
+  interpolation on sorted samples.
+- Same-session warm-cache runs are appended; the separate recorded pre-change
+  **cold-start** row from #75 above remains p50 **294.63 ms**, p95
+  **491.18 ms**, n=10, query `code`, k=5. No truly cold OS-shell-cache run was
+  created in this session.
+
+### Before / after (same-session warm shell cache)
+
+| Build | n | p50 top-row `icon:` ms | p95 top-row `icon:` ms | Min | Max |
+|---|---:|---:|---:|---:|---:|
+| Pre-change `cf95ab0` | 10 | 37.98 | 40.26 | 31.33 | 40.65 |
+| Post-change (#92) | 10 | 32.73 | 45.97 | 29.14 | 47.06 |
+
+Raw pre-change samples (ms): 39.78, 37.39, 31.33, 38.09, 38.01, 32.25, 34.76,
+40.65, 38.33, 37.96.
+
+Raw post-change samples (ms): 44.63, 30.41, 32.30, 29.14, 37.94, 47.06,
+32.92, 32.54, 31.48, 34.29.
+
+The change removes renderer blank/fallback latency and preserves the existing
+async swap; it does not claim a shell-extraction speedup. In this run p50 moved
+-4.25 ms and p95 moved +5.71 ms, i.e. no reliable extraction improvement; the
+guaranteed change is a non-blank letter tile in the first frame. The shell's
+real-icon time and the pre-existing cold extraction cost remain separate from
+this fallback measurement. Measured warm shell extraction p50/p95 are
+**32.73 / 45.97 ms**; first-frame + real-swap screenshots are the rendering
+evidence below; the recorded repo-wide cold start above is not retroactively
+re-labelled as a warm 150 ms hit.
+
+### Query-preset `tapir.exe --demo`, k=5 (cache not artificially flushed)
+
+An additional n=10 A/B used `tapir.exe --demo --demo-query=code
+--demo-mode=apps-expanded --demo-config=<k5.toml>`, fresh process per run,
+query-preset before show, k=5, top-row `shell:AppsFolder\Microsoft.VisualStudioCode`.
+The `k5.toml` fixture contains `[window] max_visible_rows = 5`. Both sides ran
+back-to-back on the same machine; no OS shell-cache flush; in-process cache was
+cold per process. What is called "cold-cache" here is therefore **not** a
+machine-wide cold shell cache. The metric remains `icon:` `Extract` ms, not
+screenshot time-to-pixel.
+
+| Build | n | p50 top-row ms | p95 top-row ms |
+|---|---:|---:|---:|
+| Pre-change `cf95ab0` | 10 | 311.66 | 378.82 |
+| Post-change (#92) | 10 | 319.59 | 453.85 |
+
+Raw pre-change samples (ms): 301.72, 311.09, 306.80, 319.80, 312.23, 269.56,
+337.90, 281.89, 399.70, 353.29.
+
+Raw post-change samples (ms): 419.48, 463.36, 401.69, 442.23, 305.21, 333.97,
+291.07, 285.37, 273.91, 275.83.
+### Warm-cache real-icon check
+
+Separate screenshot check against `tapir.exe --demo --demo-query=code
+--demo-mode=apps-expanded`: wait for the real top-row icon, then hide/show the
+same query-preset popup **10 times**. At **150 ms** after each show, capture the
+32x32 tile; test no accent letter remains and non-surface icon pixels are
+present. Result: **10 / 10 real at 150 ms**, n=10, in-process icon cache warm
+and query-preset; this verifies warm-cache ~150 ms real-icon rendering. This is
+a hit-rate check at the acceptance deadline, not a replacement for the
+`icon:` extraction p50/p95 table above. Cold in-process cache results are the
+letter-first / real-after screenshots below.
+
+### Cold in-process cache screenshots (`tapir.exe --demo`)
+
+Fresh process per capture; built-in demo apps; query **`code`**;
+`--demo-mode=apps-expanded`; **`--demo`**, no repo files changed. First frame is
+captured when the popup first becomes visible; real frame after the swap ~1.2 s.
+Images are outside the repo:
+
+- `G:\Temp\tmp\opencode\icon92\letter-swap-final2\letter-first-frame.png`
+- `G:\Temp\tmp\opencode\icon92\letter-swap-final2\mid-150ms.png`
+- `G:\Temp\tmp\opencode\icon92\letter-swap-final2\real-after-swap.png`
+- `G:\Temp\tmp\opencode\icon92\letter-swap-final2\letter-first-frame.tile.png`
+  (32x32 crop)
+- `G:\Temp\tmp\opencode\icon92\letter-swap-final2\real-after-swap.tile.png`
+  (32x32 crop)
+
+Pixel analysis of the top-row 32x32 tile at `(24,98)`, checked against config
+surface `#313244`, accent `#cba6f7`, black, and other pixels (±12 per channel):
+
+| Frame | surface | accent | other | dark | Reading |
+|---|---:|---:|---:|---:|---|
+| letter-first-frame | 967 | 21 | 36 | 0 | Surface rounded tile; accent **V** for Visual Studio Code; remaining pixels are anti-aliasing; no dark/blank pixels. `mid-150ms` is saved; this capture's cold shell did not swap by 150 ms, and it is not claimed as warm proof. |
+| real-after-swap | 412 | 0 | 612 | 0 | Real shell icon pixels replace the letter; accent **V** is gone; no dark/blank pixels. |
+
+The first frame is therefore never blank; real-icon swap is verified by pixel
+change in the same tile. Release `tapir_tests`: **346 test cases passed,
+3538 assertions passed, 0 failed, 0 skipped** (344/3528 before #92; +2 test
+cases / +10 assertions); `check-ui-glyphs.ps1` passed.

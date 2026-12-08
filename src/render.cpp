@@ -110,6 +110,7 @@ struct Painter::Impl {
     ComPtr<IDWriteTextFormat> pinFormat;
     ComPtr<IDWriteTextFormat> titleFormat;
     ComPtr<IDWriteTextFormat> titleStrongFormat;
+    ComPtr<IDWriteTextFormat> tileLetterFormat;
     ComPtr<IDWriteTextFormat> subtitleFormat;
     ComPtr<IDWriteTextFormat> labelFormat;
     ComPtr<IDWriteTextFormat> keyFormat;
@@ -294,6 +295,7 @@ bool createFormats(Impl& p) {
         !makeFormat(glyphFamily, 16.0f, DWRITE_FONT_WEIGHT_NORMAL, p.pinFormat) ||
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_MEDIUM, p.titleFormat) ||
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.titleStrongFormat) ||
+        !makeFormat(textFamily, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.tileLetterFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.subtitleFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.labelFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.keyFormat) ||
@@ -311,6 +313,9 @@ bool createFormats(Impl& p) {
     p.pinFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     configureFormat(p.titleFormat.Get());
     configureFormat(p.titleStrongFormat.Get());
+    configureFormat(p.tileLetterFormat.Get());
+    p.tileLetterFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    p.tileLetterFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     configureFormat(p.subtitleFormat.Get());
     configureFormat(p.labelFormat.Get());
     configureFormat(p.keyFormat.Get());
@@ -373,6 +378,23 @@ void drawKindGlyph(Impl& p, clipboard::ClipboardKind kind,
                       tile.left + 2.0f * scale, tile.top + 2.0f * scale,
                       tile.right - tile.left - 4.0f * scale,
                       tile.bottom - tile.top - 4.0f * scale, false);
+}
+
+// Fallback shown the moment an app row has no cached shell icon: a rounded
+// surface tile (already filled by the caller) with the app name's first letter
+// in the accent color. The real icon replaces it when kIconReadyMessage arrives.
+void drawLetterTile(Impl& p, std::wstring_view name, const D2D1_RECT_F& tile) {
+    const wchar_t letter = tapir::popup::letterTileInitial(name);
+    const float w = tile.right - tile.left;
+    const float h = tile.bottom - tile.top;
+    if (w <= 0.0f || h <= 0.0f || p.tileLetterFormat == nullptr) return;
+    const CachedLayout* cached =
+        customLayout(p, p.tileLetterFormat.Get(), std::wstring_view(&letter, 1),
+                     w, h, false);
+    if (cached == nullptr || cached->layout == nullptr) return;
+    p.target->DrawTextLayout(D2D1::Point2F(tile.left, tile.top),
+                              cached->layout.Get(), p.accent.Get(),
+                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 // Segoe Fluent Icons "Pin"; Segoe MDL2 Assets carries the same code point, so the
@@ -573,6 +595,8 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     if (row.icon != nullptr) {
         p.target->DrawBitmap(row.icon, tile, 1.0f,
                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    } else if (row.letterTile) {
+        drawLetterTile(p, row.title, tile);
     } else {
         drawKindGlyph(p, row.kind, tile, scale);
     }

@@ -314,3 +314,12 @@ TEST_CASE("pin marker is dropped when a row cannot keep a readable title") {
     CHECK(pinMarkerLayout(187.0f, 68.0f).width == 0.0f);
     CHECK(pinMarkerLayout(188.0f, 68.0f).width == 16.0f);
 }
+
+TEST_CASE("letterTileInitial picks the app name's first letter") {
+    CHECK_EQ(tapir::popup::letterTileInitial(L"Visual Studio Code"), L'V');
+    CHECK_EQ(tapir::popup::letterTileInitial(L"chrome"), L'C');
+    CHECK_EQ(tapir::popup::letterTileInitial(L"7-Zip"), L'7');
+    CHECK_EQ(tapir::popup::letterTileInitial(L"  notion"), L'N');
+    CHECK_EQ(tapir::popup::letterTileInitial(L""), L'?');
+    CHECK_EQ(tapir::popup::letterTileInitial(L"   "), L'?');
+}

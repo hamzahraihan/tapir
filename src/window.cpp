@@ -555,6 +555,7 @@ void draw(AppState& app) {
             if (found == nullptr) continue;
             rows[i].title = found->name;
             rows[i].subtitle = appSubtitle(*found);
+            rows[i].letterTile = true;
             if (view.listVisible && app.gfx != nullptr && app.gfx->iconLoader) {
                 rows[i].icon = app.gfx->iconLoader->Get(found->iconKey, app.dpi).Get();
             }
