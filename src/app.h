@@ -129,7 +129,7 @@ const index::App* appAtResult(const AppState& app, std::size_t resultIndex);
 std::wstring_view ghostTitle(const AppState& app) noexcept;
 void moveSelection(AppState& app, int delta);
 void scrollResults(AppState& app, int notches);
-bool launchSelected(AppState& app);
+bool launchSelected(AppState& app, std::wstring& failureReason);
 
 } // namespace app
 } // namespace tapir

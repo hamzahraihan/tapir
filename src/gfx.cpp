@@ -18,7 +18,7 @@ constexpr int kDarkModeAttribute = 20; // DWMWA_USE_IMMERSIVE_DARK_MODE
 constexpr int kBackdropTypeAttribute = 38;
 constexpr int kBackdropNone = 1;         // DWMSBT_NONE
 constexpr int kBackdropMica = 2;         // DWMSBT_MAINWINDOW
-constexpr int kBackdropTransient = 4;    // DWMSBT_TRANSIENTWINDOW
+constexpr int kBackdropTransient = 3;    // DWMSBT_TRANSIENTWINDOW
 constexpr UINT kGetHighContrast = 0x0042;
 constexpr DWORD kHighContrastOn = 0x00000001;
 

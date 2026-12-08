@@ -829,9 +829,8 @@ void openMoreMenu(AppState& app) {
     app.hoveredRow = -1;
     refreshMoreMenu(app);
     // A painted popup has no HMENU to raise the system menu events. Raise
-    // the UIA event on the Menu element and the MSAA menu-popup pair from
-    // client child 2, then the structure change and the first item's
-    // selection (uia-search-menu.md §6):
+    // the UIA events on the Menu element itself, then the structure change
+    // and the first item's selection (uia-search-menu.md §6):
     //
     //   REORDER(CREATE/SHOW) -> MenuOpened -> Selection(item 1)
     if (app.popup != nullptr) draw(app); // mutate -> draw -> notify
@@ -1323,12 +1322,15 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
 
 void openSelected(AppState& app) {
     if (app.demoMode) return;
-    if (app::launchSelected(app)) {
+    std::wstring reason;
+    if (app::launchSelected(app, reason)) {
         hide(app);
         return;
     }
-    OutputDebugStringA("tapir: launch failed\n");
-    diagnostics::append(util::config::logPath(), "tapir: launch failed\n");
+    if (reason.empty()) reason = L"the target went away";
+    const std::wstring line = L"tapir: launch failed - " + reason + L"\n";
+    OutputDebugStringW(line.c_str());
+    diagnostics::append(util::config::logPath(), util::wideToUtf8(line));
     setStatus(app, status::launchFailure());
 }
 
@@ -2738,16 +2740,24 @@ void notifySelectionEvent(AppState& app, Node kind, std::size_t index) noexcept 
 
 void notifyMenuOpened(AppState& app) noexcept {
     if (!app.visible) return;
-    // EVENT_SYSTEM_MENUPOPUPSTART maps to UIA_MenuOpenedEventId; adding
-    // UiaRaiseAutomationEvent here would announce the boundary twice.
-    notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPSTART, CHILDID_SELF);
+    // UIA-native: the MSAA bridge resolves MENUPOPUP events to the root Pane
+    // and ignores the child id, so the MenuOpened source could never be the
+    // Menu element through the WinEvent. Raise it on the Menu provider itself
+    // and do not raise the WinEvent too, or the boundary is announced twice.
+    AccessibleNode* menu = accessibleSlotObject(app, 2);
+    if (menu == nullptr) return;
+    UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(menu),
+                            UIA_MenuOpenedEventId);
 }
 
 void notifyMenuClosed(AppState& app) noexcept {
-    // The menu state has already been committed and rendered. The event source
-    // is the formerly slot-2 Menu element; UIA_MenuClosedEventId does not
-    // require querying slot 2 back as a Menu after it has disappeared.
-    notifyAccessibleEvent(app, EVENT_SYSTEM_MENUPOPUPEND, CHILDID_SELF);
+    // Raised before the menu state is cleared, while slot 2 is still the Menu
+    // element (closeMoreMenu calls this first).
+    if (!app.visible) return;
+    AccessibleNode* menu = accessibleSlotObject(app, 2);
+    if (menu == nullptr) return;
+    UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(menu),
+                            UIA_MenuClosedEventId);
 }
 
 void ensureAccessibleRoot(AppState& app) {
@@ -2798,16 +2808,17 @@ void deleteSelected(AppState& app) {
 
 void closeMoreMenu(AppState& app, bool notifyFocus = true) {
     const bool wasOpen = app.moreMenuOpen;
-    // Mutate, render, then notify (uia-search-menu.md §6). After
-    // MenuClosed, report the structure change and focus back on Search.
+    if (!wasOpen) return;
+    // The MENUPOPUPEND source resolves from the live object (client child 2),
+    // so raise it while the menu is still exposed, then mutate, render and
+    // report the structure change and the focus return to Search
+    // (uia-search-menu.md §6).
+    notifyMenuClosed(app);
     app.moreMenuOpen = false;
     app.moreCount = 0;
-    if (wasOpen) {
-        if (app.popup != nullptr) draw(app); // mutate -> draw -> notify
-        notifyMenuClosed(app);
-        notifyStructureChanged(app);
-        if (notifyFocus) notifyAccessibleFocus(app);
-    }
+    if (app.popup != nullptr) draw(app); // mutate -> draw -> notify
+    notifyStructureChanged(app);
+    if (notifyFocus) notifyAccessibleFocus(app);
 }
 
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {

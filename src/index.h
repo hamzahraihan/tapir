@@ -99,7 +99,13 @@ class Index {
   // published yet. Used for the stale-on-show refresh: packaged (MSIX) installs
   // are not reliably reported by shell notifications.
   std::optional<std::chrono::steady_clock::duration> SnapshotAge() const;
-  static bool Launch(const App& app, HWND owner);
+  // Why a launch failed: `reason` is empty when the target went away, or
+  // holds the Win32 error / HRESULT text when the shell refused.
+  struct LaunchResult {
+    bool ok = false;
+    std::wstring reason;
+  };
+  static LaunchResult Launch(const App& app, HWND owner);
   void RecordLaunch(const App& app);
 
   // Pure: the curated demo app list. No I/O.

@@ -32,9 +32,11 @@ with one-based `ROLE_SYSTEM_MENUITEM` children when the More menu is open.
 Never both list and menu are present. List names, result rows, subtitles and
 selection shapes are unchanged; menu-item names remain their action labels.
 Menu items expose `Invoke` only, not `ExpandCollapse`. Result-set changes
-raise reorder plus create/show alongside the existing selection events; menu
-popup start/end continue to bridge to `MenuOpened` / `MenuClosed`; focus
-returns to `Search`, not to a result row.
+raise reorder plus create/show alongside the existing selection events; the
+menu boundary is raised as the native UIA `MenuOpened` / `MenuClosed` events on
+the `Menu` element (the MSAA `MENUPOPUPSTART/END` pair was dropped: the bridge
+attributed it to the root pane, never the menu); focus returns to `Search`, not
+to a result row.
 
 The existing object is grown with `IAccessibleEx` (and
 `IRawElementProviderSimple`, reached through `IServiceProvider` for the UIA

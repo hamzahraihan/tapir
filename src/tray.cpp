@@ -167,7 +167,9 @@ bool showFirstRunHint(std::wstring_view hotkey) {
 
     std::wstring body = L"Press ";
     body += hotkey;
-    body += L" to open tapir.";
+    body += L" to open ";
+    body += kAppName;
+    body += L'.';
     const size_t maxBody = (sizeof(data.szInfo) / sizeof(data.szInfo[0])) - 1;
     if (body.size() > maxBody) body.resize(maxBody);
     wcscpy_s(data.szInfo, body.c_str());

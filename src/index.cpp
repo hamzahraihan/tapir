@@ -667,18 +667,41 @@ void Index::LoadDemo() {
   snapshot_ = std::make_shared<Snapshot>(std::move(snapshot));
 }
 
-bool Index::Launch(const App& app, HWND owner) {
+namespace {
+
+// Compact reason text for a failed launch: the system message when one
+// exists, always with the numeric code.
+std::wstring reasonText(DWORD code) {
+  wchar_t* buffer = nullptr;
+  const DWORD length = ::FormatMessageW(
+      FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+          FORMAT_MESSAGE_IGNORE_INSERTS,
+      nullptr, code, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
+  std::wstring text =
+      length > 0 && buffer != nullptr ? std::wstring(buffer, length) : L"error";
+  if (buffer != nullptr) ::LocalFree(buffer);
+  while (!text.empty() &&
+         (text.back() == L' ' || text.back() == L'\r' || text.back() == L'\n')) {
+    text.pop_back();
+  }
+  return text + L" (" + std::to_wstring(code) + L")";
+}
+
+} // namespace
+
+Index::LaunchResult Index::Launch(const App& app, HWND owner) {
   ComInitializer com;
   if (app.aumid.find(L'!') != std::wstring::npos) {
     ComPtr<IApplicationActivationManager> manager;
-    if (FAILED(::CoCreateInstance(
-            CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER,
-            IID_PPV_ARGS(manager.GetAddressOf())))) {
-      return false;
-    }
+    HRESULT hr = ::CoCreateInstance(
+        CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER,
+        IID_PPV_ARGS(manager.GetAddressOf()));
+    if (FAILED(hr)) return {false, L"activation manager unavailable: " + reasonText(static_cast<DWORD>(hr))};
     DWORD processId = 0;
-    return SUCCEEDED(manager->ActivateApplication(
-        app.aumid.c_str(), app.arguments.c_str(), AO_NONE, &processId));
+    hr = manager->ActivateApplication(
+        app.aumid.c_str(), app.arguments.c_str(), AO_NONE, &processId);
+    if (FAILED(hr)) return {false, L"activation refused: " + reasonText(static_cast<DWORD>(hr))};
+    return {true, {}};
   }
 
   SHELLEXECUTEINFOW info{};
@@ -690,7 +713,8 @@ bool Index::Launch(const App& app, HWND owner) {
   info.lpDirectory =
       app.workingDirectory.empty() ? nullptr : app.workingDirectory.c_str();
   info.nShow = SW_SHOWNORMAL;
-  return ::ShellExecuteExW(&info) != FALSE;
+  if (::ShellExecuteExW(&info) == FALSE) return {false, reasonText(::GetLastError())};
+  return {true, {}};
 }
 
 std::wstring Index::ConfigDir() const {
