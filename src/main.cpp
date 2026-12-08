@@ -31,6 +31,7 @@ std::wstring instanceName(std::wstring_view suffix) {
 
 struct DemoArgs {
     bool demo = false;
+    bool highContrast = false;
     std::wstring demoQuery = L"code";
     bool clipboardMode = false;
     // Compact mode hides the list for an empty Apps query; captures of the
@@ -51,6 +52,9 @@ DemoArgs parseDemoArgs() {
         const std::wstring arg(argv[i]);
         if (arg == L"--demo") {
             args.demo = true;
+        } else if (arg == L"--demo-high-contrast") {
+            args.demo = true;
+            args.highContrast = true;
         } else if (arg.rfind(kDemoQueryPrefix, 0) == 0) {
             args.demo = true;
             args.demoQuery = arg.substr(kDemoQueryPrefix.size());
@@ -107,6 +111,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     tapir::AppState app;
     app.demoMode = demoArgs.demo;
+    app.demoHighContrast = demoArgs.highContrast;
     app.demoQuery = demoArgs.demoQuery;
 
     if (demoArgs.demo) {

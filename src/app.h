@@ -50,6 +50,9 @@ struct AppState {
     bool visible = false;
     Settings settings = defaultSettings();
     bool demoMode = false;
+    // Demo/capture override: render with Windows high-contrast system colors
+    // without changing the machine's accessibility settings.
+    bool demoHighContrast = false;
     std::wstring demoQuery;
     std::unique_ptr<gfx::Context> gfx;
     input::TextBuffer text;

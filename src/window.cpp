@@ -442,10 +442,7 @@ void reposition(AppState& app, int heightDip) {
 }
 
 bool highContrastActive() noexcept {
-    HIGHCONTRASTW hc{};
-    hc.cbSize = sizeof(hc);
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != 0 &&
-           (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    return render::highContrastActive();
 }
 
 void draw(AppState& app) {
@@ -491,7 +488,7 @@ void draw(AppState& app) {
     view.search.widthDip = static_cast<float>(widths.listDip);
     view.search.heightDip = render::kSearchRowHeightDip;
     view.firstVisibleRow = app.scrollOffset;
-    view.highContrast = highContrastActive();
+    view.highContrast = highContrastActive() || app.demoHighContrast;
     view.dpi = app.dpi;
 
     view.details.show = widths.paneDip > 0;
@@ -3352,6 +3349,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app && !motionAllowed(*app)) {
             snapSelection(*app);
             snapCompact(*app);
+        }
+        if (app && wParam == SPI_SETHIGHCONTRAST) {
+            if (app->gfx != nullptr && app->popup != nullptr) {
+                gfx::applyPalette(*app->gfx, app->popup, app->settings);
+            }
+            if (app->popup != nullptr) draw(*app);
         }
         return 0;
     case WM_SETFOCUS:

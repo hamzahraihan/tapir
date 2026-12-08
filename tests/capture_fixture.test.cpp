@@ -27,6 +27,16 @@ tapir::config::ParseResult parseFixture(const char* name) {
 
 } // namespace
 
+TEST_CASE("the high contrast capture fixture parses without warnings") {
+    const tapir::config::ParseResult parsed = parseFixture("capture-high-contrast.toml");
+
+    CHECK(parsed.valid);
+    CHECK(parsed.diagnostics.empty());
+    CHECK(parsed.settings.window.widthDip == 680);
+    CHECK(parsed.settings.window.maxVisibleRows == 8);
+    CHECK(parsed.settings.theme.backdrop == tapir::Backdrop::None);
+}
+
 TEST_CASE("the alternate capture fixture parses without warnings") {
     const tapir::config::ParseResult parsed = parseFixture("capture-mica-light.toml");
 

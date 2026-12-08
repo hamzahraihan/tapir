@@ -9,7 +9,11 @@ param(
     # Optional fixture loaded by the demo build via --demo-config. Demo runs read
     # no config.toml, so captures are hermetic by default; pass a fixture to prove
     # a theme/backdrop that differs from the built-in defaults.
-    [string]$DemoConfig = ''
+    [string]$DemoConfig = '',
+    # Demo-only high-contrast override. Actual colors come from Windows system
+    # colors; this switch forces the high-contrast rendering path without changing
+    # machine-wide accessibility settings.
+    [switch]$HighContrast
 )
 
 $ErrorActionPreference = 'Stop'
@@ -212,6 +216,7 @@ function Start-Demo([string]$query, [string]$mode = 'apps') {
     $arguments = @('--demo', "--demo-query=$query")
     if ($mode) { $arguments += "--demo-mode=$mode" }
     if ($DemoConfig) { $arguments += "--demo-config=$DemoConfig" }
+    if ($HighContrast) { $arguments += "--demo-high-contrast" }
     $process = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru
     try {
         $hwnd = Wait-ForPopup $process
