@@ -63,6 +63,9 @@ struct ResultRowView {
     // Opt in to path/URL-aware tail ellipsis (keeps the last path component).
     bool tailEllipsis = false;
     ID2D1Bitmap* icon = nullptr;
+    // Apps rows without a cached shell icon draw a letter tile immediately
+    // instead of a blank tile; `kIconReadyMessage` swaps the real icon in.
+    bool letterTile = false;
 };
 
 struct SectionView {

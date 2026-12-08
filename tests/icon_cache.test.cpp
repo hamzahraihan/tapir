@@ -100,6 +100,22 @@ TEST_CASE("icons: Clear removes all entries") {
   CHECK(cache.Find(L"b") == nullptr);
 }
 
+TEST_CASE("icons: pending empty icon can be replaced by ready bitmap for kIconReadyMessage") {
+  Cache<Microsoft::WRL::ComPtr<IUnknown>> cache(4);
+  cache.Put(L"shell:AppsFolder\\Microsoft.VisualStudioCode", Microsoft::WRL::ComPtr<IUnknown>{});
+  auto* pending = cache.Find(L"shell:AppsFolder\\Microsoft.VisualStudioCode");
+  REQUIRE(pending != nullptr);
+  CHECK(pending->Get() == nullptr);
+
+  Microsoft::WRL::ComPtr<IUnknown> ready;
+  ready.Attach(new FakeUnknown());
+  cache.Put(L"shell:AppsFolder\\Microsoft.VisualStudioCode", ready);
+
+  auto* found = cache.Find(L"shell:AppsFolder\\Microsoft.VisualStudioCode");
+  REQUIRE(found != nullptr);
+  CHECK(found->Get() == ready.Get());
+}
+
 TEST_CASE("icons: cached ComPtr stays valid across repeated finds") {
   Cache<Microsoft::WRL::ComPtr<IUnknown>> cache(4);
   Microsoft::WRL::ComPtr<IUnknown> value;

@@ -59,6 +59,10 @@ int resultRowAtY(float yDip, std::size_t rowCount,
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept;
 bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexcept;
 
+// First letter of an app name for the icon fallback tile: leading whitespace is
+// skipped, the letter is upper-cased, and an empty name falls back to '?'.
+wchar_t letterTileInitial(std::wstring_view name) noexcept;
+
 // Pin marker slot on a clipboard result row, in DIP. The marker shares the
 // timestamp's right inset, so the row's right edge stays free of any type label
 // (ADR-0001), and `titleRight` is the furthest the title may run before it
