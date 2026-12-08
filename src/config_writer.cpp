@@ -1,5 +1,7 @@
 #include "config_writer.h"
 
+#include "settings_keys.h"
+
 #include <cstddef>
 #include <cstdio>
 #include <cwchar>
@@ -301,51 +303,52 @@ std::wstring colorText(Rgb color) {
     return buffer;
 }
 
-// The one Settings -> editor text mapping. Keep in sync with the keys in
-// settings_ui.cpp's field table; each key is a config.toml key.
+// The one Settings -> editor text mapping. Keys live in settings_keys.h.
 std::wstring settingsText(const Settings& settings, std::string_view key) {
-    if (key == "general.version") return std::to_wstring(settings.general.version);
-    if (key == "general.hotkey") return settings.general.hotkey;
-    if (key == "general.animations") return boolText(settings.general.animations);
-    if (key == "general.start_with_windows") return boolText(settings.general.startWithWindows);
-    if (key == "theme.backdrop") {
+    using FieldId = tapir::settings_keys::FieldId;
+
+    const tapir::settings_keys::KeySpec* keySpec = tapir::settings_keys::findDotted(key);
+    if (keySpec == nullptr) return {};
+
+    switch (keySpec->field) {
+    case FieldId::GeneralVersion: return std::to_wstring(settings.general.version);
+    case FieldId::GeneralHotkey: return settings.general.hotkey;
+    case FieldId::GeneralAnimations: return boolText(settings.general.animations);
+    case FieldId::GeneralStartWithWindows: return boolText(settings.general.startWithWindows);
+    case FieldId::ThemeBackdrop:
         return settings.theme.backdrop == Backdrop::Acrylic
                    ? L"acrylic"
                    : (settings.theme.backdrop == Backdrop::Mica ? L"mica" : L"none");
-    }
-    if (key == "theme.backdrop_opacity") return std::to_wstring(settings.theme.backdropOpacity);
-    if (key == "theme.font") return settings.theme.font;
-    if (key == "theme.background") return colorText(settings.theme.background);
-    if (key == "theme.foreground") return colorText(settings.theme.foreground);
-    if (key == "theme.accent") return colorText(settings.theme.accent);
-    if (key == "theme.muted") return colorText(settings.theme.muted);
-    if (key == "theme.surface") return colorText(settings.theme.surface);
-    if (key == "theme.selection") return colorText(settings.theme.selection);
-    if (key == "theme.preset") return settings.theme.preset;
-    if (key == "theme.mode") {
-        return settings.theme.mode == ThemeMode::Dark ? L"dark" : L"light";
-    }
-    if (key == "window.monitor") {
+    case FieldId::ThemeBackdropOpacity:
+        return std::to_wstring(settings.theme.backdropOpacity);
+    case FieldId::ThemeFont: return settings.theme.font;
+    case FieldId::ThemeBackground: return colorText(settings.theme.background);
+    case FieldId::ThemeForeground: return colorText(settings.theme.foreground);
+    case FieldId::ThemeAccent: return colorText(settings.theme.accent);
+    case FieldId::ThemeMuted: return colorText(settings.theme.muted);
+    case FieldId::ThemeSurface: return colorText(settings.theme.surface);
+    case FieldId::ThemeSelection: return colorText(settings.theme.selection);
+    case FieldId::ThemePreset: return settings.theme.preset;
+    case FieldId::ThemeMode: return settings.theme.mode == ThemeMode::Dark ? L"dark" : L"light";
+    case FieldId::WindowMonitor: {
         const MonitorSelection& monitor = settings.window.monitor;
         if (monitor.kind == Monitor::Cursor) return L"cursor";
         if (monitor.kind == Monitor::Active) return L"active";
         if (monitor.kind == Monitor::Primary) return L"primary";
         return std::to_wstring(monitor.index);
     }
-    if (key == "window.position") {
+    case FieldId::WindowPosition:
         return settings.window.position == WindowPosition::Center ? L"center" : L"upper-center";
+    case FieldId::WindowWidth: return std::to_wstring(settings.window.widthDip);
+    case FieldId::WindowCompact: return boolText(settings.window.compact);
+    case FieldId::WindowMaxVisibleRows: return std::to_wstring(settings.window.maxVisibleRows);
+    case FieldId::WindowDetailsPane: return boolText(settings.window.detailsPane);
+    case FieldId::HistoryMaxEntries: return std::to_wstring(settings.history.maxEntries);
+    case FieldId::HistoryMaxEntryBytes: return std::to_wstring(settings.history.maxEntryBytes);
+    case FieldId::HistoryIgnoreProcesses: return joinList(settings.history.ignoreProcesses);
+    case FieldId::IndexSources: return joinList(settings.index.sources);
+    case FieldId::PrivacyEncryptHistory: return boolText(settings.privacy.encryptHistory);
     }
-    if (key == "window.width") return std::to_wstring(settings.window.widthDip);
-    if (key == "window.compact") return boolText(settings.window.compact);
-    if (key == "window.max_visible_rows") {
-        return std::to_wstring(settings.window.maxVisibleRows);
-    }
-    if (key == "window.details_pane") return boolText(settings.window.detailsPane);
-    if (key == "history.max_entries") return std::to_wstring(settings.history.maxEntries);
-    if (key == "history.max_entry_bytes") return std::to_wstring(settings.history.maxEntryBytes);
-    if (key == "history.ignore_processes") return joinList(settings.history.ignoreProcesses);
-    if (key == "index.sources") return joinList(settings.index.sources);
-    if (key == "privacy.encrypt_history") return boolText(settings.privacy.encryptHistory);
     return {};
 }
 

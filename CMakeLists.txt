@@ -77,6 +77,7 @@ add_executable(${APP_NAME} WIN32
   src/popup_logic.h
   src/render.cpp
   src/render.h
+  src/settings_keys.h
   src/settings_ui.cpp
   src/settings_ui.h
   src/tray.cpp

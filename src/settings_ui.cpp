@@ -2,6 +2,7 @@
 
 #include "constants.h"
 #include "hotkey.h"
+#include "settings_keys.h"
 #include "themes.h"
 #include "update_check.h"
 #include "util/config_path.h"
@@ -38,41 +39,42 @@ using tapir::util::updatemanifest::kReleasesUrl;
 enum class Kind { Bool, Int, Float, Text, Hotkey, Color, Cycle, List };
 
 struct Field {
-    const char* key;
+    tapir::settings_keys::FieldId key;
     const wchar_t* label;
     int tab;
     Kind kind;
 };
 
 constexpr Field kFields[] = {
-    {"general.version", L"Config version", 0, Kind::Int},
-    {"general.hotkey", L"Hotkey", 0, Kind::Hotkey},
-    {"general.animations", L"Animations", 0, Kind::Bool},
-    {"general.start_with_windows", L"Start with Windows", 0, Kind::Bool},
-    {"theme.backdrop", L"Backdrop", 1, Kind::Cycle},
-    {"theme.backdrop_opacity", L"Backdrop opacity", 1, Kind::Float},
-    {"theme.font", L"Font", 1, Kind::Text},
-    {"theme.background", L"Background", 1, Kind::Color},
-    {"theme.foreground", L"Foreground", 1, Kind::Color},
-    {"theme.accent", L"Accent", 1, Kind::Color},
-    {"theme.muted", L"Muted", 1, Kind::Color},
-    {"theme.surface", L"Surface", 1, Kind::Color},
-    {"theme.selection", L"Selection", 1, Kind::Color},
-    {"window.monitor", L"Monitor", 2, Kind::Cycle},
-    {"window.position", L"Position", 2, Kind::Cycle},
-    {"window.width", L"Width (DIP)", 2, Kind::Int},
-    {"window.compact", L"Compact mode", 2, Kind::Bool},
-    {"window.max_visible_rows", L"Max visible rows", 2, Kind::Int},
-    {"window.details_pane", L"Details pane", 2, Kind::Bool},
-    {"history.max_entries", L"Max entries", 3, Kind::Int},
-    {"history.max_entry_bytes", L"Max entry bytes", 3, Kind::Int},
-    {"history.ignore_processes", L"Ignored processes", 3, Kind::List},
-    {"index.sources", L"Index sources", 4, Kind::List},
-    {"privacy.encrypt_history", L"Encrypt history", 4, Kind::Bool},
-    {"theme.preset", L"Theme", 1, Kind::Cycle},
-    {"theme.mode", L"Theme mode", 1, Kind::Cycle},
+    {tapir::settings_keys::FieldId::GeneralVersion, L"Config version", 0, Kind::Int},
+    {tapir::settings_keys::FieldId::GeneralHotkey, L"Hotkey", 0, Kind::Hotkey},
+    {tapir::settings_keys::FieldId::GeneralAnimations, L"Animations", 0, Kind::Bool},
+    {tapir::settings_keys::FieldId::GeneralStartWithWindows, L"Start with Windows", 0, Kind::Bool},
+    {tapir::settings_keys::FieldId::ThemeBackdrop, L"Backdrop", 1, Kind::Cycle},
+    {tapir::settings_keys::FieldId::ThemeBackdropOpacity, L"Backdrop opacity", 1, Kind::Float},
+    {tapir::settings_keys::FieldId::ThemeFont, L"Font", 1, Kind::Text},
+    {tapir::settings_keys::FieldId::ThemeBackground, L"Background", 1, Kind::Color},
+    {tapir::settings_keys::FieldId::ThemeForeground, L"Foreground", 1, Kind::Color},
+    {tapir::settings_keys::FieldId::ThemeAccent, L"Accent", 1, Kind::Color},
+    {tapir::settings_keys::FieldId::ThemeMuted, L"Muted", 1, Kind::Color},
+    {tapir::settings_keys::FieldId::ThemeSurface, L"Surface", 1, Kind::Color},
+    {tapir::settings_keys::FieldId::ThemeSelection, L"Selection", 1, Kind::Color},
+    {tapir::settings_keys::FieldId::WindowMonitor, L"Monitor", 2, Kind::Cycle},
+    {tapir::settings_keys::FieldId::WindowPosition, L"Position", 2, Kind::Cycle},
+    {tapir::settings_keys::FieldId::WindowWidth, L"Width (DIP)", 2, Kind::Int},
+    {tapir::settings_keys::FieldId::WindowCompact, L"Compact mode", 2, Kind::Bool},
+    {tapir::settings_keys::FieldId::WindowMaxVisibleRows, L"Max visible rows", 2, Kind::Int},
+    {tapir::settings_keys::FieldId::WindowDetailsPane, L"Details pane", 2, Kind::Bool},
+    {tapir::settings_keys::FieldId::HistoryMaxEntries, L"Max entries", 3, Kind::Int},
+    {tapir::settings_keys::FieldId::HistoryMaxEntryBytes, L"Max entry bytes", 3, Kind::Int},
+    {tapir::settings_keys::FieldId::HistoryIgnoreProcesses, L"Ignored processes", 3, Kind::List},
+    {tapir::settings_keys::FieldId::IndexSources, L"Index sources", 4, Kind::List},
+    {tapir::settings_keys::FieldId::PrivacyEncryptHistory, L"Encrypt history", 4, Kind::Bool},
+    {tapir::settings_keys::FieldId::ThemePreset, L"Theme", 1, Kind::Cycle},
+    {tapir::settings_keys::FieldId::ThemeMode, L"Theme mode", 1, Kind::Cycle},
 };
 constexpr int kFieldCount = static_cast<int>(std::size(kFields));
+static_assert(std::size(kFields) == tapir::settings_keys::kKeyCount);
 
 constexpr const wchar_t* kTabs[] = {L"General", L"Appearance", L"Window", L"History",
                                     L"Advanced"};
@@ -234,7 +236,8 @@ void initializeValues(State& state) {
     // One mapping (config_writer::settingsText) from Settings to editor text, so
     // nothing here can drift from the canonical defaults in config.h.
     for (int i = 0; i < kFieldCount; ++i) {
-        state.values[i] = config_writer::settingsText(state.draft, kFields[i].key);
+        state.values[i] = config_writer::settingsText(
+            state.draft, tapir::settings_keys::dottedName(kFields[i].key));
     }
 }
 
@@ -793,7 +796,8 @@ void cycleField(State& state, int field, int step) {
 // after a reset still leaves the file untouched.
 void resetField(State& state, int field) {
     if (field < 0 || field >= kFieldCount) return;
-    state.values[field] = config_writer::settingsText(defaultSettings(), kFields[field].key);
+    state.values[field] = config_writer::settingsText(
+        defaultSettings(), tapir::settings_keys::dottedName(kFields[field].key));
     if (state.focus == field) {
         state.edit = state.values[field];
         state.caret = state.edit.size();
@@ -805,7 +809,8 @@ void resetField(State& state, int field) {
 void resetAllFields(State& state) {
     const Settings defaults = defaultSettings();
     for (int i = 0; i < kFieldCount; ++i) {
-        state.values[i] = config_writer::settingsText(defaults, kFields[i].key);
+        state.values[i] = config_writer::settingsText(
+            defaults, tapir::settings_keys::dottedName(kFields[i].key));
     }
     if (state.focus >= 0 && state.focus < kFieldCount) {
         state.edit = state.values[state.focus];
@@ -828,7 +833,7 @@ void accept(State& state) {
     result.ok = true;
     for (int i = 0; i < kFieldCount; ++i) {
         config_writer::Value value;
-        value.key = kFields[i].key;
+        value.key = tapir::settings_keys::dottedName(kFields[i].key);
         const std::wstring text = trim(state.values[i]);
         switch (kFields[i].kind) {
         case Kind::Bool:
