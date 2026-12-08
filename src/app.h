@@ -78,6 +78,11 @@ struct AppState {
     std::unique_ptr<index::Index> appIndex;
     std::unique_ptr<util::StartMenuWatcher> startMenuWatcher;
     bool indexRebuildTimerActive = false;
+    // Triggering source for the rebuild armed on kIndexRebuildTimerId
+    // (e.g. "appsfolder", "startmenu", "stale-on-show"); stamped by
+    // scheduleIndexRebuild, read when the debounce fires. Last trigger wins
+    // when several sources share one pending rebuild.
+    std::string rebuildSource;
     // SHChangeNotifyRegister id for shell:AppsFolder, 0 when unavailable.
     ULONG appsFolderNotifyId = 0;
     // RegisterWindowMessageW(L"TaskbarCreated"); 0 when the broadcast is

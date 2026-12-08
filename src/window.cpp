@@ -634,6 +634,13 @@ constexpr UINT_PTR kReloadTimerId = 3;
 constexpr UINT_PTR kHistorySaveTimerId = 4;
 constexpr UINT_PTR kIndexRebuildTimerId = 7;
 constexpr UINT kFrameIntervalMs = 16;
+
+// Triggering-source tags stamped onto each rebuild (see indexwatch::formatRebuildLine).
+constexpr std::string_view kRebuildSourceAppsFolder = "appsfolder";
+constexpr std::string_view kRebuildSourceStartMenu = "startmenu";
+constexpr std::string_view kRebuildSourceStaleOnShow = "stale-on-show";
+constexpr std::string_view kRebuildSourceTray = "tray";
+constexpr std::string_view kRebuildSourceUnknown = "unknown";
 constexpr UINT kReloadDebounceMs = 300;
 constexpr UINT kHistorySaveDebounceMs = 500;
 
@@ -772,13 +779,23 @@ bool moreTargetIsPackaged(const AppState& app) {
            target->aumid.find(L'!') != std::wstring::npos;
 }
 
+// Runs one rebuild on the index worker, tagged with what triggered it.
+void triggerIndexRebuild(AppState& app, std::string_view source, bool feedback = false) {
+    if (app.demoMode || app.appIndex == nullptr) return;
+    if (source.empty()) source = kRebuildSourceUnknown;
+    app.appIndex->Refresh(app.settings, app.popup, kIndexReadyMessage, feedback, source);
+}
+
 // Everything that wants a re-enumerated app index funnels through this timer, so
 // a burst of triggers collapses into one build. The Start-menu watcher and the
 // shell:AppsFolder notification path use different delays; whichever fires
 // first arms the timer, and a later trigger may only push it back while the
 // burst cap allows (see indexwatch::appsFolderDebounceDelayMs).
-void scheduleIndexRebuild(AppState& app, UINT delayMs) {
+void scheduleIndexRebuild(AppState& app, UINT delayMs, std::string_view source) {
     if (app.popup == nullptr) return;
+    // Source tag for the rebuild this trigger schedules; the last trigger wins
+    // when several sources share one pending rebuild.
+    app.rebuildSource.assign(source.empty() ? kRebuildSourceUnknown : source);
     if (delayMs == 0) {
         // Burst cap reached: let the already-armed timer fire instead of
         // restarting it, and let a running build finish.
@@ -791,9 +808,7 @@ void scheduleIndexRebuild(AppState& app, UINT delayMs) {
     } else {
         // No timer available: refresh right away rather than losing the change.
         app.indexRebuildTimerActive = false;
-        if (!app.demoMode && app.appIndex != nullptr) {
-            app.appIndex->Refresh(app.settings, app.popup, kIndexReadyMessage);
-        }
+        triggerIndexRebuild(app, source);
     }
 }
 
@@ -807,7 +822,8 @@ void scheduleAppsFolderRebuild(AppState& app) {
     }
     const std::uint64_t elapsed = now - app.appsFolderBurstStartTick;
     scheduleIndexRebuild(app,
-                         tapir::indexwatch::appsFolderDebounceDelayMs(elapsed));
+                         tapir::indexwatch::appsFolderDebounceDelayMs(elapsed),
+                         kRebuildSourceAppsFolder);
 }
 
 void refreshMoreMenu(AppState& app) {
@@ -3246,7 +3262,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             app->indexRebuildTimerActive = false;
             app->appsFolderBurstActive = false;
             if (!app->demoMode && app->appIndex != nullptr) {
-                app->appIndex->Refresh(app->settings, app->popup, kIndexReadyMessage);
+                triggerIndexRebuild(*app, app->rebuildSource);
             }
         }
         return 0;
@@ -3258,7 +3274,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case kStartMenuChangedMessage:
         if (app && !app->demoMode && app->popup != nullptr) {
-            scheduleIndexRebuild(*app, tapir::indexwatch::kIndexRebuildDebounceMs);
+            scheduleIndexRebuild(*app, tapir::indexwatch::kIndexRebuildDebounceMs,
+                                 kRebuildSourceStartMenu);
         }
         return 0;
     case kAppsFolderChangedMessage:
@@ -3315,8 +3332,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 if (app->appIndex != nullptr) {
                     diagnostics::append(util::config::logPath(),
                                         "tray: app index refresh requested\n");
-                    app->appIndex->Refresh(app->settings, app->popup, kIndexReadyMessage,
-                                           true);
+                    triggerIndexRebuild(*app, kRebuildSourceTray, true);
                 }
                 break;
             case tray::Command::OpenConfigFolder:
@@ -3599,7 +3615,7 @@ void show(AppState& app) {
                       std::chrono::duration_cast<std::chrono::seconds>(*age).count())
                 : UINT64_MAX;
         if (tapir::indexwatch::snapshotIsStale(ageSeconds)) {
-            app.appIndex->Refresh(app.settings, app.popup, kIndexReadyMessage);
+            triggerIndexRebuild(app, kRebuildSourceStaleOnShow);
         }
     }
 }

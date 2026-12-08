@@ -50,4 +50,16 @@ bool snapshotIsStale(std::uint64_t ageSeconds) noexcept {
   return ageSeconds >= kSnapshotStaleAfterSeconds;
 }
 
+std::string formatRebuildLine(std::string_view source, std::size_t appCount,
+                              std::uint64_t elapsedMs) {
+  std::string line = "index: rebuild (";
+  line.append(source);
+  line.append(") ");
+  line.append(std::to_string(appCount));
+  line.append(" apps ");
+  line.append(std::to_string(elapsedMs));
+  line.append(" ms");
+  return line;
+}
+
 }  // namespace tapir::indexwatch

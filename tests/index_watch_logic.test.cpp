@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include "index_watch_logic.h"
@@ -12,6 +13,7 @@ namespace {
 using tapir::indexwatch::ChangeAction;
 using tapir::indexwatch::FileChange;
 using tapir::indexwatch::appsFolderDebounceDelayMs;
+using tapir::indexwatch::formatRebuildLine;
 using tapir::indexwatch::isRelevantChange;
 using tapir::indexwatch::isShortcutName;
 using tapir::indexwatch::kAppsFolderBurstCapMs;
@@ -120,4 +122,24 @@ TEST_CASE("indexwatch: at or past the burst cap the delay is zero") {
 TEST_CASE("indexwatch: the burst cap is at least two debounces") {
   // Otherwise a burst would be cut off before even one full debounce could run.
   CHECK_GT(kAppsFolderBurstCapMs, kAppsFolderDebounceMs);
+}
+
+TEST_CASE("indexwatch: rebuild line format") {
+  CHECK(formatRebuildLine("appsfolder", 412, 780) ==
+        "index: rebuild (appsfolder) 412 apps 780 ms");
+}
+
+TEST_CASE("indexwatch: rebuild line format - sources, sizes, durations") {
+  CHECK(formatRebuildLine("stale-on-show", 0, 0) ==
+        "index: rebuild (stale-on-show) 0 apps 0 ms");
+  CHECK(formatRebuildLine("startmenu", 1, 1) ==
+        "index: rebuild (startmenu) 1 apps 1 ms");
+  CHECK(formatRebuildLine("appsfolder", 412, 123456789) ==
+        "index: rebuild (appsfolder) 412 apps 123456789 ms");
+}
+
+TEST_CASE("indexwatch: rebuild line has no trailing newline") {
+  const std::string line = formatRebuildLine("appsfolder", 412, 780);
+  CHECK(line.back() != '\n');
+  CHECK(line.find('\n') == std::string::npos);
 }
