@@ -6,12 +6,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'probe-lib.ps1')
+
 Add-Type -ReferencedAssemblies @('System.Drawing.Common', 'System.Drawing.Primitives', 'C:\Program Files\PowerShell\7\System.Private.Windows.GdiPlus.dll', 'C:\Program Files\PowerShell\7\System.Private.Windows.Core.dll') -TypeDefinition @'
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-using System.Text;
 
 public static class TapirProbe
 {
@@ -31,9 +32,6 @@ public static class TapirProbe
     [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process, out FILETIME create, out FILETIME exit, out FILETIME kernel, out FILETIME user);
     [DllImport("psapi.dll")] static extern bool GetProcessMemoryInfo(IntPtr process, out MEMORY_COUNTERS counters, uint size);
 
-    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
@@ -48,7 +46,6 @@ public static class TapirProbe
     }
     [StructLayout(LayoutKind.Sequential)] public struct BITMAPINFO { public BITMAPINFOHEADER Header; }
 
-    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
     const uint WM_HOTKEY = 0x0312;
     const uint WM_KEYDOWN = 0x0100;
     const uint WM_CHAR = 0x0102;
@@ -61,23 +58,6 @@ public static class TapirProbe
         long value;
         QueryPerformanceCounter(out value);
         return value * 1000.0 / frequency;
-    }
-
-    public static IntPtr FindPopup(int pid)
-    {
-        IntPtr found = IntPtr.Zero;
-        EnumWindows((hwnd, _) =>
-        {
-            uint owner;
-            GetWindowThreadProcessId(hwnd, out owner);
-            if (owner != (uint)pid) return true;
-            var name = new StringBuilder(64);
-            GetClassName(hwnd, name, name.Capacity);
-            if (name.ToString() != "tapir") return true;
-            found = hwnd;
-            return false;
-        }, IntPtr.Zero);
-        return found;
     }
 
     public static bool Visible(IntPtr hwnd) { return IsWindowVisible(hwnd); }
@@ -245,7 +225,7 @@ function Start-App([string]$exePath, [string]$configDir) {
     $deadline = [TapirProbe]::NowMs() + 5000
     $hwnd = [IntPtr]::Zero
     while ([TapirProbe]::NowMs() -lt $deadline) {
-        $hwnd = [TapirProbe]::FindPopup($process.Id)
+        $hwnd = Find-TapirWindow -ProcessId $process.Id -RequireVisible:$false
         if ($hwnd -ne [IntPtr]::Zero) { break }
         [System.Threading.Thread]::Yield()
     }
@@ -512,7 +492,7 @@ try {
             }
             $hwnd2 = [IntPtr]::Zero
             $ready = Wait-For {
-                $hwnd2 = [TapirProbe]::FindPopup($process.Id)
+                $hwnd2 = Find-TapirWindow -ProcessId $process.Id -RequireVisible:$false
                 if ($hwnd2 -ne [IntPtr]::Zero -and -not [TapirProbe]::Visible($hwnd2)) {
                     [TapirProbe]::Toggle($hwnd2)
                 }

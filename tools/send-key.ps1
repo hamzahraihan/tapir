@@ -8,46 +8,25 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
+. (Join-Path $PSScriptRoot 'probe-lib.ps1')
+
 if (-not ('TapirKeyChord' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
 
 public static class TapirKeyChord
 {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT rect, int size);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 
-    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
     const uint WM_KEYDOWN = 0x0100;
     const uint WM_KEYUP = 0x0101;
     const uint KEYEVENTF_KEYUP = 0x0002;
-
-    public static IntPtr FindPopup(int pid)
-    {
-        IntPtr found = IntPtr.Zero;
-        EnumWindows((hwnd, _) =>
-        {
-            uint owner;
-            GetWindowThreadProcessId(hwnd, out owner);
-            if (owner != (uint)pid || !IsWindowVisible(hwnd)) return true;
-            var name = new StringBuilder(64);
-            GetClassName(hwnd, name, name.Capacity);
-            if (name.ToString() != "tapir") return true;
-            found = hwnd;
-            return false;
-        }, IntPtr.Zero);
-        return found;
-    }
 
     public static RECT Bounds(IntPtr hwnd)
     {
@@ -76,7 +55,7 @@ public static class TapirKeyChord
 $deadline = [DateTime]::UtcNow.AddSeconds(8)
 $hwnd = [IntPtr]::Zero
 while ([DateTime]::UtcNow -lt $deadline) {
-    $hwnd = [TapirKeyChord]::FindPopup($ProcessId)
+    $hwnd = Find-TapirWindow -ProcessId $ProcessId
     if ($hwnd -ne [IntPtr]::Zero) { break }
     Start-Sleep -Milliseconds 50
 }

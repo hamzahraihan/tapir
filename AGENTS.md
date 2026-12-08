@@ -90,104 +90,22 @@ Navigation:
 - **UI verification.** `tapir.exe --demo` with `tools/capture.ps1` captures real-surface screenshots, and README documents the harness. The demo path renders the built-in defaults; `--demo-config=<path>` (`tools/capture.ps1 -DemoConfig`) renders one fixture from `tools/fixtures/` instead. Read this when a change needs visual proof.
 - **Support surfaces.** ADR-0004 bounds the tray, Settings and local update manifest; ADR-0002 and ADR-0003 hold the tray command and Settings reset/status details.
 
+**Message/timer ownership** (numbers checked against `src/app.h`, `src/tray.h`, `src/window.cpp`; one line per live entry):
+
+- `kIndexReadyMessage` — `WM_APP+1`, `src/app.h`; posted `src/index.cpp`, handled `src/window.cpp`.
+- `tray::kNotifyMessage` — `WM_APP+3`, `src/tray.h`; shell tray callback to owner, registered `src/tray.cpp`, handled `src/window.cpp`.
+- `tray::kCommandMessage` — `WM_APP+4`, `src/tray.h`; posted `src/tray.cpp`, handled `src/window.cpp`.
+- `kStartMenuChangedMessage` — `WM_APP+7`, `src/app.h`; posted `src/main.cpp`, handled `src/window.cpp`.
+- `kAppsFolderChangedMessage` — `WM_APP+8`, `src/app.h`; shell notification registered `src/util/shell_notify.cpp` / `src/window.cpp`, posted shell, handled `src/window.cpp`.
+- `kIndexRebuildTimerId` — timer id `7`, `src/window.cpp`; armed `scheduleIndexRebuild`, handled `WM_TIMER`, killed `destroy`, all `src/window.cpp`.
+- `TaskbarCreated` — dynamic `RegisterWindowMessageW(L"TaskbarCreated")`, `app.taskbarCreatedMessage`, `src/window.cpp`; posted Explorer on restart, handled `src/window.cpp`.
+- `kSettingsChangedMessage` — `WM_APP+2`, `src/app.h`; posted `src/main.cpp`, handled `src/window.cpp`.
+- `kIconReadyMessage` — `WM_APP+6`, `src/icons.h`; posted `src/index.cpp`, handled `src/window.cpp`.
+- `kProbeMenuOpenMessage` / `kProbeMenuCloseMessage` — `WM_APP+41` / `WM_APP+42`, `src/window.cpp`; posted `tools/probe-uia.ps1`, handled `src/window.cpp`, demo-only.
+
 ## 4. UI specification
 
-**Reference: PowerToys Command Palette.** Match its Fluent-style look and keyboard-first feel: a frosted, rounded popup with a large search box, a list of icon rows, and a command bar at the bottom. The goal is the same polish at a fraction of the weight, with only two modes (Apps and Clipboard).
-
-"Fancy" must come from the Windows compositor and short animations, not from heavy code or assets. If an effect costs idle CPU, GPU, or memory, do not use it.
-
-### 4.1 Layout
-
-```
-┌──────────────────────────────────────────────┐
-│ [icon]  Search apps...                       │  search row
-├──────────────────────────────────────────────┤
-│ Top result                                   │  optional section header
-│ ▌[ic] Visual Studio Code            App      │  selected row
-│   [ic] VS Code Insiders             App      │
-│   [ic] Visual Studio 2022           App      │
-├──────────────────────────────────────────────┤
-│ Apps · Clipboard (Tab)    [Enter] Open  [Ctrl+K] More │  command bar
-└──────────────────────────────────────────────┘
-```
-
-- **Window:** borderless, topmost, `WS_EX_TOOLWINDOW`, about 680 DIP wide (configurable), horizontally centered on the monitor chosen by config (default: monitor with the cursor), placed in the upper third.
-- **Search row:** about 62 DIP tall. Large input text (18 to 20 DIP), muted placeholder (`Search apps...` or `Search clipboard...`), a mode glyph on the left.
-- **Rows:** about 48 DIP tall. Icon 32 DIP, title 14 DIP, subtitle 12 DIP in the muted color, no right-aligned type label on result rows (see ADR-0001).
-- **Selected row:** rounded rectangle (radius about 6 DIP) filled with the accent color at low alpha, plus a thin accent pill (about 3 DIP wide) on the left edge, like Fluent list selection. **Hover:** a subtler fill of the same shape.
-- **Section header (optional):** small muted label: `Best match` / `Other` while a query is active, `Frequent` / `All apps` for an empty Apps query, and `Recent` for clipboard mode.
-- **Empty state:** centered muted `No results`.
-- **Command bar (footer):** about 40 DIP tall. Left: current mode and the `Tab` hint. Right: the primary action (`Enter  Open` or `Enter  Paste`) and `Ctrl+K  More`. Keys are drawn as small rounded key-cap rectangles. A launch or paste failure shows one short sentence in the free space to the left of those hints (`Could not paste: the previous window went away`) and adds no row, so the bar never changes height; the same event still writes `tapir: <operation> failed - <reason>` to `tapir.log`. The sentence is replaced by the next failure and cleared on the next keystroke, mode switch or hide.
-- **Details pane:** a right-hand pane for clipboard mode that shows the full raw text of the selected entry, wraps long lines, and scrolls with the wheel when the pointer is over it. Enable with `details_pane = true` in `[window]`; off by default.
-- **Compact mode:** with `compact = true` (default), an empty query shows only the search row, like Spotlight. The window animates open to show results on the first keystroke and collapses when the query is cleared. In clipboard mode the list shows immediately.
-- **Icons:** app icons come from the shell (`IShellItemImageFactory`). UI glyphs (search, clipboard, pin) come from the **Segoe Fluent Icons** font, falling back to Segoe MDL2 Assets on Windows 10. **Ship no image assets for UI glyphs.**
-- **Typography:** Segoe UI Variable, falling back to Segoe UI. Use DirectWrite text layouts cached per row, and clip long text with an ellipsis. Matched characters in titles are drawn in the accent color and semibold. Show dimmed **ghost text** for the likely completion in the search box.
-
-### 4.2 Backdrop and theme
-
-- On **Windows 11**, enable the DWM backdrop: `DwmSetWindowAttribute` with `DWMWA_SYSTEMBACKDROP_TYPE` set to acrylic for the transient popup, and `DWMWA_WINDOW_CORNER_PREFERENCE` set to round. The compositor draws blur, corners, and shadow, so this costs almost nothing in our process.
-- Draw the theme background as a **tint** over the backdrop, with configurable opacity (`backdrop_opacity`).
-- On **Windows 10**, if backdrop setup fails, or in **high-contrast mode**, fall back to a solid theme background with the same layout and system colors. Never leave a broken or fully transparent window.
-- Config: `backdrop = "acrylic" | "mica" | "none"`.
-- Theme colors come only from config: `background`, `foreground`, `accent`, `muted`, `surface`, `selection`. Default theme: `#2b2b2b` base with Catppuccin Mocha text, accent, muted and surface (`#cdd6f4`, `#cba6f7`, `#6c7086`, `#313244`). Never hardcode a color in the renderer.
-
-### 4.3 Rendering architecture
-
-- Direct3D 11 device (hardware, falling back to WARP if unavailable) -> DXGI flip-model swap chain for composition with premultiplied alpha -> Direct2D device context drawing into the swap chain surface -> DirectComposition visual attached to the window (`WS_EX_NOREDIRECTIONBITMAP`).
-- Create the device, swap chain, brushes, and text formats **once at startup**. Show and hide the window only.
-- **Render on demand only.** No render loop at idle. A frame is drawn when input, data, or an animation changes something.
-- When the window is hidden, call `IDXGIDevice3::Trim()` and drop non-essential caches (keep the app icon cache within a size limit) so idle GPU and system memory stay low. Report the measured numbers.
-- Use Direct2D effects (blur, glow) only if measured cost is negligible. Prefer the DWM backdrop for any blur.
-- Keep drawing helpers small and reusable: rounded card, selection pill, key cap, icon tile, text with ellipsis, animation helper. Build these **before** the screens.
-
-### 4.4 Motion
-
-| Motion | Duration | Notes |
-|---|---|---|
-| Show | about 120 ms | Fade in plus a slight rise (about 6 DIP), ease-out |
-| Selection highlight | about 100 ms | The pill slides between rows, ease-out |
-| Compact expand / collapse | about 140 ms | Animate window height |
-| Hide | none | Dismiss instantly |
-
-- Animations run on a frame timer **only while active**, then the timer stops.
-- Disable all motion when `animations = false` in config, or when Windows has client-area animations off (`SPI_GETCLIENTAREAANIMATION`).
-- Nothing animates continuously (no pulsing, no looping gradients).
-- The first frame after the hotkey must already contain the full content. Animations must never delay input.
-
-### 4.5 Input and interaction
-
-- Mouse: hover highlight, click to activate, wheel to scroll.
-- The popup must be fully usable by keyboard alone.
-- Accessibility (UI Automation) is exposed for the result list through the MSAA client object described in ADR-0003. Keep the UI structured as a list of items so names, subtitles, and selection state stay correct. Respect high-contrast mode.
-
-**Keyboard map** (all configurable later, these are the defaults):
-
-| Key | Action |
-|---|---|
-| Hotkey (default `Ctrl+Space`) | Toggle the popup |
-| Type | Filter results |
-| Up / Down, Page Up / Page Down | Move selection (Home / End stay with the text field caret) |
-| Enter | Launch app, or paste the selected clipboard item |
-| Shift+Enter | Clipboard mode: copy only, do not paste |
-| Ctrl+K | Open the **More actions** menu for the selected item |
-| Tab | Switch between Apps and Clipboard |
-| Ctrl+P | Pin or unpin the selected clipboard item |
-| Delete | Remove the selected clipboard item |
-| Esc | Close the More menu if open, else clear the query if not empty, else hide the popup |
-| Focus loss | Hide the popup |
-
-**More actions menu (`Ctrl+K`)**: a small filterable list, fixed and minimal:
-
-- Apps: Open, Run as administrator, Open file location, Copy path
-- Clipboard: Paste, Copy only, Pin / Unpin, Delete
-
-Do not add other actions without asking.
-
-### 4.6 Supporting surfaces (ADR-0004)
-
-- **Tray:** left-click toggles the popup; right-click opens a fixed menu: Show/Hide animation, Settings, Refresh app index, Open config (folder / `config.toml` / `tapir.log`), Restart, Quit. No network, elevation or new commands without an ADR.
-- **Settings:** opened from the tray only. Edits only `config.toml` keys through `config_writer`, with per-field Reset and Restore all defaults. Version, item counts and file sizes are read-only. No accounts, cloud, hidden keys, manifest editing or "check now" button.
-- **Update status:** `update.toml` beside the executable is written by CI/installer and read once when Settings opens. The comparison is pure and offline; a missing or invalid file is a status line, never a dialog. No download, install, service, schedule or polling.
+Read docs/ui-spec.md (layout, backdrop, rendering, motion, input, supporting surfaces). It is the visual contract: PowerToys Command Palette polish, two modes only.
 
 ## 5. Window and focus behavior (get this right)
 
@@ -247,6 +165,7 @@ Do not add other actions without asking.
 
 - **Budgets and milestones.** `docs/agents/milestones.md` holds the performance and size budgets and the ordered milestones. Read it when planning scope, sequencing work, or measuring a budget.
 - **Workflow and done criteria.** `docs/agents/workflow.md` holds the working rules and the definition of done. Read it when choosing how to work or judging milestone completion.
+- **Crash triage.** `docs/agents/crash-triage.md` holds WER ReportArchive and Application Error / Application Hang event-log commands for finding a tapir crash report. Read it when diagnosing a crash or hang.
 - **Accepted spec deviations.** `docs/adr/0001-design-critique-deviations.md` records the three accepted deviations from the issue #16 spec (usage-first launch boost, 62 DIP search row, no result-row type label). Read it when changing fuzzy scoring, search-row height, or result-row layout.
 - **Tray refresh and config-open actions.** `docs/adr/0002-tray-refresh-and-config-open.md` records the issue #31/#32 tray additions (manual index refresh, Open config submenu). Read it when changing tray commands or config-path opening behavior.
 - **Post-v1 additions.** `docs/adr/0003-post-v1-additions.md` records the UIA result list, settings reset/status footer, first-run hint marker, and demo/capture flags. Read it when changing accessibility exposure, settings actions, the first-run marker, or demo mode; its accessibility section is superseded by the UIA decision in wayfinder #45.
