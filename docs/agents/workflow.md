@@ -8,6 +8,7 @@
 - Use wide (UTF-16) APIs at the Win32 boundary and UTF-8 internally if you prefer, with conversion in one place (`util`).
 - Compile with `/W4 /WX` and a `/permissive-` conformance mode. Fix warnings, do not suppress them without a comment.
 - Run `cmake --build build --target check` and fix what it reports. This MSVC toolchain has no AddressSanitizer runtime libraries, so sanitizer builds are unavailable here.
+- A PR with merge conflicts runs no checks: GitHub skips `pull_request` workflows while the PR is `DIRTY`, so `gh pr checks --watch` waits forever. Check `gh pr view <n> --json mergeStateStatus` first; on `DIRTY`, rebase onto `origin/main` (CMakeLists.txt is the usual conflict), rebuild, and force-push with `--force-with-lease`.
 - Add unit tests for fuzzy scoring, text input logic, history dedupe/caps, and config parsing. Win32 behavior (hotkey, focus, paste) gets a short manual test checklist in the PR description.
 - When something is ambiguous or needs a decision (new dependency, behavior that changes the spec, anything touching privacy), **ask instead of guessing**.
 - Do not refactor unrelated code or add features outside this document.

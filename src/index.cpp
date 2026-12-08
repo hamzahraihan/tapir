@@ -756,19 +756,25 @@ void Index::PersistLaunches() {
   {
     std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
     if (!file) {
-      ::OutputDebugStringA("tapir: failed to open launches temp file\n");
+      ::OutputDebugStringA(
+          ("tapir: open launches temp file failed - errno " +
+           std::to_string(errno) + "\n").c_str());
       return;
     }
     file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     file.flush();
     if (!file) {
-      ::OutputDebugStringA("tapir: failed to write launches temp file\n");
+      ::OutputDebugStringA(
+          ("tapir: write launches temp file failed - errno " +
+           std::to_string(errno) + "\n").c_str());
       return;
     }
   }
   if (!::MoveFileExW(tmp.c_str(), launchesPath_.c_str(),
                      MOVEFILE_REPLACE_EXISTING)) {
-    ::OutputDebugStringA("tapir: failed to replace launches.dat\n");
+    ::OutputDebugStringA(
+        ("tapir: replace launches.dat failed - error " +
+         std::to_string(::GetLastError()) + "\n").c_str());
   }
 }
 
