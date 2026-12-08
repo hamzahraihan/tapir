@@ -19,19 +19,19 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
+. (Join-Path $PSScriptRoot 'probe-lib.ps1')
+
 if (-not ('TapirCapture' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using System.Text;
 
 public static class TapirCapture
 {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
@@ -46,23 +46,6 @@ public static class TapirCapture
     const int SW_MINIMIZE = 6;
     const int SW_RESTORE = 9;
     const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
-
-    public static IntPtr FindPopup(int pid)
-    {
-        IntPtr found = IntPtr.Zero;
-        EnumWindows((hwnd, _) =>
-        {
-            uint owner;
-            GetWindowThreadProcessId(hwnd, out owner);
-            if (owner != (uint)pid || !IsWindowVisible(hwnd)) return true;
-            var name = new StringBuilder(64);
-            GetClassName(hwnd, name, name.Capacity);
-            if (name.ToString() != "tapir") return true;
-            found = hwnd;
-            return false;
-        }, IntPtr.Zero);
-        return found;
-    }
 
     public static RECT Bounds(IntPtr hwnd)
     {
@@ -205,7 +188,7 @@ function Wait-ForPopup([System.Diagnostics.Process]$process, [int]$timeoutMs = 8
     $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($process.HasExited) { throw "Demo process exited before showing a window: $($process.ExitCode)" }
-        $hwnd = [TapirCapture]::FindPopup($process.Id)
+        $hwnd = Find-TapirWindow -ProcessId $process.Id
         if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
         Start-Sleep -Milliseconds 50
     }
