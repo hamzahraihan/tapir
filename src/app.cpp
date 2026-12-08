@@ -149,14 +149,17 @@ void app::scrollResults(AppState& app, int notches) {
     clampSelection(app);
 }
 
-bool app::launchSelected(AppState& app) {
+bool app::launchSelected(AppState& app, std::wstring& failureReason) {
+    failureReason.clear();
     if (app.demoMode) return false;
     if (!app.appsMode) return false;
     const index::App* selected = appAtResult(app, app.selected);
     if (selected == nullptr) return false;
-    const bool launched = index::Index::Launch(*selected, app.popup);
-    if (launched && app.appIndex != nullptr) app.appIndex->RecordLaunch(*selected);
-    return launched;
+    const index::Index::LaunchResult launched =
+        index::Index::Launch(*selected, app.popup);
+    if (launched.ok && app.appIndex != nullptr) app.appIndex->RecordLaunch(*selected);
+    if (!launched.ok) failureReason = launched.reason;
+    return launched.ok;
 }
 
 } // namespace tapir

@@ -38,6 +38,8 @@ public static class ProbeUia
     public static int Failures = 0;
     public static int MenuOpenedCount = 0;
     public static int MenuClosedCount = 0;
+    public static string MenuOpenedSource = "";
+    public static string MenuClosedSource = "";
 
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
@@ -150,8 +152,8 @@ public static class ProbeUia
 
     // ---- event capture ----------------------------------------------------
 
-    public static void OnMenuOpened(object s, AutomationEventArgs e) { Interlocked.Increment(ref MenuOpenedCount); Note("EVENT MenuOpened '" + Name(s as AutomationElement) + "'"); }
-    public static void OnMenuClosed(object s, AutomationEventArgs e) { Interlocked.Increment(ref MenuClosedCount); Note("EVENT MenuClosed '" + Name(s as AutomationElement) + "'"); }
+    public static void OnMenuOpened(object s, AutomationEventArgs e) { Interlocked.Increment(ref MenuOpenedCount); MenuOpenedSource = Name(s as AutomationElement); Note("EVENT MenuOpened '" + MenuOpenedSource + "'"); }
+    public static void OnMenuClosed(object s, AutomationEventArgs e) { Interlocked.Increment(ref MenuClosedCount); MenuClosedSource = Name(s as AutomationElement); Note("EVENT MenuClosed '" + MenuClosedSource + "'"); }
 
     public static void Attach(AutomationElement root)
     {
@@ -307,6 +309,7 @@ try {
             [ProbeUia]::Check('every MenuItem has Invoke only (no ExpandCollapse, no SelectionItem)', $bad.Length -eq 0, $bad.Trim())
         }
         [ProbeUia]::Check('MenuOpened event fired', [ProbeUia]::MenuOpenedCount -gt 0, "count=$([ProbeUia]::MenuOpenedCount)")
+[ProbeUia]::Check('MenuOpened source is the Menu element', [ProbeUia]::MenuOpenedSource -eq 'More actions', "source='$([ProbeUia]::MenuOpenedSource)'")
 
         [ProbeUia]::Note('---- tree while the menu is open ----')
         [ProbeUia]::DumpTree($pane, 0)
@@ -320,6 +323,7 @@ try {
             $menuAfter -eq $null -and $listAfter -ne $null,
             "menu=$($menuAfter -ne $null) list=$($listAfter -ne $null)")
         [ProbeUia]::Check('MenuClosed event fired', [ProbeUia]::MenuClosedCount -gt 0, "count=$([ProbeUia]::MenuClosedCount)")
+[ProbeUia]::Check('MenuClosed source is the Menu element', [ProbeUia]::MenuClosedSource -eq 'More actions', "source='$([ProbeUia]::MenuClosedSource)'")
 
         [ProbeUia]::Note('---- legacy MSAA (OBJID_CLIENT) ----')
         [ProbeUia]::Msaa($hwnd)

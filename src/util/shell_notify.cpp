@@ -14,6 +14,7 @@ namespace {
 // item-level bits are free and the handler is coarse, so ask for them too.
 constexpr LONG kAppsFolderEvents = SHCNE_UPDATEDIR | SHCNE_CREATE |
                                    SHCNE_DELETE | SHCNE_RENAMEITEM |
+                                   SHCNE_UPDATEITEM |
                                    SHCNE_ASSOCCHANGED;
 
 constexpr DWORD kAppsFolderSources =

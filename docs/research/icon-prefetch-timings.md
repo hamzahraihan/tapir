@@ -3,6 +3,9 @@
 Companion to wayfinder ticket #43 "How fast do visible-row icons resolve, and
 what prefetch budget is safe?" on map #39.
 
+> History note: the `--probe` plumbing referenced below was removed in #79.
+> The measurements stand; the parked code lives on `prototype/latency-probe`.
+
 ## Method
 
 - Probe: `tapir.exe --demo --probe --demo-query=<q> --demo-mode=apps-expanded`
