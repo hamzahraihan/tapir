@@ -200,8 +200,10 @@ if(TAPIR_BUILD_TESTS)
   add_test(NAME tapir_tests COMMAND tapir_tests)
   find_program(TAPIR_POWERSHELL NAMES pwsh powershell REQUIRED)
   add_custom_target(check
-                    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
+                    COMMAND ${CMAKE_CTEST_COMMAND} -C $<CONFIG> --output-on-failure
                     COMMAND ${TAPIR_POWERSHELL} -NoProfile -ExecutionPolicy Bypass
                             -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-ui-glyphs.ps1
+                    COMMAND ${TAPIR_POWERSHELL} -NoProfile -ExecutionPolicy Bypass
+                            -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-standards.ps1
                     DEPENDS tapir_tests)
 endif()
