@@ -1,0 +1,18 @@
+# Capture fixture: high-contrast rendering.
+#
+# Theme schema has no high-contrast key. Pass tools/capture.ps1 -HighContrast
+# (which adds tapir --demo-high-contrast), or enable Windows high contrast.
+# Colors still come from the active Windows high-contrast/system palette; this
+# fixture deliberately does not invent replacement colors.
+#
+#   tapir.exe --demo --demo-config=<path> --demo-high-contrast
+#
+# With tools/capture.ps1:
+#   -DemoConfig <path> -HighContrast
+
+[window]
+width = 680
+max_visible_rows = 8
+
+[theme]
+backdrop = "none"

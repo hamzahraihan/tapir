@@ -2,6 +2,7 @@
 
 #include "clipboard.h"
 #include "config.h"
+#include "render_palette.h"
 #include "util/details_layout.h"
 
 #include <cstddef>
@@ -15,6 +16,10 @@
 #include <wrl/client.h>
 
 namespace tapir::render {
+
+// True when Windows high-contrast mode (SPI_GETHIGHCONTRAST / HCF_HIGHCONTRASTON)
+// is active. Palette colors switch to system colors while this is on.
+bool highContrastActive() noexcept;
 
 inline constexpr float kSearchRowHeightDip = 62.0f;
 inline constexpr float kSectionHeaderHeightDip = 28.0f;

@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <windows.h>
 
 namespace tapir::render {
 namespace {
@@ -86,6 +87,8 @@ constexpr std::size_t kMaxCachedDetailsChars = 65536;
 struct Painter::Impl {
     ComPtr<ID2D1RenderTarget> target;
     Settings::Theme theme;
+    PaletteColors colors;
+    bool highContrast = false;
     ComPtr<IDWriteFactory> write;
     ComPtr<ID2D1SolidColorBrush> background;
     ComPtr<ID2D1SolidColorBrush> backgroundTint;
@@ -94,11 +97,13 @@ struct Painter::Impl {
     ComPtr<ID2D1SolidColorBrush> mutedSubtle;
     ComPtr<ID2D1SolidColorBrush> accent;
     ComPtr<ID2D1SolidColorBrush> selection;
+    ComPtr<ID2D1SolidColorBrush> selectionForeground;
     ComPtr<ID2D1SolidColorBrush> hover;
     ComPtr<ID2D1SolidColorBrush> border;
     ComPtr<ID2D1SolidColorBrush> surface;
     ComPtr<ID2D1SolidColorBrush> separator;
     ComPtr<ID2D1SolidColorBrush> detailsBackground;
+    ComPtr<ID2D1SolidColorBrush> key;
     ComPtr<IDWriteTextFormat> textFormat;
     ComPtr<IDWriteTextFormat> placeholderFormat;
     ComPtr<IDWriteTextFormat> glyphFormat;
@@ -119,6 +124,23 @@ struct Painter::Impl {
 namespace {
 
 using Impl = Painter::Impl;
+
+Rgb sysColor(int index) noexcept {
+    const COLORREF color = GetSysColor(index);
+    return Rgb{static_cast<std::uint8_t>(GetRValue(color)),
+               static_cast<std::uint8_t>(GetGValue(color)),
+               static_cast<std::uint8_t>(GetBValue(color))};
+}
+
+SystemPalette currentSystemPalette() noexcept {
+    SystemPalette palette;
+    palette.window = sysColor(COLOR_WINDOW);
+    palette.windowText = sysColor(COLOR_WINDOWTEXT);
+    palette.highlight = sysColor(COLOR_HIGHLIGHT);
+    palette.highlightText = sysColor(COLOR_HIGHLIGHTTEXT);
+    palette.buttonFace = sysColor(COLOR_BTNFACE);
+    return palette;
+}
 
 IDWriteTextFormat* formatFor(Impl& p, tapir::util::TextFormatId id) noexcept {
     switch (id) {
@@ -215,21 +237,40 @@ float measurePrefix(Impl& p, tapir::util::TextFormatId id,
 }
 
 bool recreateBrushes(Impl& p) {
-    const auto& t = p.theme;
-    return SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.background), &p.background)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(
-                 toColor(t.background, t.backdropOpacity), &p.backgroundTint)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.foreground), &p.foreground)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.muted), &p.muted)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.muted, 0.50f), &p.mutedSubtle)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.accent), &p.accent)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.selection, 0.10f), &p.selection)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.selection, 0.05f), &p.hover)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.foreground, 0.10f), &p.border)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.surface), &p.surface)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.surface, 0.55f),
-                                                      &p.detailsBackground)) &&
-           SUCCEEDED(p.target->CreateSolidColorBrush(toColor(t.muted, 0.35f), &p.separator));
+    p.colors = effectivePalette(p.theme, p.highContrast);
+    const PaletteColors& c = p.colors;
+    const bool hc = p.highContrast;
+    const float selectionAlpha = hc ? 1.0f : 0.10f;
+    const float hoverAlpha = hc ? 1.0f : 0.05f;
+    const float mutedSubtleAlpha = hc ? 1.0f : 0.50f;
+    const float borderAlpha = hc ? 1.0f : 0.10f;
+    const float detailsBackgroundAlpha = hc ? 1.0f : 0.55f;
+    const float separatorAlpha = hc ? 1.0f : 0.35f;
+
+    const Rgb hoverColor = hc ? c.surface : c.selection;
+    const Rgb keyColor = hc ? readableOn(c.surface, c.foreground, c.background) : c.foreground;
+
+    const auto makeBrush = [&p](Rgb color, float alpha,
+                                ComPtr<ID2D1SolidColorBrush>& out) {
+        return SUCCEEDED(p.target->CreateSolidColorBrush(toColor(color, alpha), &out));
+    };
+
+    bool ok = true;
+    ok = makeBrush(c.background, 1.0f, p.background) && ok;
+    ok = makeBrush(c.background, p.theme.backdropOpacity, p.backgroundTint) && ok;
+    ok = makeBrush(c.foreground, 1.0f, p.foreground) && ok;
+    ok = makeBrush(c.muted, 1.0f, p.muted) && ok;
+    ok = makeBrush(c.muted, mutedSubtleAlpha, p.mutedSubtle) && ok;
+    ok = makeBrush(c.accent, 1.0f, p.accent) && ok;
+    ok = makeBrush(c.selection, selectionAlpha, p.selection) && ok;
+    ok = makeBrush(c.selectionForeground, 1.0f, p.selectionForeground) && ok;
+    ok = makeBrush(hoverColor, hoverAlpha, p.hover) && ok;
+    ok = makeBrush(c.foreground, borderAlpha, p.border) && ok;
+    ok = makeBrush(c.surface, 1.0f, p.surface) && ok;
+    ok = makeBrush(c.surface, detailsBackgroundAlpha, p.detailsBackground) && ok;
+    ok = makeBrush(c.muted, separatorAlpha, p.separator) && ok;
+    ok = makeBrush(keyColor, 1.0f, p.key) && ok;
+    return ok;
 }
 
 bool createFormats(Impl& p) {
@@ -344,12 +385,11 @@ constexpr wchar_t kPinGlyph = 0xE718;
 // the copy grows up and left so the ink stays aligned with the timestamp's right
 // edge and inside the title gap.
 void drawPinGlyph(Impl& p, float x, float y, float width, float height,
-                  float scale, bool highContrast) {
+                  float scale, ID2D1Brush* brush) {
     const wchar_t glyph = kPinGlyph;
     const CachedLayout* cached = customLayout(
         p, p.pinFormat.Get(), std::wstring_view(&glyph, 1), width, height, false);
-    if (cached == nullptr || cached->layout == nullptr) return;
-    ID2D1Brush* brush = highContrast ? p.foreground.Get() : p.accent.Get();
+    if (cached == nullptr || cached->layout == nullptr || brush == nullptr) return;
     p.target->DrawTextLayout(D2D1::Point2F(x, y), cached->layout.Get(),
                               brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
     p.target->DrawTextLayout(D2D1::Point2F(x - scale, y - scale),
@@ -397,20 +437,40 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(), view.placeholder,
                      textX, 0.0f, textW, height);
     } else {
-        drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), view.text,
-                     textX, 0.0f, textW, height);
         const std::size_t n = view.text.size();
         std::size_t first = view.selection.first < n ? view.selection.first : n;
         std::size_t last = view.selection.second < n ? view.selection.second : n;
         if (first > last) std::swap(first, last);
-        if (first != last) {
+
+        if (p.highContrast && first != last) {
             const float x1 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
                                                     view.text, textW, height, first);
             const float x2 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
                                                     view.text, textW, height, last);
+            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
+                         view.text.substr(0, first), textX, 0.0f,
+                         std::max(0.0f, x1 - textX), height);
             p.target->FillRectangle(D2D1::RectF(x1, 12.0f * scale, x2,
                                                  height - 12.0f * scale),
                                      p.selection.Get());
+            drawSegment(p, tapir::util::TextFormatId::text, p.selectionForeground.Get(),
+                         view.text.substr(first, last - first), x1, 0.0f,
+                         std::max(0.0f, x2 - x1), height);
+            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
+                         view.text.substr(last), x2, 0.0f,
+                         std::max(0.0f, textX + textW - x2), height);
+        } else {
+            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), view.text,
+                         textX, 0.0f, textW, height);
+            if (first != last) {
+                const float x1 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
+                                                        view.text, textW, height, first);
+                const float x2 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
+                                                        view.text, textW, height, last);
+                p.target->FillRectangle(D2D1::RectF(x1, 12.0f * scale, x2,
+                                                     height - 12.0f * scale),
+                                         p.selection.Get());
+            }
         }
     }
 
@@ -435,8 +495,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         const float pillTop = (height - 24.0f * scale) * 0.5f;
         const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + activeW,
                                              pillTop + 24.0f * scale);
+        ID2D1Brush* pillTextBrush =
+            p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
         fillRounded(p, pill, 12.0f * scale, p.selection.Get());
-        drawSegmentCustom(p, p.modeFormat.Get(), p.accent.Get(), active,
+        drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush, active,
                           x + 8.0f * scale, pillTop, activeW - 16.0f * scale,
                           24.0f * scale, false);
         x += activeW;
@@ -454,10 +516,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
 }
 
 float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
-                            float maxW, float h) {
+                            float maxW, float h, bool highContrast) {
     float used = 0.0f;
     std::size_t pos = 0;
     const wchar_t delimiter = row.tailEllipsis ? tailDelimiter(row.title) : 0;
+    const bool onHighlight = highContrast && row.selected;
+    ID2D1Brush* bodyBrush = onHighlight ? p.selectionForeground.Get() : p.foreground.Get();
+    ID2D1Brush* matchBrush = onHighlight ? p.selectionForeground.Get() : p.accent.Get();
     const auto drawPart = [&](tapir::util::TextFormatId id, ID2D1Brush* brush,
                                std::wstring_view part, bool tail) {
         const float remaining = std::max(0.0f, maxW - used);
@@ -473,15 +538,15 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
         const std::size_t match = row.matched[i];
         if (match < pos || match >= row.title.size()) continue;
         if (match > pos) {
-            drawPart(tapir::util::TextFormatId::title, p.foreground.Get(),
+            drawPart(tapir::util::TextFormatId::title, bodyBrush,
                       row.title.substr(pos, match - pos), false);
         }
-        drawPart(tapir::util::TextFormatId::titleStrong, p.accent.Get(),
+        drawPart(tapir::util::TextFormatId::titleStrong, matchBrush,
                  row.title.substr(match, 1), false);
         pos = match + 1;
     }
     if (pos < row.title.size() && used < maxW) {
-        drawPart(tapir::util::TextFormatId::title, p.foreground.Get(),
+        drawPart(tapir::util::TextFormatId::title, bodyBrush,
                  row.title.substr(pos), row.tailEllipsis);
     }
     return used;
@@ -494,9 +559,10 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     if (row.selected) {
         fillRounded(p, area, 8.0f * scale, p.selection.Get());
         const float slide = row.pillOffsetDip * scale;
+        ID2D1Brush* pillBrush = highContrast ? p.selectionForeground.Get() : p.accent.Get();
         fillRounded(p, D2D1::RectF(14.0f * scale, y + 8.0f * scale + slide,
                                    17.0f * scale, y + height - 8.0f * scale + slide),
-                    1.5f * scale, p.accent.Get());
+                    1.5f * scale, pillBrush);
     } else if (row.hovered) {
         fillRounded(p, area, 8.0f * scale, p.hover.Get());
     }
@@ -522,20 +588,29 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         const popup::PinMarker marker =
             popup::pinMarkerLayout(width / scale, kRowTitleLeftDip);
         if (marker.width > 0.0f) {
+            ID2D1Brush* pinBrush =
+                highContrast
+                    ? (row.selected ? p.selectionForeground.Get() : p.foreground.Get())
+                    : p.accent.Get();
             drawPinGlyph(p, marker.left * scale, y + kPinGlyphTopDip * scale,
                          marker.width * scale, kPinGlyphHeightDip * scale, scale,
-                         highContrast);
+                         pinBrush);
             titleW = std::max(1.0f, (marker.titleRight - kRowTitleLeftDip) * scale);
         }
     }
-    drawHighlightedTitle(p, row, textX, y + 6.0f * scale, titleW, 20.0f * scale);
+    drawHighlightedTitle(p, row, textX, y + 6.0f * scale, titleW, 20.0f * scale,
+                         highContrast);
 
     float subtitleW = textW;
+    const bool onHighlight = highContrast && row.selected;
+    ID2D1Brush* mutedBrush = onHighlight ? p.selectionForeground.Get() : p.muted.Get();
+    ID2D1Brush* mutedSubtleBrush =
+        onHighlight ? p.selectionForeground.Get() : p.mutedSubtle.Get();
     if (!row.timestampLabel.empty()) {
         const float stampW = textWidth(p, tapir::util::TextFormatId::label,
                                         row.timestampLabel, 100.0f * scale,
                                         16.0f * scale);
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
+        drawSegment(p, tapir::util::TextFormatId::label, mutedBrush,
                      row.timestampLabel,
                      width - popup::kResultRowRightInsetDip * scale - stampW,
                      y + 26.0f * scale, stampW + scale, 16.0f * scale);
@@ -543,11 +618,11 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     }
     if (!row.subtitle.empty()) {
         if (row.tailEllipsis) {
-            drawSegmentCustom(p, p.subtitleFormat.Get(), p.mutedSubtle.Get(), row.subtitle,
+            drawSegmentCustom(p, p.subtitleFormat.Get(), mutedSubtleBrush, row.subtitle,
                               textX, y + 26.0f * scale, subtitleW, 16.0f * scale,
                               true, tailDelimiter(row.subtitle));
         } else {
-            drawSegment(p, tapir::util::TextFormatId::subtitle, p.mutedSubtle.Get(),
+            drawSegment(p, tapir::util::TextFormatId::subtitle, mutedSubtleBrush,
                          row.subtitle, textX, y + 26.0f * scale, subtitleW, 16.0f * scale);
         }
     }
@@ -559,7 +634,7 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
                                     160.0f * scale, capHeight);
     const float capW = labelW + 12.0f * scale;
     fillRounded(p, D2D1::RectF(x, y, x + capW, y + capHeight), 4.0f * scale, p.surface.Get());
-    drawSegment(p, tapir::util::TextFormatId::key, p.foreground.Get(), label,
+    drawSegment(p, tapir::util::TextFormatId::key, p.key.Get(), label,
                  x + 6.0f * scale, y, labelW + scale, capHeight);
     return capW;
 }
@@ -591,12 +666,14 @@ void drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
             p.target->FillRectangle(
                 D2D1::RectF(x + 8.0f * scale, rowY + 6.0f * scale,
                             x + 11.0f * scale, rowY + rowHeight - 8.0f * scale),
-                p.accent.Get());
+                p.highContrast ? p.selectionForeground.Get() : p.accent.Get());
         }
         const std::wstring_view label = empty ? L"No actions" : menu.rows[i].label;
         const tapir::util::TextFormatId labelFormat =
             empty ? tapir::util::TextFormatId::subtitle : tapir::util::TextFormatId::title;
-        drawSegment(p, labelFormat, p.foreground.Get(), label, x + 20.0f * scale, rowY,
+        ID2D1Brush* labelBrush =
+            selected && p.highContrast ? p.selectionForeground.Get() : p.foreground.Get();
+        drawSegment(p, labelFormat, labelBrush, label, x + 20.0f * scale, rowY,
                      menuWidth - 32.0f * scale, rowHeight - 2.0f * scale);
     }
 }
@@ -762,6 +839,23 @@ Painter::Painter(Painter&&) noexcept = default;
 Painter& Painter::operator=(Painter&&) noexcept = default;
 Painter::~Painter() = default;
 
+bool highContrastActive() noexcept {
+    HIGHCONTRASTW highContrast{};
+    highContrast.cbSize = sizeof(highContrast);
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(highContrast), &highContrast, 0) !=
+               FALSE &&
+           (highContrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
+PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast) noexcept {
+    if (!highContrast) return effectivePalette(theme, false, SystemPalette{});
+    return effectivePalette(theme, true, currentSystemPalette());
+}
+
+PaletteColors effectivePalette(const Settings::Theme& theme) noexcept {
+    return effectivePalette(theme, highContrastActive());
+}
+
 std::optional<Painter> Painter::create(ComPtr<ID2D1RenderTarget> target,
                                         const Settings& settings) {
     if (!target) return std::nullopt;
@@ -777,6 +871,7 @@ std::optional<Painter> Painter::create(ComPtr<ID2D1RenderTarget> target,
     impl->write.Attach(static_cast<IDWriteFactory*>(rawWrite));
 
     impl->theme = settings.theme;
+    impl->highContrast = highContrastActive();
     if (!recreateBrushes(*impl) || !createFormats(*impl)) return std::nullopt;
 
     return Painter(std::move(impl));
@@ -792,6 +887,7 @@ void Painter::applySettings(const Settings& settings) {
     if (!impl_) return;
     const bool fontChanged = impl_->theme.font != settings.theme.font;
     impl_->theme = settings.theme;
+    impl_->highContrast = highContrastActive();
     impl_->layoutCache.clear();
     if (!recreateBrushes(*impl_)) return;
     if (fontChanged) createFormats(*impl_);
@@ -800,6 +896,10 @@ void Painter::applySettings(const Settings& settings) {
 void Painter::draw(const PaletteView& view) {
     if (!impl_ || !impl_->target) return;
     Impl& p = *impl_;
+    if (p.highContrast != view.highContrast) {
+        p.highContrast = view.highContrast;
+        recreateBrushes(p);
+    }
     const float scale = static_cast<float>(view.dpi) / 96.0f;
     const float listWidth = view.search.widthDip * scale;
     const bool showDetails = view.details.show && view.details.widthDip > 0.0f &&
@@ -834,13 +934,14 @@ void Painter::draw(const PaletteView& view) {
 
     p.target->BeginDraw();
     const D2D1_SIZE_F targetSize = p.target->GetSize();
-    if (view.acrylic) {
+    const bool acrylic = view.acrylic && !p.highContrast;
+    if (acrylic) {
         p.target->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         p.target->FillRectangle(
             D2D1::RectF(0.0f, 0.0f, targetSize.width, targetSize.height),
             p.backgroundTint.Get());
     } else {
-        p.target->Clear(toColor(p.theme.background));
+        p.target->Clear(toColor(p.colors.background));
     }
 
     drawSearchRow(p, view.search, scale);
@@ -890,7 +991,7 @@ void Painter::draw(const PaletteView& view) {
     // In acrylic mode DWM owns the border, rounded corners, and shadow. An app-drawn
     // stroke lands on top of DWM's corner clipping and shows up as white dashes along
     // the top edge, so only draw our config-derived border on the solid fallback path.
-    if (!view.acrylic) {
+    if (!acrylic) {
         const D2D1_RECT_F frame = D2D1::RectF(0.5f * scale, 0.5f * scale,
                                                width - 0.5f * scale, height - 0.5f * scale);
         p.target->DrawRoundedRectangle(

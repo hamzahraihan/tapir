@@ -19,14 +19,9 @@ constexpr int kBackdropTypeAttribute = 38;
 constexpr int kBackdropNone = 1;         // DWMSBT_NONE
 constexpr int kBackdropMica = 2;         // DWMSBT_MAINWINDOW
 constexpr int kBackdropTransient = 3;    // DWMSBT_TRANSIENTWINDOW
-constexpr UINT kGetHighContrast = 0x0042;
-constexpr DWORD kHighContrastOn = 0x00000001;
 
 bool highContrastActive() noexcept {
-    HIGHCONTRASTW hc{};
-    hc.cbSize = sizeof(hc);
-    return SystemParametersInfoW(kGetHighContrast, sizeof(hc), &hc, 0) != 0 &&
-           (hc.dwFlags & kHighContrastOn) != 0;
+    return render::highContrastActive();
 }
 
 ComPtr<ID3D11Device> makeDevice() {
@@ -198,9 +193,13 @@ void resize(Context& context, unsigned dpi, int widthPx, int heightPx) {
     }
 }
 
-void applySettings(Context& context, HWND hwnd, const Settings& settings) {
+void applyPalette(Context& context, HWND hwnd, const Settings& settings) {
     applyBackdrop(hwnd, settings, context.acrylic);
     if (context.painter) context.painter->applySettings(settings);
+}
+
+void applySettings(Context& context, HWND hwnd, const Settings& settings) {
+    applyPalette(context, hwnd, settings);
 }
 
 void setVisualState(Context& context, float opacity, float offsetPx) {

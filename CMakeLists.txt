@@ -77,6 +77,8 @@ add_executable(${APP_NAME} WIN32
   src/popup_logic.h
   src/render.cpp
   src/render.h
+  src/render_palette.cpp
+  src/render_palette.h
   src/settings_keys.h
   src/settings_ui.cpp
   src/settings_ui.h
@@ -143,6 +145,7 @@ if(TAPIR_BUILD_TESTS)
     tests/launches.test.cpp
     tests/popup_logic.test.cpp
     tests/paste_flow.test.cpp
+    tests/render_palette.test.cpp
     tests/status_format.test.cpp
     tests/details_layout.test.cpp
     tests/stats_format.test.cpp
@@ -172,6 +175,8 @@ if(TAPIR_BUILD_TESTS)
     src/paste_flow.cpp
     src/popup_logic.cpp
     src/popup_logic.h
+    src/render_palette.cpp
+    src/render_palette.h
     src/status_format.cpp
     src/status_format.h
     src/util/casefold.cpp
