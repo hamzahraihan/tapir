@@ -138,7 +138,7 @@ Read docs/ui-spec.md (layout, backdrop, rendering, motion, input, supporting sur
 - Start with **text only** (`CF_UNICODETEXT`). Images and files are out of scope for v1.
 - Opening the clipboard can fail when another app holds it: retry a few times with a short delay and a timeout, then skip.
 - Dedupe consecutive identical entries and move repeated copies to the top. Cap history (default 500 entries) and cap per-entry size (default 1 MB for text, truncated or skipped beyond that).
-- Support **pinned** entries that are exempt from the cap and from clearing.
+- Support **pinned** entries that are exempt from the count cap and from clearing, but bounded in total size: the per-entry cap applies to every entry and total pinned bytes may not exceed `max_entries × max_entry_bytes` (ADR-0005).
 - Searching clipboard history uses the same fuzzy scorer.
 - **Paste flow:** hide the popup, restore focus to the stored previous window, set the clipboard content (marking it so our own listener ignores the update), wait for focus to settle, then send `Ctrl+V` with `SendInput`. Handle failure to restore focus by leaving the item on the clipboard and doing nothing else.
 - **Do not capture sensitive copies.** Skip any clipboard update that carries `ExcludeClipboardContentFromMonitorProcessing` or `CanIncludeInClipboardHistory` set to disallow (password managers set these registered formats). Support an ignore-list of process names in config.

@@ -233,7 +233,7 @@ TEST_CASE("clipboard: ApplyLimits re-caps existing history on reload") {
   CHECK_EQ(history.Count(), 0u);
 }
 
-TEST_CASE("clipboard: pinned entries are exempt from the entry cap") {
+TEST_CASE("clipboard: pinned entries are exempt from the count cap") {
   History history(Limits(2, 1 << 20));
   history.Push(L"one");
   history.Push(L"two");
@@ -291,7 +291,9 @@ TEST_CASE("clipboard: a repeat copy refreshes FILETIME and keeps the pin") {
   CHECK(history.EntryAt(0)->pinned);
 }
 
-TEST_CASE("clipboard: loading applies current caps and keeps pinned oversized text") {
+TEST_CASE("clipboard: loading applies current caps including to pinned text") {
+  // ADR-0005: the per-entry cap now applies to pinned entries too, so the
+  // oversize pinned record is evicted on load.
   History history(Limits(2, 16));
   history.Load({
       {L"newest", 11, false},
@@ -300,13 +302,41 @@ TEST_CASE("clipboard: loading applies current caps and keeps pinned oversized te
       {L"too long for cap", 44, false},
   });
 
-  REQUIRE_EQ(history.Count(), 3u);
+  REQUIRE_EQ(history.Count(), 2u);
   CHECK_EQ(PreviewOf(history, 0), L"newest");
-  CHECK_EQ(PreviewOf(history, 1), L"pinned text");
-  CHECK_EQ(PreviewOf(history, 2), L"third");
-  REQUIRE(history.EntryAt(1) != nullptr);
+  CHECK_EQ(PreviewOf(history, 1), L"third");
+  CHECK_FALSE(history.EntryAt(1)->pinned);
+}
+
+TEST_CASE("clipboard: pinning beyond the pinned-bytes budget is refused") {
+  // Budget is maxEntries * maxEntryBytes = 2 * 16 = 32 bytes (ADR-0005).
+  History history(Limits(2, 16));
+  history.Push(L"aaaaaaaa");
+  REQUIRE(history.SetPinned(0, true));
+  history.Push(L"bbbbbbbb");
+  REQUIRE(history.SetPinned(0, true));
+
+  history.Push(L"cccccccc");
+  CHECK_FALSE(history.SetPinned(0, true));
+  REQUIRE_EQ(history.Count(), 3u);
+  CHECK_FALSE(history.EntryAt(0)->pinned);
   CHECK(history.EntryAt(1)->pinned);
-  CHECK_EQ(history.EntryAt(1)->filetime, 22u);
+  CHECK(history.EntryAt(2)->pinned);
+}
+
+TEST_CASE("clipboard: loading evicts oldest pinned entries over the pinned-bytes budget") {
+  History history(Limits(2, 16));
+  history.Load({
+      {L"newpin12", 11, true},
+      {L"midpin34", 22, true},
+      {L"oldpin56", 33, true},
+      {L"fresh", 44, false},
+  });
+
+  REQUIRE_EQ(history.Count(), 3u);
+  CHECK_EQ(PreviewOf(history, 0), L"newpin12");
+  CHECK_EQ(PreviewOf(history, 1), L"midpin34");
+  CHECK_EQ(PreviewOf(history, 2), L"fresh");
 }
 
 TEST_CASE("clipboard: recording round-trips through Load") {

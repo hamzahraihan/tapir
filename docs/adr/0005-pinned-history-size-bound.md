@@ -1,6 +1,6 @@
 # ADR-0005: Pinned clipboard entries get a size bound
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented 2026-12-09)
 - **Date:** 2026-12-09
 - **Origin:** Idle-memory audit (`d80cf3b`, `dba0a65`); `docs/budget-report.md`
 

@@ -700,7 +700,7 @@ TEST_CASE("history store: the entry cap is applied on load but pinned entries su
   CHECK(restored.EntryAt(3)->pinned);
 }
 
-TEST_CASE("history store: per-entry byte cap drops oversized unpinned entries, keeps pins") {
+TEST_CASE("history store: per-entry byte cap drops oversized entries, pinned or not") {
   const tapir::test::ConfigDir config;
   const tapir::test::EnvVar override(L"TAPIR_CONFIG_DIR", config.path());
   tapir::Settings::History limits;
@@ -718,19 +718,10 @@ TEST_CASE("history store: per-entry byte cap drops oversized unpinned entries, k
 
   tapir::clipboard::History history(limits);
   history.Load(tapir::history_store::Load());
-  REQUIRE_EQ(history.Count(), 2u);  // "ok" plus the pinned oversized entry
-
-  bool pinnedKept = false;
-  for (std::size_t i = 0; i < history.Count(); ++i) {
-    const tapir::clipboard::Entry* entry = history.EntryAt(i);
-    REQUIRE(entry != nullptr);
-    CHECK(entry->text != L"unpinned oversized");
-    if (entry->text == L"pinned oversized") {
-      pinnedKept = true;
-      CHECK(entry->pinned);
-    }
-  }
-  CHECK(pinnedKept);
+  // ADR-0005: the per-entry cap applies to pinned entries too.
+  REQUIRE_EQ(history.Count(), 1u);  // only "ok" survives
+  REQUIRE(history.EntryAt(0) != nullptr);
+  CHECK_EQ(history.EntryAt(0)->text, L"ok");
 }
 
 TEST_CASE("history store: clearing unpinned entries keeps pins after a reload") {

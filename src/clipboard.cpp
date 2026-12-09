@@ -330,10 +330,14 @@ void History::ApplyLimits(const Settings::History& limits) {
 
 void History::ApplyCaps() {
   bool erased = false;
+  const auto entryBytes = [](const Entry& entry) {
+    return entry.text.size() * sizeof(wchar_t);
+  };
+  // The per-entry size cap applies to pinned entries too (ADR-0005); only
+  // the count cap below exempts them.
   if (maxEntryBytes_ > 0) {
-    erased = std::erase_if(entries_, [this](const Entry& entry) {
-               return !entry.pinned &&
-                      entry.text.size() * sizeof(wchar_t) > maxEntryBytes_;
+    erased = std::erase_if(entries_, [this, entryBytes](const Entry& entry) {
+               return entryBytes(entry) > maxEntryBytes_;
              }) > 0;
   }
   if (maxEntries_ > 0) {
@@ -348,6 +352,21 @@ void History::ApplyCaps() {
         entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
         erased = true;
       }
+    }
+  }
+  // Total pinned bytes are bounded by maxEntries * maxEntryBytes
+  // (ADR-0005); evict the oldest pinned entries until within budget.
+  if (maxEntries_ > 0 && maxEntryBytes_ > 0) {
+    const std::size_t budget = maxEntries_ * maxEntryBytes_;
+    std::size_t pinnedBytes = 0;
+    for (const Entry& entry : entries_) {
+      if (entry.pinned) pinnedBytes += entryBytes(entry);
+    }
+    for (std::size_t i = entries_.size(); i-- > 0 && pinnedBytes > budget;) {
+      if (!entries_[i].pinned) continue;
+      pinnedBytes -= entryBytes(entries_[i]);
+      entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+      erased = true;
     }
   }
   // Evicted entries can be megabytes of text; return their pages to the OS
@@ -421,6 +440,16 @@ bool History::Push(std::wstring text, std::uint64_t filetime) {
 
 bool History::SetPinned(std::size_t index, bool pinned) {
   if (index >= entries_.size() || entries_[index].pinned == pinned) return false;
+  if (pinned && maxEntries_ > 0 && maxEntryBytes_ > 0) {
+    // Refuse a pin that would push total pinned bytes over
+    // maxEntries * maxEntryBytes (ADR-0005).
+    const std::size_t budget = maxEntries_ * maxEntryBytes_;
+    std::size_t pinnedBytes = entries_[index].text.size() * sizeof(wchar_t);
+    for (const Entry& entry : entries_) {
+      if (entry.pinned) pinnedBytes += entry.text.size() * sizeof(wchar_t);
+    }
+    if (pinnedBytes > budget) return false;
+  }
   entries_[index].pinned = pinned;
   ++revision_;
   return true;
