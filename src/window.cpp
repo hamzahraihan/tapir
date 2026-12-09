@@ -3634,6 +3634,10 @@ void hide(AppState& app) {
     app.compactAnimation.reset();
     if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
     if (app.gfx != nullptr) gfx::trim(*app.gfx);
+    // Drop cached text layouts while hidden; they rebuild lazily on the
+    // next show and only cost a sub-millisecond re-creation there.
+    if (app.gfx != nullptr && app.gfx->painter.has_value())
+        app.gfx->painter->clearTextCache();
     ShowWindow(app.popup, SW_HIDE);
     // No EmptyWorkingSet here. It cannot lower private commit, and it only
     // evicts shareable image pages that the next show pays to fault back in;

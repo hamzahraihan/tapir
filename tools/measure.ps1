@@ -375,14 +375,19 @@ try {
     }
     $results.IdleCpuPercentOfMachine = [ordered]@{ Hidden = $idleHidden; VisibleIdle = $idleVisible }
 
-    $workingBefore = [TapirProbe]::MemoryBytes($session.Process.Id)[0]
+    $memBefore = [TapirProbe]::MemoryBytes($session.Process.Id)
+    $workingBefore = $memBefore[0]
+    $privateBefore = $memBefore[2]
     $gpuBefore = Get-GpuBytes $session.Process.Id
     [TapirProbe]::Toggle($hwnd)
     [void](Wait-For { -not [TapirProbe]::Visible($hwnd) } 1000)
     Start-Sleep -Milliseconds 500
-    $workingAfter = [TapirProbe]::MemoryBytes($session.Process.Id)[0]
+    $memAfter = [TapirProbe]::MemoryBytes($session.Process.Id)
+    $workingAfter = $memAfter[0]
+    $privateAfter = $memAfter[2]
     $gpuAfter = Get-GpuBytes $session.Process.Id
     $results.WorkingSetBytes = [ordered]@{ Visible = $workingBefore; HiddenAfterTrim = $workingAfter }
+    $results.PrivateBytes = [ordered]@{ Visible = $privateBefore; HiddenAfterTrim = $privateAfter }
     $results.GpuBytes = [ordered]@{
         VisibleLocal = [int64]$gpuBefore[0]; VisibleDedicated = [int64]$gpuBefore[1]
         HiddenLocal = [int64]$gpuAfter[0]; HiddenDedicated = [int64]$gpuAfter[1]
@@ -542,6 +547,7 @@ try {
         ('| Idle CPU, hidden | median {0:N3}% of machine | about 0% | {1} |' -f (Get-Median $results.IdleCpuPercentOfMachine.Hidden), ($results.IdleCpuPercentOfMachine.Hidden -join ', ')),
         ('| Idle CPU, visible | median {0:N3}% of machine | about 0% | {1} |' -f (Get-Median $results.IdleCpuPercentOfMachine.VisibleIdle), ($results.IdleCpuPercentOfMachine.VisibleIdle -join ', ')),
         ('| Working set, visible / hidden | {0:N2} / {1:N2} MiB | low tens of MB (missed) | Hidden sample 500 ms after the trim path. |' -f ($results.WorkingSetBytes.Visible / 1MB), ($results.WorkingSetBytes.HiddenAfterTrim / 1MB)),
+        ('| Private bytes (commit), visible / hidden | {0:N2} / {1:N2} MiB | < 15 MiB idle | `PROCESS_MEMORY_COUNTERS.PagefileUsage` (MemoryBytes index 2). This is the budget metric; working set above is mostly shareable image pages. |' -f ($results.PrivateBytes.Visible / 1MB), ($results.PrivateBytes.HiddenAfterTrim / 1MB)),
         ('| GPU memory, visible / hidden | local {0:N2} / {1:N2} MiB, dedicated {2:N2} / {3:N2} MiB | trimmed on hide (unverified) | `GPU Process Memory` counters filtered by PID. No drop was observed; `IDXGIDevice3::Trim` releases driver caches, which these counters do not expose. |' -f ($results.GpuBytes.VisibleLocal / 1MB), ($results.GpuBytes.HiddenLocal / 1MB), ($results.GpuBytes.VisibleDedicated / 1MB), ($results.GpuBytes.HiddenDedicated / 1MB)),
         ('| Show animation | {0} | < 150 ms | Window-top polling inside a fixed 300 ms window; first observed movement to last. No settle wait is part of the figure. |' -f (Format-Range $results.ShowAnimationMs)),
         ('| Compact expand animation | {0} | < 150 ms | Window-height polling inside a fixed 300 ms window; first observed resize to last. The configured duration is 140 ms, sampled once per animation tick. |' -f (Format-Range $results.CompactAnimationMs)),

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <malloc.h>
 #include <cstring>
 #include <vector>
 
@@ -328,11 +329,12 @@ void History::ApplyLimits(const Settings::History& limits) {
 }
 
 void History::ApplyCaps() {
+  bool erased = false;
   if (maxEntryBytes_ > 0) {
-    std::erase_if(entries_, [this](const Entry& entry) {
-      return !entry.pinned &&
-             entry.text.size() * sizeof(wchar_t) > maxEntryBytes_;
-    });
+    erased = std::erase_if(entries_, [this](const Entry& entry) {
+               return !entry.pinned &&
+                      entry.text.size() * sizeof(wchar_t) > maxEntryBytes_;
+             }) > 0;
   }
   if (maxEntries_ > 0) {
     std::size_t keep = maxEntries_;
@@ -344,9 +346,13 @@ void History::ApplyCaps() {
         ++i;
       } else {
         entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+        erased = true;
       }
     }
   }
+  // Evicted entries can be megabytes of text; return their pages to the OS
+  // rather than retaining them in the heap arena.
+  if (erased) _heapmin();
 }
 
 

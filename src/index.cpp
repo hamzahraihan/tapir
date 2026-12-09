@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <malloc.h>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -337,6 +338,15 @@ void FinalizeSnapshot(Snapshot& snapshot) {
     }
     snapshot.entries.push_back(std::move(entry));
   }
+
+  // The folded copies now live in snapshot.storage behind the Entry views
+  // above. App::folded is never read after this point (RebuildSnapshot
+  // re-folds from name), so release it instead of retaining a second copy
+  // of every app name for the lifetime of the snapshot.
+  for (App& app : snapshot.apps) {
+    std::wstring released;
+    app.folded.swap(released);
+  }
 }
 
 void ApplyCounts(Snapshot& snapshot, const tapir::launches::Table& table) {
@@ -629,6 +639,10 @@ bool Index::Publish(std::shared_ptr<const Snapshot> built, std::uint64_t generat
     snapshot_ = std::move(built);
     lastPublish_ = std::chrono::steady_clock::now();
   }
+  // Rebuilds churn thousands of temporary strings and hash sets on this
+  // thread; hand the freed pages back to the OS instead of letting the CRT
+  // heap arena retain them as private commit for the process lifetime.
+  _heapmin();
   return true;
 }
 
