@@ -124,6 +124,7 @@ jobs:
           Copy-Item 'installer\Output\tapir-setup.exe' 'dist\'
           Copy-Item 'build\Release\tapir.exe' 'dist\'
           Copy-Item 'build\Release\update.toml' 'dist\'
+          Copy-Item 'install.ps1' 'dist\'
 
       - uses: actions/upload-artifact@v7
         with:
@@ -200,8 +201,8 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/tapir-setup.exe dist/tapir.exe dist/update.toml --clobber
+            gh release upload "$RELEASE_TAG" dist/tapir-setup.exe dist/tapir.exe dist/update.toml dist/install.ps1 --clobber
           else
-            gh release create "$RELEASE_TAG" dist/tapir-setup.exe dist/tapir.exe dist/update.toml \
+            gh release create "$RELEASE_TAG" dist/tapir-setup.exe dist/tapir.exe dist/update.toml dist/install.ps1 \
               --title "tapir $RELEASE_TAG" --generate-notes --verify-tag
           fi

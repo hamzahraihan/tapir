@@ -95,6 +95,7 @@ jobs:
           Copy-Item 'installer\Output\tapir-setup.exe' 'dist\'
           Copy-Item 'build\Release\tapir.exe' 'dist\'
           Copy-Item 'build\Release\update.toml' 'dist\'
+          Copy-Item 'install.ps1' 'dist\'
 
       - uses: actions/upload-artifact@v7
         with:
@@ -129,9 +130,9 @@ jobs:
           git push -f origin refs/tags/nightly
           if gh release view nightly >/dev/null 2>&1; then
             gh release edit nightly --prerelease --title "tapir nightly" --latest=false
-            gh release upload nightly dist/tapir-setup.exe dist/tapir.exe dist/update.toml --clobber
+            gh release upload nightly dist/tapir-setup.exe dist/tapir.exe dist/update.toml dist/install.ps1 --clobber
           else
-            gh release create nightly dist/tapir-setup.exe dist/tapir.exe dist/update.toml \
+            gh release create nightly dist/tapir-setup.exe dist/tapir.exe dist/update.toml dist/install.ps1 \
               --prerelease --latest=false --title "tapir nightly" \
               --notes "Automatic build from main ($SHA)."
           fi

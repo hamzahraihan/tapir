@@ -41,6 +41,16 @@ The images use `tapir.exe --demo`, a curated, side-effect-free mode for reproduc
 
 Download the [latest release](https://github.com/hamzahraihan/tapir/releases/latest) and run `tapir-setup.exe`. The installer puts `tapir.exe` in `%LOCALAPPDATA%\Programs\tapir`, adds a Start menu shortcut, and offers an optional desktop shortcut. It never asks for administrator rights.
 
+#### Install with PowerShell
+
+From Windows PowerShell 5.1 or PowerShell 7, paste:
+
+```powershell
+irm https://github.com/hamzahraihan/tapir/releases/latest/download/install.ps1 | iex
+```
+
+This downloads `install.ps1` from the latest stable release (pinned to that release, not to `main`), verifies the SHA256 digest GitHub publishes for `tapir-setup.exe`, runs it per-user into `%LOCALAPPDATA%\Programs\tapir`, and starts tapir when the installer finishes. To read the script before running it, download it instead — `Invoke-WebRequest https://github.com/hamzahraihan/tapir/releases/latest/download/install.ps1 -OutFile $env:TEMP\install-tapir.ps1` — then run `& $env:TEMP\install-tapir.ps1` with any of: `-Version v0.2.0` (or `nightly`) for a specific release, `-Portable` to copy `tapir.exe` and `update.toml` directly instead of running setup, `-Silent` for a wizard-free setup, `-Destination <path>`, and `-NoLaunch` to skip starting tapir afterwards. The script never touches `%USERPROFILE%\.config\tapir`; tapir creates its config on first launch. tapir itself still makes no network requests — this is a one-time download you invoke, the same as clicking the release link.
+
 You can also download `tapir.exe` from the same release and run it from any folder. Uninstalling removes the executable and shortcuts but keeps the config directory, so settings and history survive a reinstall. To remove tapir completely, close it and delete the executable and its config directory.
 
 ### First launch
@@ -191,7 +201,7 @@ Stable releases are tag-driven. Bump `kAppVersion` in `src/constants.h`, commit 
 
 Nightly releases are built from every push to `main` by the `Nightly` workflow, or manually from `main`. It publishes the same files on a `nightly` release whose tag is moved to the newest commit. Nightlies are marked as prereleases, so GitHub's `releases/latest` link, the README badge, and the stable `update.toml` keep pointing at the last stable release. Their own `update.toml` links to the `nightly` release page instead.
 
-Both workflows build Release, run the tests, compile the installer, and publish `tapir-setup.exe`, `tapir.exe`, and `update.toml`.
+Both workflows build Release, run the tests, compile the installer, and publish `tapir-setup.exe`, `tapir.exe`, `update.toml`, and `install.ps1` (the PowerShell installer script above).
 
 ## Manual checks
 
