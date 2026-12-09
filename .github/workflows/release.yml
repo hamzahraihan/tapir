@@ -168,10 +168,9 @@ jobs:
       - name: Test Debug
         shell: pwsh
         env:
-          # Flip to '1' once one green run confirms DPAPI works on the runner, so a
-          # silent loss of the encrypted history path fails the build instead of
-          # hiding behind the self-gate in tests/history_store.test.cpp.
-          TAPIR_TEST_REQUIRE_DPAPI: '0'
+          # DPAPI works on the windows-latest runner (one green run confirmed
+          # it), so require the encrypted history path instead of self-gating.
+          TAPIR_TEST_REQUIRE_DPAPI: '1'
         run: |
           & .\build\Debug\tapir_tests.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
