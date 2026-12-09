@@ -59,6 +59,17 @@ class Cache {
 
   void Clear() noexcept { entries_.clear(); }
 
+  // Erases least-recently-used entries until at most `keep` remain. Used on
+  // hide to release most cached bitmaps while keeping the top rows warm.
+  void EvictOldestTo(std::size_t keep) noexcept {
+    while (entries_.size() > keep) {
+      const auto victim = std::min_element(
+          entries_.begin(), entries_.end(),
+          [](const Entry& a, const Entry& b) { return a.used < b.used; });
+      entries_.erase(victim);
+    }
+  }
+
  private:
   struct Entry {
     std::wstring key;

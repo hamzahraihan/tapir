@@ -447,6 +447,11 @@ bool highContrastActive() noexcept {
 
 void draw(AppState& app) {
     if (app.gfx == nullptr) return;
+    // Buffers were shrunk to 1x1 on hide; restore real size before painting
+    // a visible frame. Draws while hidden (startup, settings apply) keep the
+    // shrunken buffers instead of re-expanding them.
+    if (app.visible || (app.popup != nullptr && IsWindowVisible(app.popup)))
+        gfx::restoreBuffers(*app.gfx);
     app::refreshResults(app);
 
     const std::int64_t nowMs = static_cast<std::int64_t>(GetTickCount64());
@@ -561,8 +566,8 @@ void draw(AppState& app) {
             }
         } else {
             const clipboard::Entry* entry = app::clipboardEntryAtRow(app, i);
-            if (entry == nullptr) continue;
-            rows[i].title = entry->preview;
+            if (entry == nullptr || app.clipboard == nullptr) continue;
+            rows[i].title = app.clipboard->PreviewAt(result->index);
             rows[i].kind = entry->kind;
             rows[i].pinned = entry->pinned;
             timestamps[i] = clipboard::RelativeTime(entry->filetime, nowTicks);
@@ -1369,9 +1374,7 @@ std::wstring_view resultTitle(const AppState& app, std::size_t resultIndex) {
         return {};
     }
     if (app.clipboard == nullptr) return {};
-    const clipboard::Entry* entry = app.clipboard->EntryAt(app.results[resultIndex].index);
-    if (entry != nullptr) return entry->preview;
-    return {};
+    return app.clipboard->PreviewAt(app.results[resultIndex].index);
 }
 
 std::wstring resultSubtitle(const AppState& app, std::size_t resultIndex) {
@@ -3499,6 +3502,9 @@ bool create(AppState& app, unsigned dpi) {
     GetWindowRect(app.popup, &rect);
     app.gfx = gfx::create(app.popup, app.dpi, rect.right - rect.left, rect.bottom - rect.top,
                           app.settings);
+    // The popup starts hidden, so shrink the max-height buffers right away;
+    // draw() restores them before the first present.
+    if (app.gfx != nullptr) gfx::shrinkBuffers(*app.gfx);
     if (!app.demoMode) {
         const HICON icon = LoadIconW(GetModuleHandleW(nullptr),
                                      MAKEINTRESOURCEW(kIconResourceId));
@@ -3638,6 +3644,14 @@ void hide(AppState& app) {
     // next show and only cost a sub-millisecond re-creation there.
     if (app.gfx != nullptr && app.gfx->painter.has_value())
         app.gfx->painter->clearTextCache();
+    // Release the bulk of the icon cache (top rows stay warm) and shrink the
+    // max-height swap-chain buffers to 1x1: both rebuild/restore on show.
+    if (app.gfx != nullptr && app.gfx->iconLoader)
+        app.gfx->iconLoader->TrimCacheTo(icons::kIconCacheKeepOnHide);
+    if (app.gfx != nullptr) gfx::shrinkBuffers(*app.gfx);
+    // Clipboard previews/fuzzy views are derived caches; drop them while
+    // hidden so idle resident memory is raw text + folded forms only.
+    if (app.clipboard != nullptr) app.clipboard->ReleaseDerived();
     ShowWindow(app.popup, SW_HIDE);
     // No EmptyWorkingSet here. It cannot lower private commit, and it only
     // evicts shareable image pages that the next show pays to fault back in;

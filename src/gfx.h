@@ -34,6 +34,9 @@ struct Context {
     unsigned dpi = 96;
     int widthPx = 0;
     int heightPx = 0;
+    // True while the swap-chain buffers are shrunk to 1x1 (hidden popup).
+    // widthPx/heightPx keep the logical size so restoreBuffers can undo it.
+    bool buffersShrunk = false;
 };
 
 std::unique_ptr<Context> create(HWND hwnd, unsigned dpi, int widthPx, int heightPx,
@@ -44,5 +47,11 @@ void applyPalette(Context& context, HWND hwnd, const Settings& settings);
 void applySettings(Context& context, HWND hwnd, const Settings& settings);
 void setVisualState(Context& context, float opacity, float offsetPx);
 void trim(Context& context);
+// Shrinks the swap-chain buffers to 1x1 while the popup is hidden (the
+// buffers are allocated at max popup height, several MB of GPU memory).
+// restoreBuffers, called before the next present, undoes it; resize clears
+// the shrunk state as well.
+void shrinkBuffers(Context& context);
+void restoreBuffers(Context& context);
 
 } // namespace tapir::gfx

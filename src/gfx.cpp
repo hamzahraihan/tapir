@@ -163,6 +163,34 @@ bool render(Context& context, const render::PaletteView& view, bool waitForVblan
     return SUCCEEDED(context.swapChain->Present(waitForVblank ? 1u : 0u, 0));
 }
 
+namespace {
+
+// Releases the D2D target bound to the swap-chain back buffer, resizes the
+// buffers, and recreates the target. The bitmap and the device context both
+// keep the old buffer alive; without the release ResizeBuffers fails with
+// DXGI_ERROR_INVALID_CALL and new rows are never presented.
+bool resizeBuffers(Context& context, int widthPx, int heightPx) {
+    if (context.context != nullptr) context.context->SetTarget(nullptr);
+    context.targetBitmap.Reset();
+    if (FAILED(context.swapChain->ResizeBuffers(0, static_cast<UINT>(widthPx),
+                                                 static_cast<UINT>(heightPx),
+                                                 DXGI_FORMAT_UNKNOWN, 0))) {
+        return false;
+    }
+    if (!makeTargetBitmap(context.context.Get(), context.swapChain.Get(),
+                          context.targetBitmap)) {
+        return false;
+    }
+    context.context->SetTarget(context.targetBitmap.Get());
+    ComPtr<ID2D1RenderTarget> renderTarget;
+    if (SUCCEEDED(context.context.As(&renderTarget)) && context.painter) {
+        context.painter->setTarget(renderTarget);
+    }
+    return true;
+}
+
+} // namespace
+
 void resize(Context& context, unsigned dpi, int widthPx, int heightPx) {
     if (widthPx <= 0 || heightPx <= 0) return;
     const unsigned previousDpi = context.dpi;
@@ -172,24 +200,8 @@ void resize(Context& context, unsigned dpi, int widthPx, int heightPx) {
     context.dpi = dpi;
     context.widthPx = widthPx;
     context.heightPx = heightPx;
-    // The bitmap and the device context both keep the old swap-chain buffer
-    // alive; release them before ResizeBuffers or the call fails with
-    // DXGI_ERROR_INVALID_CALL and new rows are never presented.
-    if (context.context != nullptr) context.context->SetTarget(nullptr);
-    context.targetBitmap.Reset();
-    if (FAILED(context.swapChain->ResizeBuffers(0, static_cast<UINT>(widthPx),
-                                                 static_cast<UINT>(heightPx),
-                                                 DXGI_FORMAT_UNKNOWN, 0))) {
-        return;
-    }
-    if (!makeTargetBitmap(context.context.Get(), context.swapChain.Get(),
-                          context.targetBitmap)) {
-        return;
-    }
-    context.context->SetTarget(context.targetBitmap.Get());
-    ComPtr<ID2D1RenderTarget> renderTarget;
-    if (SUCCEEDED(context.context.As(&renderTarget))) {
-        context.painter->setTarget(renderTarget);
+    if (resizeBuffers(context, widthPx, heightPx)) {
+        context.buffersShrunk = false;
     }
 }
 
@@ -213,6 +225,23 @@ void trim(Context& context) {
     ComPtr<IDXGIDevice3> dxgi3;
     if (SUCCEEDED(context.device.As(&dxgi3))) {
         dxgi3->Trim();
+    }
+}
+
+void shrinkBuffers(Context& context) {
+    if (context.buffersShrunk || !context.swapChain || !context.context) return;
+    if (resizeBuffers(context, 1, 1)) {
+        context.buffersShrunk = true;
+    }
+}
+
+void restoreBuffers(Context& context) {
+    if (!context.buffersShrunk) return;
+    // No logical size yet: stay shrunk; the next resize() restores real
+    // buffers and clears the flag.
+    if (context.widthPx <= 0 || context.heightPx <= 0) return;
+    if (resizeBuffers(context, context.widthPx, context.heightPx)) {
+        context.buffersShrunk = false;
     }
 }
 

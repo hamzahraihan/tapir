@@ -18,14 +18,18 @@ namespace tapir::clipboard {
 enum class ClipboardKind : std::uint8_t { Text, Link, Code, Path, Image };
 
 // One captured clipboard entry. `text` is the raw copy preserved for a future
-// paste; `preview` is the single-line display and search form; `folded` is the
-// case-folded preview used by the fuzzy scorer. `kind` is derived from the
-// preview and is not persisted. `filetime` and `pinned` are the persisted fields
-// from the settled history.dat record format.
+// paste; `folded` is the case-folded normalized preview used by the fuzzy
+// scorer. The single-line display preview is derived from `text` on demand
+// (History::PreviewAt) instead of being stored as a third copy of every
+// entry. `kind` is derived from the preview and is not persisted. `filetime`
+// and `pinned` are the persisted fields from the settled history.dat record
+// format.
 struct Entry {
   std::wstring text;
-  std::wstring preview;
   std::wstring folded;
+  // True when `folded` has the same code-unit count as the derived preview,
+  // so scorer match positions map back onto the preview text 1:1.
+  bool aligned = true;
   ClipboardKind kind = ClipboardKind::Text;
   std::uint64_t filetime = 0;
   bool pinned = false;
@@ -83,6 +87,15 @@ class History {
   const std::vector<Entry>& Entries() const noexcept { return entries_; }
   std::size_t Count() const noexcept { return entries_.size(); }
   const Entry* EntryAt(std::size_t index) const noexcept;
+  // Single-line display preview for entries_[index], derived from the raw
+  // text. The returned view points into a lazily built cache and stays
+  // valid until the next structural change or ReleaseDerived(); callers
+  // copy it out immediately (one row build / one accessibility call).
+  std::wstring_view PreviewAt(std::size_t index) const;
+  // Drops the derived previews and fuzzy views, leaving only raw text and
+  // folded forms resident. Called when the popup hides; the caches rebuild
+  // lazily on the next Rank/PreviewAt.
+  void ReleaseDerived() noexcept;
   std::size_t Rank(std::wstring_view query,
                    std::span<fuzzy::Result> out) const noexcept;
   std::uint64_t revision() const noexcept { return revision_; }
@@ -90,11 +103,16 @@ class History {
  private:
   void ApplyCaps();
   void Rebuild();
+  void EnsureDerived() const noexcept;
 
   std::size_t maxEntries_ = 0;
   std::size_t maxEntryBytes_ = 0;
   std::vector<Entry> entries_;       // newest first
-  std::vector<fuzzy::Entry> fuzzy_;  // views into entries_.{preview, folded}
+  // Derived caches, rebuilt lazily by EnsureDerived and invalidated by
+  // Rebuild: previews_[i] is the normalized display form of entries_[i],
+  // and fuzzy_ holds views into previews_ and entries_[i].folded.
+  mutable std::vector<std::wstring> previews_;
+  mutable std::vector<fuzzy::Entry> fuzzy_;
   std::uint64_t revision_ = 0;
 };
 

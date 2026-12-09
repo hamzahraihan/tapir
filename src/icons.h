@@ -23,6 +23,11 @@ namespace tapir::icons {
 // needs to steer from a file.
 inline constexpr std::size_t kIconCacheEntries = 128;
 
+// Icons kept resident when the popup hides. The top rows are the ones shown
+// again on the next open, so they stay extracted; the rest are released and
+// re-extracted lazily if scrolled into view.
+inline constexpr std::size_t kIconCacheKeepOnHide = 8;
+
 // The window message posted by the icon worker when a shell-extracted HBITMAP
 // is ready for UI-thread conversion. WM_APP+6; +1..+5 are already used.
 inline constexpr unsigned int kIconReadyMessage = 0x8000 + 6;
@@ -44,6 +49,10 @@ class Loader {
 
   // UI thread only. Converts and caches every HBITMAP the worker finished.
   void DrainReady();
+
+  // UI thread only. Releases least-recently-used cached bitmaps until at
+  // most `keep` remain (called on hide; see kIconCacheKeepOnHide).
+  void TrimCacheTo(std::size_t keep);
 
   // UI thread only. Enqueues shell extraction for each key that is not yet in
   // the cache and not already queued. No I/O on the calling thread. Safe to

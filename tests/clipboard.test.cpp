@@ -31,8 +31,7 @@ tapir::Settings::History Limits(std::size_t maxEntries, std::size_t maxEntryByte
 }
 
 std::wstring PreviewOf(const History& history, std::size_t index) {
-  const Entry* entry = history.EntryAt(index);
-  return entry == nullptr ? std::wstring() : entry->preview;
+  return std::wstring(history.PreviewAt(index));
 }
 
 }  // namespace
@@ -192,7 +191,7 @@ TEST_CASE("clipboard: a query filters through the fuzzy scorer and reports match
   REQUIRE_EQ(count, 1u);
   const Entry* match = history.EntryAt(out[0].index);
   REQUIRE(match != nullptr);
-  CHECK_EQ(match->preview, L"Visual Studio Code");
+  CHECK_EQ(std::wstring(history.PreviewAt(out[0].index)), L"Visual Studio Code");
   CHECK_GT(out[0].matchedCount, 0u);
 }
 
@@ -200,6 +199,19 @@ TEST_CASE("clipboard: a preview collapses control characters to single spaces") 
   History history(Limits(500, 1 << 20));
   history.Push(L"line one\r\nline\ttwo");
   CHECK_EQ(PreviewOf(history, 0), L"line one line two");
+}
+
+TEST_CASE("clipboard: previews re-derive after ReleaseDerived and Rank still works") {
+  History history(Limits(500, 1 << 20));
+  history.Push(L"hello\r\nworld");
+  CHECK_EQ(PreviewOf(history, 0), L"hello world");
+
+  history.ReleaseDerived();
+  CHECK_EQ(PreviewOf(history, 0), L"hello world");
+
+  std::array<tapir::fuzzy::Result, 4> out{};
+  CHECK_EQ(history.Rank(L"hello", out), 1u);  // query already folded
+  CHECK_EQ(out[0].nameLength, std::wstring(L"hello world").size());
 }
 
 TEST_CASE("clipboard: ApplyLimits re-caps existing history on reload") {
@@ -370,7 +382,7 @@ TEST_CASE("clipboard: preview normalization collapses Unicode whitespace and kee
   REQUIRE(history.Push(raw));
   REQUIRE(history.EntryAt(0) != nullptr);
   CHECK_EQ(history.EntryAt(0)->text, raw);
-  CHECK_EQ(history.EntryAt(0)->preview, L"left right");
+  CHECK_EQ(std::wstring(history.PreviewAt(0)), L"left right");
 }
 
 TEST_CASE("clipboard: relative time labels are stable for known tick deltas") {
@@ -427,7 +439,7 @@ TEST_CASE("clipboard: Push keeps raw text while normalizing the preview and sett
   const Entry* entry = history.EntryAt(0);
   REQUIRE(entry != nullptr);
   CHECK_EQ(entry->text, raw);
-  CHECK_EQ(entry->preview, L"https://example.com path");
+  CHECK_EQ(std::wstring(history.PreviewAt(0)), L"https://example.com path");
   CHECK(entry->kind == ClipboardKind::Link);
 }
 

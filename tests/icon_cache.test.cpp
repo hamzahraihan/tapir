@@ -83,6 +83,31 @@ TEST_CASE("icons: updating an existing key keeps the entry and refreshes recency
   CHECK(cache.Find(L"a") != nullptr);
 }
 
+TEST_CASE("icons: EvictOldestTo keeps only the most recently used entries") {
+  Cache<int> cache(8);
+  cache.Put(L"a", 1);
+  cache.Put(L"b", 2);
+  cache.Put(L"c", 3);
+  cache.Put(L"d", 4);
+  cache.Put(L"e", 5);
+  REQUIRE(cache.Find(L"a") != nullptr);  // refresh a; b is now oldest
+
+  cache.EvictOldestTo(2);
+  CHECK_EQ(cache.Size(), 2u);
+  CHECK(cache.Find(L"a") != nullptr);
+  CHECK(cache.Find(L"e") != nullptr);
+  CHECK(cache.Find(L"b") == nullptr);
+  CHECK(cache.Find(L"c") == nullptr);
+  CHECK(cache.Find(L"d") == nullptr);
+
+  cache.EvictOldestTo(8);  // keeping more than present is a no-op
+  CHECK_EQ(cache.Size(), 2u);
+
+  cache.EvictOldestTo(0);
+  CHECK_EQ(cache.Size(), 0u);
+  CHECK(cache.Find(L"a") == nullptr);
+}
+
 TEST_CASE("icons: a zero-capacity cache never stores entries") {
   Cache<int> cache(0);
   cache.Put(L"a", 1);

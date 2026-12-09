@@ -1000,6 +1000,12 @@ void Loader::DrainReady() {
   }
 }
 
+void Loader::TrimCacheTo(std::size_t keep) {
+  // cache_ is UI-thread-only; bitmaps handed out by Get are ComPtr copies,
+  // so evicting here only drops the cache's own reference.
+  cache_.EvictOldestTo(keep);
+}
+
 void Loader::PrimeKeys(std::vector<std::wstring> keys, unsigned dpi) {
   if (!target_ || keys.empty()) return;
   std::vector<std::wstring> toQueue;

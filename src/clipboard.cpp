@@ -407,9 +407,10 @@ bool History::Push(std::wstring text, std::uint64_t filetime) {
 
   Entry entry;
   entry.text = std::move(text);
-  entry.preview = MakePreview(entry.text);
-  fuzzy::FoldInto(entry.preview, entry.folded);
-  entry.kind = Classify(entry.preview);
+  const std::wstring preview = MakePreview(entry.text);
+  fuzzy::FoldInto(preview, entry.folded);
+  entry.aligned = entry.folded.size() == preview.size();
+  entry.kind = Classify(preview);
   entry.filetime = filetime;
   entries_.insert(entries_.begin(), std::move(entry));
   ApplyCaps();
@@ -449,9 +450,10 @@ void History::Load(const history::Records& records) {
     if (record.text.empty()) continue;
     Entry entry;
     entry.text = record.text;
-    entry.preview = MakePreview(entry.text);
-    fuzzy::FoldInto(entry.preview, entry.folded);
-    entry.kind = Classify(entry.preview);
+    const std::wstring preview = MakePreview(entry.text);
+    fuzzy::FoldInto(preview, entry.folded);
+    entry.aligned = entry.folded.size() == preview.size();
+    entry.kind = Classify(preview);
     entry.filetime = record.filetime;
     entry.pinned = record.pinned;
     entries_.push_back(std::move(entry));
@@ -478,6 +480,7 @@ const Entry* History::EntryAt(std::size_t index) const noexcept {
 std::size_t History::Rank(std::wstring_view query,
                           std::span<fuzzy::Result> out) const noexcept {
   if (out.empty()) return 0;
+  EnsureDerived();
   if (query.empty()) {
     // No query keeps recency order (entries_ is newest first); the fuzzy scorer
     // would otherwise reorder equal-scored rows by length, which is wrong here.
@@ -485,7 +488,7 @@ std::size_t History::Rank(std::wstring_view query,
     for (std::size_t i = 0; i < count; ++i) {
       out[i] = fuzzy::Result{};
       out[i].index = i;
-      out[i].nameLength = entries_[i].preview.size();
+      out[i].nameLength = PreviewAt(i).size();
     }
     return count;
   }
@@ -493,14 +496,44 @@ std::size_t History::Rank(std::wstring_view query,
 }
 
 void History::Rebuild() {
+  // Structural mutation: the derived previews/fuzzy views no longer line up
+  // with entries_. EnsureDerived rebuilds them lazily on next use, so while
+  // the popup is hidden they cost nothing.
+  previews_.clear();
   fuzzy_.clear();
-  fuzzy_.reserve(entries_.size());
-  for (Entry& entry : entries_) {
-    entry.kind = Classify(entry.preview);
-    fuzzy_.push_back(fuzzy::Entry{
-        std::wstring_view(entry.preview), std::wstring_view(entry.folded), {}, 0,
-        entry.folded.size() == entry.preview.size()});
+}
+
+void History::EnsureDerived() const noexcept {
+  if (previews_.size() == entries_.size() && fuzzy_.size() == entries_.size()) return;
+  try {
+    previews_.clear();
+    previews_.reserve(entries_.size());
+    for (const Entry& entry : entries_) previews_.push_back(MakePreview(entry.text));
+    fuzzy_.clear();
+    fuzzy_.reserve(entries_.size());
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+      fuzzy_.push_back(fuzzy::Entry{
+          std::wstring_view(previews_[i]), std::wstring_view(entries_[i].folded), {}, 0,
+          entries_[i].aligned});
+    }
+  } catch (...) {
+    // Out of memory: leave the caches empty. Rank then reports no results
+    // and PreviewAt returns empty instead of terminating on the UI thread.
+    previews_.clear();
+    fuzzy_.clear();
   }
+}
+
+std::wstring_view History::PreviewAt(std::size_t index) const {
+  if (index >= entries_.size()) return {};
+  EnsureDerived();
+  if (index >= previews_.size()) return {};
+  return previews_[index];
+}
+
+void History::ReleaseDerived() noexcept {
+  std::vector<std::wstring>().swap(previews_);
+  std::vector<fuzzy::Entry>().swap(fuzzy_);
 }
 
 bool WriteOwnText(const std::wstring& text) {
