@@ -8,7 +8,7 @@
 | Keystroke to updated results | under 16 ms |
 | Idle CPU | about 0% (no frame loop when nothing changes) |
 | Animation | each under about 150 ms, frame timer runs only while animating, smooth at the display refresh rate |
-| Hidden state | GPU and cache memory trimmed (`IDXGIDevice3::Trim`), measure and report |
+| Hidden state | GPU and cache memory trimmed on hide (`IDXGIDevice3::Trim`, swap chain shrunk to 1x1 and restored on show, text/clipboard derived caches cleared, icon cache partial-evicts to 8), measure and report |
 | Idle private memory | private bytes under 15 MiB (report total working set with its image/mapped/private split) |
 | Executable size | under about 2 MB |
 | Startup to hotkey ready | under 500 ms (index builds in the background) |
