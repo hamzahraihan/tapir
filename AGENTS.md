@@ -49,33 +49,25 @@ Dependency policy: the only third-party libraries allowed are `toml++` and `doct
 
 ```
 tapir/
-├─ CMakeLists.txt
+├─ CMakeLists.txt          # APP_NAME, source list, tests, `check` target
 ├─ AGENTS.md
-├─ resources/
-│  ├─ app.manifest          # PerMonitorV2 DPI, UTF-8 code page, longPathAware
-│  └─ app.rc
-├─ src/
-│  ├─ main.cpp              # wWinMain, single instance, message loop
-│  ├─ app.{h,cpp}           # wiring, modes, state
-│  ├─ hotkey.{h,cpp}
-│  ├─ window.{h,cpp}        # popup window, show/hide, focus handling, DWM backdrop and corners
-│  ├─ gfx.{h,cpp}           # D3D11 device, swap chain, DirectComposition, Trim on hide
-│  ├─ render.{h,cpp}        # Direct2D/DirectWrite drawing helpers and screens (from plain data)
-│  ├─ anim.{h,cpp}          # easing and animation timeline (pure logic where possible)
-│  ├─ input.{h,cpp}         # single-line text field logic (caret, selection, editing)
-│  ├─ index.{h,cpp}         # app discovery, refresh, icon cache
-│  ├─ fuzzy.{h,cpp}         # scoring, pure functions
-│  ├─ clipboard.{h,cpp}     # listener and history; store in util/history_store
-│  ├─ config.{h,cpp}        # defaults and parsing; no bundled config file
-│  ├─ config_writer.{h,cpp} # in-place patch of config.toml from Settings
-│  ├─ tray.{h,cpp}          # tray icon, menu, first-run hint
-│  ├─ settings_ui.{h,cpp}   # Settings window (opened from the tray only)
-│  ├─ update_check.{h,cpp}  # pure version comparison for the local manifest
-│  ├─ constants.h           # app name and version
-│  └─ util/                 # string conversion, RAII wrappers, logging,
-│                           # config paths, history store, update manifest
-└─ tests/                   # fuzzy, input, history, config tests
+├─ resources/              # app.manifest (PerMonitorV2 DPI, UTF-8, longPathAware), app.rc
+├─ src/                    # app code
+│  ├─ main.cpp             # wWinMain, single instance, message loop
+│  ├─ window.{h,cpp}       # popup window, show/hide, focus handling, DWM backdrop and corners
+│  ├─ gfx.{h,cpp}          # D3D11 device, swap chain, DirectComposition, Trim on hide
+│  ├─ render.{h,cpp}       # Direct2D/DirectWrite drawing from plain data
+│  ├─ fuzzy.{h,cpp}        # scoring, pure functions
+│  ├─ constants.h          # app name and version
+│  └─ util/                # shared helpers and Win32 wrappers (paths, history store, ...)
+├─ tests/                  # doctest suites, one file per module
+├─ tools/                  # capture, measure, probe and check scripts
+├─ docs/                   # agents/, adr/, research/, superpowers/
+├─ third_party/            # toml++, doctest
+└─ installer/              # Inno Setup
 ```
+
+The tree is a map, not an inventory. `src/`, `tests/` and `tools/` change often: list them instead of trusting this diagram for the module set.
 
 Rules:
 
@@ -170,6 +162,7 @@ Read docs/ui-spec.md (layout, backdrop, rendering, motion, input, supporting sur
 - **Tray refresh and config-open actions.** `docs/adr/0002-tray-refresh-and-config-open.md` records the issue #31/#32 tray additions (manual index refresh, Open config submenu). Read it when changing tray commands or config-path opening behavior.
 - **Post-v1 additions.** `docs/adr/0003-post-v1-additions.md` records the UIA result list, settings reset/status footer, first-run hint marker, and demo/capture flags. Read it when changing accessibility exposure, settings actions, the first-run marker, or demo mode; its accessibility section is superseded by the UIA decision in wayfinder #45.
 - **Support surfaces.** `docs/adr/0004-support-surfaces.md` records why the tray, Settings and offline update manifest stay support surfaces rather than a third feature. Read it before adding a tray command, a Settings control or any update-manifest behaviour.
+- **Prior research and design records.** `docs/research/` holds conclusions already dug out for hard questions (backdrop cost and compatibility, Unicode folding, UIA, icon prefetch timings, history format), and `docs/superpowers/` holds dated design specs and implementation plans. Read the matching file before re-investigating a subsystem.
 
 ## Agent skills
 
