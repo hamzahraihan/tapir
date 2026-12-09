@@ -1,5 +1,8 @@
 * text=auto
 
+# Shell hooks must keep LF line endings or Git's sh cannot run them.
+.githooks/* text eol=lf
+
 *.png binary
 *.gif binary
 *.jpg binary
