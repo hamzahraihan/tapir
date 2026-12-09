@@ -1,5 +1,6 @@
 .omo/*
 build/
+*.obj
 installer/Output/
 # BEGIN oh-my-opencode-slim worktrees
 .slim/worktrees/
