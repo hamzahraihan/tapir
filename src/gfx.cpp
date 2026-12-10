@@ -125,6 +125,9 @@ std::unique_ptr<Context> create(HWND hwnd, unsigned dpi, int widthPx, int height
         return {};
     }
     ctx->context->SetTarget(ctx->targetBitmap.Get());
+    // The render target's DPI does the physical scaling: renderer geometry
+    // is in DIPs, so glyphs and layout grow together at 150%/200%.
+    ctx->context->SetDpi(static_cast<float>(dpi), static_cast<float>(dpi));
 
     ComPtr<ID2D1RenderTarget> renderTarget;
     if (FAILED(ctx->context.As(&renderTarget))) return {};
@@ -202,6 +205,9 @@ void resize(Context& context, unsigned dpi, int widthPx, int heightPx) {
     context.heightPx = heightPx;
     if (resizeBuffers(context, widthPx, heightPx)) {
         context.buffersShrunk = false;
+    }
+    if (previousDpi != dpi) {
+        context.context->SetDpi(static_cast<float>(dpi), static_cast<float>(dpi));
     }
 }
 

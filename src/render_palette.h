@@ -7,6 +7,13 @@ namespace tapir::render {
 // Minimum WCAG contrast ratio for text on its immediate background.
 inline constexpr double kMinimumTextContrastRatio = 4.5;
 
+// Correction target for non-high-contrast text colors. They are drawn as a
+// 0.95-alpha tint over the DWM acrylic backdrop, so correcting to exactly
+// 4.5:1 against the solid surfaces could dip below 4.5:1 once composited;
+// correcting to 4.6:1 against the raw surfaces keeps the margin. The
+// high-contrast path keeps the 4.5:1 minimum unchanged.
+inline constexpr double kCorrectedTextContrastRatio = 4.6;
+
 struct PaletteColors {
     Rgb background;
     Rgb foreground;
@@ -17,6 +24,12 @@ struct PaletteColors {
     // Text drawn on top of `selection`. In non-high-contrast mode this matches
     // `foreground`; in high contrast it comes from COLOR_HIGHLIGHTTEXT.
     Rgb selectionForeground;
+    // Ghost completion text: midway between the corrected `muted` and
+    // `foreground`, so it reads as completion, dimmer than typed foreground.
+    // In high contrast it is the same color as `muted`.
+    Rgb ghostText;
+    // Status sentence text: the full-strength corrected `foreground`.
+    Rgb statusText;
     bool operator==(const PaletteColors&) const = default;
 };
 
@@ -34,8 +47,13 @@ struct SystemPalette {
 };
 
 // Resolve the effective renderer palette. With highContrast=false the configured
-// theme is returned untouched. With highContrast=true all colors come from the
-// system palette; `muted` is a contrast-safe derivative, never a faded blend.
+// theme is returned with only the text colors corrected when they fail
+// `kCorrectedTextContrastRatio` (4.6:1, a margin over the 4.5:1 minimum for
+// the translucent backdrop tint) on the surfaces they render on (`muted` on
+// background/surface; `accent`, also drawn as text, additionally on the
+// selection/hover fills over the background), walked toward the foreground
+// hue. With highContrast=true all colors come from the system palette;
+// `muted` is a contrast-safe derivative, never a faded blend.
 PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
                                const SystemPalette& system) noexcept;
 

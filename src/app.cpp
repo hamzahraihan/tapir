@@ -26,13 +26,8 @@ void clampSelection(AppState& app) noexcept {
         return;
     }
     if (app.selected >= app.resultCount) app.selected = app.resultCount - 1;
-    const std::size_t maxScroll = app.resultCount - visible;
-    app.scrollOffset = std::min(app.scrollOffset, maxScroll);
-    if (app.selected < app.scrollOffset) {
-        app.scrollOffset = app.selected;
-    } else if (app.selected >= app.scrollOffset + visible) {
-        app.scrollOffset = app.selected - visible + 1;
-    }
+    app.scrollOffset = popup::ensureSelectionVisible(
+        app.selected, app.scrollOffset, visible, app.resultCount);
 }
 
 } // namespace
@@ -141,12 +136,13 @@ void app::moveSelection(AppState& app, int delta) {
 
 void app::scrollResults(AppState& app, int notches) {
     if (app.resultCount == 0) return;
-    const std::int64_t next = static_cast<std::int64_t>(app.scrollOffset) + notches;
-    const std::size_t maxScroll = app.resultCount - visibleCount(app);
-    app.scrollOffset = static_cast<std::size_t>(std::clamp<std::int64_t>(
-        next, 0, static_cast<std::int64_t>(maxScroll)));
+    // Range-clamp only: the wheel scrolls the view independently of the
+    // selection (which does not move). Running clampSelection here would
+    // snap the offset back whenever the selection sits outside the new
+    // window, cancelling the scroll.
+    app.scrollOffset = popup::wheelScrollOffset(
+        app.resultCount, visibleCount(app), app.scrollOffset, notches);
     app.hoveredRow = -1;
-    clampSelection(app);
 }
 
 bool app::launchSelected(AppState& app, std::wstring& failureReason) {

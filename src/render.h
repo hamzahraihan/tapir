@@ -82,6 +82,9 @@ struct MenuRowView {
 struct MoreMenuView {
     const MenuRowView* rows = nullptr;
     std::size_t rowCount = 0;
+    // "For <selected item>" naming line at the top of the card; empty when
+    // the menu has no selected item to name (the band is then omitted).
+    std::wstring_view itemLabel;
 };
 
 struct CommandBarView {
@@ -89,6 +92,16 @@ struct CommandBarView {
     std::wstring_view primaryLabel;
     std::wstring_view moreKey;
     std::wstring_view moreLabel;
+    // Left-segment clipboard hints (Delete, Pin); empty in Apps mode, where
+    // Delete edits the query instead of removing an entry.
+    std::wstring_view deleteKey;
+    std::wstring_view deleteLabel;
+    std::wstring_view pinKey;
+    std::wstring_view pinLabel;
+    // Right-arrow completion hint, present only while a ghost completion is
+    // visible in the search row; empty otherwise.
+    std::wstring_view completeKey;
+    std::wstring_view completeLabel;
     bool showMore = true;
     bool showFilter = false;
     wchar_t filterGlyph = 0;
@@ -104,7 +117,6 @@ struct DetailsView {
     std::wstring_view footerCopied;
     float scrollDip = 0;
     bool monospace = false;
-    bool showScrollHint = false;
     float widthDip = kDetailsPaneWidthDip;
     float heightDip = 400.0f;
 };
@@ -119,10 +131,12 @@ struct PaletteView {
     // Absolute result index of the first visible row; section boundaries are
     // absolute result indices so they stay correct while the list is scrolled.
     std::size_t firstVisibleRow = 0;
+    // Total result rows behind the visible window (scroll thumb sizing).
+    std::size_t totalRowCount = 0;
     bool highContrast = false;
     // Transient failure sentence in the command bar (#77): one short line, empty
-    // unless a launch or paste just failed. Cleared on the next keystroke, mode
-    // switch or hide; it never stacks and never changes the bar height.
+    // unless a launch or paste just failed. Cleared on the next typed character,
+    // mode switch or hide; it never stacks and never changes the bar height.
     std::wstring_view status;
     std::wstring_view emptyLabel;
     bool showEmptyState = false;

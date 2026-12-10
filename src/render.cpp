@@ -95,6 +95,8 @@ struct Painter::Impl {
     ComPtr<ID2D1SolidColorBrush> foreground;
     ComPtr<ID2D1SolidColorBrush> muted;
     ComPtr<ID2D1SolidColorBrush> mutedSubtle;
+    ComPtr<ID2D1SolidColorBrush> ghostText;
+    ComPtr<ID2D1SolidColorBrush> statusText;
     ComPtr<ID2D1SolidColorBrush> accent;
     ComPtr<ID2D1SolidColorBrush> selection;
     ComPtr<ID2D1SolidColorBrush> selectionForeground;
@@ -112,6 +114,7 @@ struct Painter::Impl {
     ComPtr<IDWriteTextFormat> titleStrongFormat;
     ComPtr<IDWriteTextFormat> tileLetterFormat;
     ComPtr<IDWriteTextFormat> subtitleFormat;
+    ComPtr<IDWriteTextFormat> emptyLabelFormat;
     ComPtr<IDWriteTextFormat> labelFormat;
     ComPtr<IDWriteTextFormat> keyFormat;
     ComPtr<IDWriteTextFormat> sectionFormat;
@@ -243,10 +246,10 @@ bool recreateBrushes(Impl& p) {
     const bool hc = p.highContrast;
     const float selectionAlpha = hc ? 1.0f : 0.10f;
     const float hoverAlpha = hc ? 1.0f : 0.05f;
-    const float mutedSubtleAlpha = hc ? 1.0f : 0.50f;
+    const float mutedSubtleAlpha = 1.0f;
     const float borderAlpha = hc ? 1.0f : 0.10f;
     const float detailsBackgroundAlpha = hc ? 1.0f : 0.55f;
-    const float separatorAlpha = hc ? 1.0f : 0.35f;
+    const float separatorAlpha = hc ? 1.0f : 0.55f;
 
     const Rgb hoverColor = hc ? c.surface : c.selection;
     const Rgb keyColor = hc ? readableOn(c.surface, c.foreground, c.background) : c.foreground;
@@ -262,6 +265,8 @@ bool recreateBrushes(Impl& p) {
     ok = makeBrush(c.foreground, 1.0f, p.foreground) && ok;
     ok = makeBrush(c.muted, 1.0f, p.muted) && ok;
     ok = makeBrush(c.muted, mutedSubtleAlpha, p.mutedSubtle) && ok;
+    ok = makeBrush(c.ghostText, 1.0f, p.ghostText) && ok;
+    ok = makeBrush(c.statusText, 1.0f, p.statusText) && ok;
     ok = makeBrush(c.accent, 1.0f, p.accent) && ok;
     ok = makeBrush(c.selection, selectionAlpha, p.selection) && ok;
     ok = makeBrush(c.selectionForeground, 1.0f, p.selectionForeground) && ok;
@@ -297,6 +302,7 @@ bool createFormats(Impl& p) {
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.titleStrongFormat) ||
         !makeFormat(textFamily, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.tileLetterFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.subtitleFormat) ||
+        !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.emptyLabelFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.labelFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.keyFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.sectionFormat) ||
@@ -317,6 +323,9 @@ bool createFormats(Impl& p) {
     p.tileLetterFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     p.tileLetterFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     configureFormat(p.subtitleFormat.Get());
+    configureFormat(p.emptyLabelFormat.Get());
+    // The one centered label: subtitle size/weight, centered on its row.
+    p.emptyLabelFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     configureFormat(p.labelFormat.Get());
     configureFormat(p.keyFormat.Get());
     configureFormat(p.sectionFormat.Get());
@@ -349,6 +358,14 @@ float drawSegmentCustom(Impl& p, IDWriteTextFormat* format, ID2D1Brush* brush,
 float textWidth(Impl& p, tapir::util::TextFormatId id, std::wstring_view text,
                   float maxW, float h) {
     const CachedLayout* cached = layoutFor(p, id, text, maxW, h, true);
+    return cached == nullptr ? 0.0f : cached->width;
+}
+
+// Measure with an uncached format (no TextFormatId slot), mirroring the
+// trim=false layout drawSegmentCustom uses to draw it.
+float textWidthCustom(Impl& p, IDWriteTextFormat* format, std::wstring_view text,
+                      float maxW, float h) {
+    const CachedLayout* cached = customLayout(p, format, text, maxW, h, false);
     return cached == nullptr ? 0.0f : cached->width;
 }
 
@@ -433,8 +450,9 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
 
     const float activeW = active.empty()
                               ? 0.0f
-                              : textWidth(p, tapir::util::TextFormatId::key, active,
-                                          120.0f * scale, 24.0f * scale) + 16.0f * scale;
+                              : textWidthCustom(p, p.modeFormat.Get(), active,
+                                                120.0f * scale, 24.0f * scale) +
+                                    16.0f * scale;
     const float inactiveW = inactive.empty()
                                 ? 0.0f
                                 : textWidth(p, tapir::util::TextFormatId::label, inactive,
@@ -500,7 +518,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         view.selection.first == view.selection.second && view.caret == view.text.size()) {
         const float caretX = textX + measurePrefix(p, tapir::util::TextFormatId::text,
                                                     view.text, textW, height, view.caret);
-        drawSegment(p, tapir::util::TextFormatId::text, p.muted.Get(), view.ghost, caretX, 0.0f,
+        drawSegment(p, tapir::util::TextFormatId::text, p.ghostText.Get(), view.ghost, caretX, 0.0f,
                      std::max(0.0f, textX + textW - caretX), height);
     }
 
@@ -622,7 +640,13 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
             titleW = std::max(1.0f, (marker.titleRight - kRowTitleLeftDip) * scale);
         }
     }
-    drawHighlightedTitle(p, row, textX, y + 6.0f * scale, titleW, 20.0f * scale,
+    // Optical centering in the fixed row: a two-line block (title +
+    // subtitle/timestamp) already spans the row centered; a title-only row
+    // centers its single line instead of hugging the top.
+    const bool twoLine = !row.subtitle.empty() || !row.timestampLabel.empty();
+    const float titleY =
+        twoLine ? y + 6.0f * scale : y + (height - 20.0f * scale) * 0.5f;
+    drawHighlightedTitle(p, row, textX, titleY, titleW, 20.0f * scale,
                          highContrast);
 
     float subtitleW = textW;
@@ -663,24 +687,38 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
     return capW;
 }
 
-void drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
+// Returns the card's bottom edge (the command bar draws there while the
+// menu is open); the search-height top when nothing was drawn.
+float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
     const float rowHeight = kMoreMenuRowHeightDip * scale;
     const float menuWidth = std::min(260.0f * scale, width - 32.0f * scale);
-    if (menuWidth <= 0.0f) return;
-    if (menu.rowCount == 0 && menu.rows == nullptr) return;
+    const float y = kSearchRowHeightDip * scale + 8.0f * scale;
+    if (menuWidth <= 0.0f) return y;
+    if (menu.rowCount == 0 && menu.rows == nullptr) return y;
 
     const bool empty = menu.rowCount == 0;
     const std::size_t count = empty ? 1 : menu.rowCount;
     const float x = 16.0f * scale;
-    const float y = kSearchRowHeightDip * scale + 8.0f * scale;
-    const float menuHeight = static_cast<float>(count) * rowHeight + 12.0f * scale;
+    // Naming band for the selected item (section-header height, muted
+    // section-style text); omitted entirely when there is no item to name.
+    const float headerHeight =
+        menu.itemLabel.empty() ? 0.0f : kSectionHeaderHeightDip * scale;
+    const float menuHeight =
+        headerHeight + static_cast<float>(count) * rowHeight + 12.0f * scale;
     const D2D1_RECT_F card = D2D1::RectF(x, y, x + menuWidth, y + menuHeight);
     fillRounded(p, card, 8.0f * scale, p.surface.Get());
     p.target->DrawRoundedRectangle(D2D1::RoundedRect(card, 8.0f * scale, 8.0f * scale),
                                     p.muted.Get(), scale);
 
+    if (!menu.itemLabel.empty()) {
+        drawSegmentCustom(p, p.sectionFormat.Get(), p.muted.Get(), menu.itemLabel,
+                           x + 20.0f * scale, y + 6.0f * scale,
+                           menuWidth - 32.0f * scale, headerHeight - 6.0f * scale);
+    }
+
     for (std::size_t i = 0; i < count; ++i) {
-        const float rowY = y + 6.0f * scale + static_cast<float>(i) * rowHeight;
+        const float rowY =
+            y + headerHeight + 6.0f * scale + static_cast<float>(i) * rowHeight;
         const D2D1_RECT_F row = D2D1::RectF(x + 4.0f * scale, rowY,
                                              x + menuWidth - 4.0f * scale,
                                              rowY + rowHeight - 2.0f * scale);
@@ -700,6 +738,7 @@ void drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
         drawSegment(p, labelFormat, labelBrush, label, x + 20.0f * scale, rowY,
                      menuWidth - 32.0f * scale, rowHeight - 2.0f * scale);
     }
+    return y + menuHeight;
 }
 
 void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float width,
@@ -783,7 +822,8 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                      contentX + 2.0f * third, footerY, third, 18.0f * scale);
     }
 
-    if (view.showScrollHint || (hasMetrics && metrics.height > textH + scale)) {
+    // Track + thumb only when the content actually overflows the pane.
+    if (hasMetrics && metrics.height > textH + scale) {
         const float trackX = x + width - 6.0f * scale;
         const float trackTop = y + pad + labelH + 8.0f * scale;
         const float trackH = contentBottom - trackTop;
@@ -832,6 +872,23 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         return capW + 6.0f * scale + labelW;
     };
 
+    // Clipboard-mode hints in the free left segment, same cap+label blocks as
+    // the right side. The status sentence draws after them and clips before
+    // the right-hand blocks, so the three never collide at sane widths.
+    if (!bar.deleteKey.empty()) {
+        drawActionBlock(p, bar.deleteKey, bar.deleteLabel, left, capY, height, scale);
+        left += blockWidth(bar.deleteKey, bar.deleteLabel) + 12.0f * scale;
+    }
+    if (!bar.pinKey.empty()) {
+        drawActionBlock(p, bar.pinKey, bar.pinLabel, left, capY, height, scale);
+        left += blockWidth(bar.pinKey, bar.pinLabel) + 12.0f * scale;
+    }
+    // Ghost-completion hint, only present while the ghost itself is on screen.
+    if (!bar.completeKey.empty()) {
+        drawActionBlock(p, bar.completeKey, bar.completeLabel, left, capY, height, scale);
+        left += blockWidth(bar.completeKey, bar.completeLabel) + 12.0f * scale;
+    }
+
     float x = width - 16.0f * scale;
     if (bar.showMore && !bar.moreKey.empty()) {
         x -= blockWidth(bar.moreKey, bar.moreLabel);
@@ -850,7 +907,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     if (!status.empty()) {
         const float available = x - 12.0f * scale - left;
         if (available > 0.0f) {
-            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), status,
+            drawSegment(p, tapir::util::TextFormatId::label, p.statusText.Get(), status,
                          left, y, available, height);
         }
     }
@@ -924,7 +981,11 @@ void Painter::draw(const PaletteView& view) {
         p.highContrast = view.highContrast;
         recreateBrushes(p);
     }
-    const float scale = static_cast<float>(view.dpi) / 96.0f;
+    // All geometry below is in DIPs: the render target's DPI (set in
+    // gfx::create/resize) performs the physical scaling, so the manual
+    // dpi/96 factor is 1.0 here. Do not reintroduce it — that would
+    // double-scale layout while glyphs stayed small.
+    const float scale = 1.0f;
     const float listWidth = view.search.widthDip * scale;
     const bool showDetails = view.details.show && view.details.widthDip > 0.0f &&
                               view.details.heightDip > 0.0f;
@@ -984,8 +1045,9 @@ void Painter::draw(const PaletteView& view) {
             if (headerCount > 0 && view.sections != nullptr && view.sectionCount > 0) {
                 drawHeader(view.sections[0].text);
             }
-            drawSegment(p, tapir::util::TextFormatId::subtitle, p.muted.Get(), view.emptyLabel,
-                         0.0f, y + rowHeight * 0.5f - 10.0f * scale, listWidth, 20.0f * scale);
+            drawSegmentCustom(p, p.emptyLabelFormat.Get(), p.muted.Get(), view.emptyLabel,
+                               0.0f, y + rowHeight * 0.5f - 10.0f * scale, listWidth,
+                               20.0f * scale);
             y += rowHeight;
         } else {
             std::size_t nextSection = 0;
@@ -1004,13 +1066,37 @@ void Painter::draw(const PaletteView& view) {
                               view.highContrast);
                 y += rowHeight;
             }
+
+            // Scroll-position indicator, mirroring the details pane: a 2 DIP
+            // separator track with an accent thumb at the list's right edge,
+            // only while rows overflow. Drawn over the rows' right inset
+            // margin (timestamps end 16 DIP from the edge); never a hit
+            // target — row hit-testing is unchanged.
+            const float trackHeightDip = (y - searchHeight) / scale;
+            const popup::ScrollThumbGeometry thumb = popup::listScrollThumb(
+                view.totalRowCount, view.rowCount, view.firstVisibleRow, trackHeightDip);
+            if (thumb.show) {
+                const float trackX = listWidth - 6.0f * scale;
+                fillRounded(p, D2D1::RectF(trackX, searchHeight, trackX + 2.0f * scale, y),
+                            scale, p.separator.Get());
+                const float thumbTop = searchHeight + thumb.offsetDip * scale;
+                fillRounded(p, D2D1::RectF(trackX, thumbTop, trackX + 2.0f * scale,
+                                            thumbTop + thumb.heightDip * scale),
+                            scale, p.accent.Get());
+            }
         }
         drawCommandBar(p, view.commands, view.status, y, listWidth, barHeight, scale);
     }
     if (showDetails) {
         drawDetailsPane(p, view.details, listWidth, 0.0f, paneWidth, height, scale);
     }
-    drawMoreMenu(p, view.menu, listWidth, scale);
+    if (view.menu.rows != nullptr) {
+        // Menu open: the card takes the former list area, with the command
+        // bar (Esc Close) directly below it — search row above stays put.
+        const float menuBottom = drawMoreMenu(p, view.menu, listWidth, scale);
+        drawCommandBar(p, view.commands, view.status, menuBottom, listWidth, barHeight,
+                       scale);
+    }
 
     // In acrylic mode DWM owns the border, rounded corners, and shadow. An app-drawn
     // stroke lands on top of DWM's corner clipping and shows up as white dashes along

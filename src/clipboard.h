@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -81,6 +82,15 @@ class History {
   bool SetPinned(std::size_t index, bool pinned);
   bool Remove(std::size_t index);
   bool ClearUnpinned();
+  // Session-only single-level undo: every successful Remove/ClearUnpinned
+  // snapshots the removed entries with their original indices (a new
+  // removal replaces the snapshot). UndoRemove re-inserts them at those
+  // indices and consumes the snapshot; a structural change since the
+  // removal (a new capture moving entries, cap eviction, Load) invalidates
+  // it, since recorded indices would no longer name the same slots.
+  // Returns how many entries were restored (0 when there is nothing to
+  // undo) and, when non-zero, the entries_ index of the first one restored.
+  std::size_t UndoRemove(std::size_t& restoredCount, std::size_t& firstIndex);
   void Load(const history::Records& records);
   history::Records ToRecords() const;
 
@@ -108,6 +118,9 @@ class History {
   std::size_t maxEntries_ = 0;
   std::size_t maxEntryBytes_ = 0;
   std::vector<Entry> entries_;       // newest first
+  // Removed entries awaiting a possible undo: (original index, entry copy)
+  // in ascending index order. Memory only; never persisted.
+  std::vector<std::pair<std::size_t, Entry>> undoSnapshot_;
   // Derived caches, rebuilt lazily by EnsureDerived and invalidated by
   // Rebuild: previews_[i] is the normalized display form of entries_[i],
   // and fuzzy_ holds views into previews_ and entries_[i].folded.

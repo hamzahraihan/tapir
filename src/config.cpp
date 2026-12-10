@@ -486,7 +486,7 @@ mode = "dark"               # dark or light; explicit colors below override the 
 background = "#2b2b2b"
 foreground = "#cdd6f4"
 accent = "#cba6f7"
-muted = "#6c7086"
+muted = "#a6adc8"
 surface = "#313244"
 selection = "#cba6f7"
 

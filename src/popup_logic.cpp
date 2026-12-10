@@ -1,6 +1,7 @@
 #include "popup_logic.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cwctype>
 
 #include "fuzzy.h"
@@ -52,6 +53,13 @@ EnterAction enterAction(bool appsMode, bool shift) noexcept {
     return shift ? EnterAction::CopyOnly : EnterAction::Paste;
 }
 
+std::wstring_view appKindLabel(bool packaged, bool hasAumid,
+                               std::wstring_view shortLabel) noexcept {
+  if (packaged) return L"Store app";
+  if (!hasAumid && shortLabel == L"Start Menu") return shortLabel;
+  return {};
+}
+
 bool hasVisibleQuery(std::wstring_view query) noexcept {
   return !query.empty();
 }
@@ -79,8 +87,54 @@ bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
          resultIndex - scrollOffset < visibleRows;
 }
 
+ScrollThumbGeometry listScrollThumb(std::size_t totalRows, std::size_t visibleRows,
+                                    std::size_t scrollOffset,
+                                    float trackHeightDip) noexcept {
+  constexpr float kMinThumbHeightDip = 8.0f;
+  if (totalRows == 0 || visibleRows == 0 || visibleRows >= totalRows ||
+      trackHeightDip <= 0.0f) {
+    return {};
+  }
+  const float total = static_cast<float>(totalRows);
+  const float visible = static_cast<float>(visibleRows);
+  float height = trackHeightDip * (visible / total);
+  if (height < kMinThumbHeightDip) height = kMinThumbHeightDip;
+  if (height > trackHeightDip) height = trackHeightDip;
+  const std::size_t maxOffset = totalRows - visibleRows;
+  const std::size_t offset =
+      scrollOffset < maxOffset ? scrollOffset : maxOffset;
+  const float fraction =
+      static_cast<float>(offset) / static_cast<float>(maxOffset);
+  return ScrollThumbGeometry{true, (trackHeightDip - height) * fraction, height};
+}
+
+std::size_t wheelScrollOffset(std::size_t totalRows, std::size_t visibleRows,
+                              std::size_t scrollOffset, int notches) noexcept {
+  if (totalRows == 0 || visibleRows == 0 || visibleRows >= totalRows) return 0;
+  const std::int64_t maxOffset = static_cast<std::int64_t>(totalRows - visibleRows);
+  const std::int64_t next = static_cast<std::int64_t>(scrollOffset) + notches;
+  if (next < 0) return 0;
+  if (next > maxOffset) return static_cast<std::size_t>(maxOffset);
+  return static_cast<std::size_t>(next);
+}
+
+std::size_t ensureSelectionVisible(std::size_t selected, std::size_t scrollOffset,
+                                   std::size_t visibleRows,
+                                   std::size_t totalRows) noexcept {
+  const std::size_t maxOffset =
+      totalRows > visibleRows ? totalRows - visibleRows : 0;
+  std::size_t offset = scrollOffset < maxOffset ? scrollOffset : maxOffset;
+  if (selected < offset) {
+    offset = selected;
+  } else if (visibleRows > 0 && selected >= offset + visibleRows) {
+    offset = selected - visibleRows + 1;
+  }
+  return offset;
+}
+
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
-                       float searchHeightDip, float menuRowHeightDip) noexcept {
+                       float searchHeightDip, float menuRowHeightDip,
+                       float headerHeightDip) noexcept {
   constexpr float kMenuLeftDip = 16.0f;
   constexpr float kMenuTopGapDip = 8.0f;
   constexpr float kMenuRowPaddingDip = 6.0f;
@@ -93,7 +147,7 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   const float left = kMenuLeftDip + kMenuRowInsetDip;
   const float right = kMenuLeftDip + menuWidth - kMenuRowInsetDip;
   if (xDip < left || xDip >= right) return -1;
-  const float top = searchHeightDip + kMenuTopGapDip + kMenuRowPaddingDip;
+  const float top = searchHeightDip + kMenuTopGapDip + headerHeightDip + kMenuRowPaddingDip;
   for (std::size_t i = 0; i < rowCount; ++i) {
     const float rowTop = top + static_cast<float>(i) * menuRowHeightDip;
     if (yDip >= rowTop && yDip < rowTop + menuRowHeightDip - kMenuRowBottomInsetDip) {
@@ -142,6 +196,11 @@ std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) 
   }
   if (queryIndex != query.size() || last + 1 >= title.size()) return {};
   return title.substr(last + 1);
+}
+
+bool ghostVisible(std::wstring_view ghost, std::wstring_view query, std::size_t caret,
+                  bool selectionCollapsed) noexcept {
+  return !ghost.empty() && !query.empty() && selectionCollapsed && caret == query.size();
 }
 
 bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexcept {

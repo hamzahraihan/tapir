@@ -371,7 +371,11 @@ void History::ApplyCaps() {
   }
   // Evicted entries can be megabytes of text; return their pages to the OS
   // rather than retaining them in the heap arena.
-  if (erased) _heapmin();
+  if (erased) {
+    // Indices behind the undo snapshot no longer name the same slots.
+    undoSnapshot_.clear();
+    _heapmin();
+  }
 }
 
 
@@ -414,6 +418,7 @@ bool History::Push(std::wstring text, std::uint64_t filetime) {
   // A repeat that already exists lower down moves to the top.
   for (std::size_t i = 1; i < entries_.size(); ++i) {
     if (entries_[i].text == text) {
+      undoSnapshot_.clear();
       Entry moved = std::move(entries_[i]);
       entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
       entries_.insert(entries_.begin(), std::move(moved));
@@ -424,6 +429,8 @@ bool History::Push(std::wstring text, std::uint64_t filetime) {
     }
   }
 
+  // Inserting at the front shifts every recorded undo index.
+  undoSnapshot_.clear();
   Entry entry;
   entry.text = std::move(text);
   const std::wstring preview = MakePreview(entry.text);
@@ -457,6 +464,7 @@ bool History::SetPinned(std::size_t index, bool pinned) {
 
 bool History::Remove(std::size_t index) {
   if (index >= entries_.size()) return false;
+  undoSnapshot_ = {{index, entries_[index]}};
   entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(index));
   Rebuild();
   ++revision_;
@@ -464,15 +472,40 @@ bool History::Remove(std::size_t index) {
 }
 
 bool History::ClearUnpinned() {
-  const auto before = entries_.size();
+  std::vector<std::pair<std::size_t, Entry>> removed;
+  for (std::size_t i = 0; i < entries_.size(); ++i) {
+    if (!entries_[i].pinned) removed.emplace_back(i, entries_[i]);
+  }
+  if (removed.empty()) return false;
+  undoSnapshot_ = std::move(removed);
   std::erase_if(entries_, [](const Entry& entry) { return !entry.pinned; });
-  if (entries_.size() == before) return false;
   Rebuild();
   ++revision_;
   return true;
 }
 
+std::size_t History::UndoRemove(std::size_t& restoredCount, std::size_t& firstIndex) {
+  restoredCount = 0;
+  firstIndex = 0;
+  if (undoSnapshot_.empty()) return 0;
+  auto snapshot = std::move(undoSnapshot_);
+  undoSnapshot_.clear();
+  // Ascending recorded indices: each insertion lands its entry back at its
+  // original slot, reproducing the pre-removal order exactly.
+  for (auto& [index, entry] : snapshot) {
+    const std::size_t at = index < entries_.size() ? index : entries_.size();
+    entries_.insert(entries_.begin() + static_cast<std::ptrdiff_t>(at), std::move(entry));
+  }
+  restoredCount = snapshot.size();
+  firstIndex = snapshot.front().first;
+  ApplyCaps();
+  Rebuild();
+  ++revision_;
+  return restoredCount;
+}
+
 void History::Load(const history::Records& records) {
+  undoSnapshot_.clear();
   entries_.clear();
   entries_.reserve(records.size());
   for (const history::Record& record : records) {

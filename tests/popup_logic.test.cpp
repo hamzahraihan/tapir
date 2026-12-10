@@ -13,14 +13,18 @@ namespace {
 
 using tapir::input::TextBuffer;
 using tapir::popup::accessibleRowCount;
+using tapir::popup::appKindLabel;
 using tapir::popup::EnterAction;
 using tapir::popup::enterAction;
 using tapir::popup::filterMoreActions;
 using tapir::popup::frequentRowCount;
 using tapir::popup::ghostSuffix;
+using tapir::popup::ghostVisible;
 using tapir::popup::hasVisibleQuery;
 using tapir::popup::interpolateHeight;
 using tapir::popup::kResultRowRightInsetDip;
+using tapir::popup::ensureSelectionVisible;
+using tapir::popup::listScrollThumb;
 using tapir::popup::listVisible;
 using tapir::popup::motionAllowed;
 using tapir::popup::MoreAction;
@@ -32,6 +36,7 @@ using tapir::popup::pinMarkerLayout;
 using tapir::popup::resultRowAtY;
 using tapir::popup::resultRowHitTestAllowed;
 using tapir::popup::resultRowInViewport;
+using tapir::popup::wheelScrollOffset;
 using tapir::popup::tryAcceptGhost;
 
 }  // namespace
@@ -61,6 +66,19 @@ TEST_CASE("empty state is required whenever a visible list has no rows") {
     CHECK_FALSE(needsEmptyState(false, 0));
 }
 
+TEST_CASE("app kind label shows only when the app differs from the common case") {
+    // Packaged (Store) apps, from either source.
+    CHECK_EQ(appKindLabel(true, true, L"AppsFolder"), L"Store app");
+    CHECK_EQ(appKindLabel(true, true, L"Start Menu"), L"Store app");
+    // Plain Start Menu shortcuts keep their source label.
+    CHECK_EQ(appKindLabel(false, false, L"Start Menu"), L"Start Menu");
+    // The common desktop case shows no subtitle at all.
+    CHECK(appKindLabel(false, true, L"AppsFolder").empty());
+    CHECK(appKindLabel(false, true, L"Start Menu").empty());
+    CHECK(appKindLabel(false, false, L"App").empty());
+    CHECK(appKindLabel(false, false, L"").empty());
+}
+
 TEST_CASE("ghost suffix completes a literal case-insensitive prefix") {
     CHECK_EQ(ghostSuffix(L"Visual Studio Code", L"vis"), L"ual Studio Code");
     CHECK_EQ(ghostSuffix(L"Visual Studio Code", L"VIS"), L"ual Studio Code");
@@ -82,6 +100,14 @@ TEST_CASE("ghost suffix does not depend on mode") {
     const auto second = ghostSuffix(title, query);
     CHECK_EQ(first, second);
     CHECK_EQ(first, L"ode");
+}
+
+TEST_CASE("ghost is visible only with a suffix, collapsed selection, caret at end") {
+    CHECK(ghostVisible(L"ome", L"chr", 3, true));
+    CHECK_FALSE(ghostVisible(L"", L"chr", 3, true));
+    CHECK_FALSE(ghostVisible(L"ome", L"", 0, true));
+    CHECK_FALSE(ghostVisible(L"ome", L"chr", 2, true));
+    CHECK_FALSE(ghostVisible(L"ome", L"chr", 3, false));
 }
 
 TEST_CASE("Right at end accepts the ghost and parks the caret at the end") {
@@ -263,6 +289,71 @@ TEST_CASE("more-menu hit-testing maps menu geometry to action rows") {
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 50.0f, width, 4, search, row), 1);
     CHECK_EQ(moreMenuRowAtPoint(600.0f, search + 14.0f, width, 4, search, row), -1);
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 0, search, row), -1);
+}
+
+TEST_CASE("more-menu hit-testing skips the item-naming header band") {
+    constexpr float search = 62.0f;
+    constexpr float row = 36.0f;
+    constexpr float header = 28.0f;
+    constexpr float width = 680.0f;
+    // Points inside the header band hit no action row.
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 4, search, row, header), -1);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f + header, width, 4, search, row, header), 0);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 50.0f + header, width, 4, search, row, header), 1);
+}
+
+TEST_CASE("wheel scrolling moves the offset independently of the selection") {
+    // 20 rows, 8 visible: the offset range-clamps but never snaps back to
+    // keep the selection (parked at 0) in view.
+    CHECK_EQ(wheelScrollOffset(20, 8, 0, 3), 3u);
+    CHECK_EQ(wheelScrollOffset(20, 8, 3, -1), 2u);
+    CHECK_EQ(wheelScrollOffset(20, 8, 0, 100), 12u);
+    CHECK_EQ(wheelScrollOffset(20, 8, 12, -100), 0u);
+    CHECK_EQ(wheelScrollOffset(0, 8, 0, 3), 0u);
+    CHECK_EQ(wheelScrollOffset(20, 0, 5, 3), 0u);
+    CHECK_EQ(wheelScrollOffset(8, 8, 0, 3), 0u);
+}
+
+TEST_CASE("keyboard clamp keeps the selection visible") {
+    // Selection above the window: the window follows it up.
+    CHECK_EQ(ensureSelectionVisible(0, 3, 8, 20), 0u);
+    CHECK_EQ(ensureSelectionVisible(1, 3, 8, 20), 1u);
+    // Selection below the window: it lands on the bottom edge.
+    CHECK_EQ(ensureSelectionVisible(19, 0, 8, 20), 12u);
+    CHECK_EQ(ensureSelectionVisible(8, 0, 8, 20), 1u);
+    // Already visible: offset unchanged (but still range-clamped).
+    CHECK_EQ(ensureSelectionVisible(5, 0, 8, 20), 0u);
+    CHECK_EQ(ensureSelectionVisible(5, 99, 8, 20), 5u);
+}
+
+TEST_CASE("list scroll thumb shows only on overflow, sized and placed proportionally") {
+    // No overflow (or nothing at all): no thumb.
+    CHECK_FALSE(listScrollThumb(8, 8, 0, 384.0f).show);
+    CHECK_FALSE(listScrollThumb(5, 8, 0, 384.0f).show);
+    CHECK_FALSE(listScrollThumb(0, 8, 0, 384.0f).show);
+    CHECK_FALSE(listScrollThumb(16, 0, 0, 384.0f).show);
+
+    // Half the rows visible: thumb is half the track, at the top when offset
+    // is 0, centered at the middle offset, flush at the bottom at max offset.
+    const auto top = listScrollThumb(16, 8, 0, 384.0f);
+    CHECK(top.show);
+    CHECK(top.heightDip == doctest::Approx(192.0f));
+    CHECK(top.offsetDip == doctest::Approx(0.0f));
+
+    const auto mid = listScrollThumb(16, 8, 4, 384.0f);
+    CHECK(mid.offsetDip == doctest::Approx(96.0f));
+
+    const auto bottom = listScrollThumb(16, 8, 8, 384.0f);
+    CHECK(bottom.offsetDip + bottom.heightDip == doctest::Approx(384.0f));
+
+    // An offset past the end clamps to the bottom.
+    const auto clamped = listScrollThumb(16, 8, 999, 384.0f);
+    CHECK(clamped.offsetDip + clamped.heightDip == doctest::Approx(384.0f));
+
+    // A tiny visible fraction still gets the minimum thumb height.
+    const auto tiny = listScrollThumb(10000, 8, 0, 384.0f);
+    CHECK(tiny.show);
+    CHECK(tiny.heightDip == doctest::Approx(8.0f));
 }
 
 TEST_CASE("result row hit-testing accounts for inline section headers") {

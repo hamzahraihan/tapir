@@ -277,6 +277,82 @@ TEST_CASE("clipboard: delete removes the selected entry and reports the change")
   CHECK_FALSE(history.Remove(5));
 }
 
+TEST_CASE("clipboard: undo restores a deleted entry at its original index, once") {
+  History history(Limits(10, 1 << 20));
+  history.Push(L"first");
+  history.Push(L"second");
+  history.Push(L"third");
+  REQUIRE(history.SetPinned(1, true));
+
+  REQUIRE(history.Remove(1));
+  std::size_t restored = 0;
+  std::size_t firstIndex = 99;
+  REQUIRE_EQ(history.UndoRemove(restored, firstIndex), 1u);
+  CHECK_EQ(restored, 1u);
+  CHECK_EQ(firstIndex, 1u);
+  REQUIRE_EQ(history.Count(), 3u);
+  CHECK_EQ(PreviewOf(history, 1), L"second");
+  REQUIRE(history.EntryAt(1) != nullptr);
+  CHECK(history.EntryAt(1)->pinned);
+
+  // The snapshot is consumed by the undo.
+  CHECK_EQ(history.UndoRemove(restored, firstIndex), 0u);
+}
+
+TEST_CASE("clipboard: undo restores a clear-all around the pinned entries") {
+  History history(Limits(10, 1 << 20));
+  history.Push(L"first");
+  history.Push(L"keep me");
+  history.Push(L"last");
+  REQUIRE(history.SetPinned(1, true));
+
+  REQUIRE(history.ClearUnpinned());
+  REQUIRE_EQ(history.Count(), 1u);
+
+  std::size_t restored = 0;
+  std::size_t firstIndex = 99;
+  REQUIRE_EQ(history.UndoRemove(restored, firstIndex), 2u);
+  CHECK_EQ(restored, 2u);
+  CHECK_EQ(firstIndex, 0u);
+  REQUIRE_EQ(history.Count(), 3u);
+  CHECK_EQ(PreviewOf(history, 0), L"last");
+  CHECK_EQ(PreviewOf(history, 1), L"keep me");
+  CHECK_EQ(PreviewOf(history, 2), L"first");
+}
+
+TEST_CASE("clipboard: a new capture invalidates the undo snapshot") {
+  History history(Limits(10, 1 << 20));
+  history.Push(L"first");
+  history.Push(L"second");
+
+  REQUIRE(history.Remove(0));
+  REQUIRE(history.Push(L"fresh copy"));
+
+  std::size_t restored = 0;
+  std::size_t firstIndex = 99;
+  CHECK_EQ(history.UndoRemove(restored, firstIndex), 0u);
+  REQUIRE_EQ(history.Count(), 2u);
+  CHECK_EQ(PreviewOf(history, 0), L"fresh copy");
+  CHECK_EQ(PreviewOf(history, 1), L"first");
+}
+
+TEST_CASE("clipboard: a new removal replaces the undo snapshot") {
+  History history(Limits(10, 1 << 20));
+  history.Push(L"first");
+  history.Push(L"second");
+  history.Push(L"third");
+
+  REQUIRE(history.Remove(0));
+  REQUIRE(history.Remove(0));
+
+  std::size_t restored = 0;
+  std::size_t firstIndex = 99;
+  REQUIRE_EQ(history.UndoRemove(restored, firstIndex), 1u);
+  REQUIRE_EQ(history.Count(), 2u);
+  CHECK_EQ(PreviewOf(history, 0), L"second");
+  CHECK_EQ(PreviewOf(history, 1), L"first");
+}
+
 TEST_CASE("clipboard: a repeat copy refreshes FILETIME and keeps the pin") {
   History history(Limits(10, 1 << 20));
   history.Push(L"a", 100);

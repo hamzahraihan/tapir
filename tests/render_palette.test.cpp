@@ -1,6 +1,9 @@
 #include <doctest.h>
 
+#include <cmath>
+
 #include "render_palette.h"
+#include "themes.h"
 
 using tapir::Rgb;
 using tapir::Settings;
@@ -8,6 +11,7 @@ using tapir::render::PaletteColors;
 using tapir::render::SystemPalette;
 using tapir::render::contrastRatio;
 using tapir::render::effectivePalette;
+using tapir::render::kCorrectedTextContrastRatio;
 using tapir::render::kMinimumTextContrastRatio;
 using tapir::render::readableOn;
 
@@ -43,16 +47,47 @@ void checkReadable(Rgb foreground, Rgb background, const char* what) {
     CHECK(contrastRatio(foreground, background) >= kMinimumTextContrastRatio);
 }
 
+// Non-HC corrected text is drawn as a 0.95-alpha tint over the DWM acrylic
+// backdrop, so correction targets 4.6:1 on the raw surfaces to keep the
+// composited result at or above 4.5:1.
+void checkCorrectedReadable(Rgb foreground, Rgb background, const char* what) {
+    CAPTURE(what);
+    CHECK(contrastRatio(foreground, background) >= kCorrectedTextContrastRatio);
+}
+
+double relativeLuminance(Rgb color) noexcept {
+    const auto channel = [](std::uint8_t value) {
+        const double s = static_cast<double>(value) / 255.0;
+        return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);
+}
+
+// Alpha-composite `over` at `alpha` onto `under`, per channel — the effective
+// color of the 0.10-alpha selection fill (and 0.05 hover fill) over the popup
+// background, which is what accent text actually sits on in those states.
+Rgb blendOver(Rgb over, Rgb under, double alpha) noexcept {
+    const auto channel = [&](std::uint8_t o, std::uint8_t u) {
+        const double value = alpha * static_cast<double>(o) + (1.0 - alpha) * static_cast<double>(u);
+        return static_cast<std::uint8_t>(std::lround(value));
+    };
+    return Rgb{channel(over.r, under.r), channel(over.g, under.g), channel(over.b, under.b)};
+}
+
 } // namespace
 
-TEST_CASE("non high contrast returns the configured theme unchanged") {
+TEST_CASE("non high contrast preserves a readable configured muted unchanged") {
+    // Catppuccin-dark shaped theme: the configured muted already clears 4.5:1
+    // on both background and surface, so nothing may be corrected.
     Settings::Theme theme;
-    theme.background = rgb(1, 2, 3);
-    theme.foreground = rgb(4, 5, 6);
-    theme.accent = rgb(7, 8, 9);
-    theme.muted = rgb(10, 11, 12);
-    theme.surface = rgb(13, 14, 15);
-    theme.selection = rgb(16, 17, 18);
+    theme.background = rgb(0x2b, 0x2b, 0x2b);
+    theme.foreground = rgb(0xcd, 0xd6, 0xf4);
+    theme.accent = rgb(0xcb, 0xa6, 0xf7);
+    theme.muted = rgb(0xa6, 0xad, 0xc8);
+    theme.surface = rgb(0x31, 0x32, 0x44);
+    theme.selection = rgb(0xcb, 0xa6, 0xf7);
+    REQUIRE(contrastRatio(theme.muted, theme.background) >= kMinimumTextContrastRatio);
+    REQUIRE(contrastRatio(theme.muted, theme.surface) >= kMinimumTextContrastRatio);
 
     const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
 
@@ -63,6 +98,137 @@ TEST_CASE("non high contrast returns the configured theme unchanged") {
     CHECK(palette.surface == theme.surface);
     CHECK(palette.selection == theme.selection);
     CHECK(palette.selectionForeground == theme.foreground);
+}
+
+TEST_CASE("non high contrast corrects an unreadable muted and keeps other fields") {
+    // The old shipped default muted on the default background/surface.
+    Settings::Theme theme;
+    theme.background = rgb(0x2b, 0x2b, 0x2b);
+    theme.foreground = rgb(0xcd, 0xd6, 0xf4);
+    theme.accent = rgb(0xcb, 0xa6, 0xf7);
+    theme.muted = rgb(0x6c, 0x70, 0x86);
+    theme.surface = rgb(0x31, 0x32, 0x44);
+    theme.selection = rgb(0xcb, 0xa6, 0xf7);
+    REQUIRE(contrastRatio(theme.muted, theme.background) < kMinimumTextContrastRatio);
+
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+
+    CHECK(palette.background == theme.background);
+    CHECK(palette.foreground == theme.foreground);
+    CHECK(palette.accent == theme.accent);
+    CHECK(palette.surface == theme.surface);
+    CHECK(palette.selection == theme.selection);
+    CHECK(palette.selectionForeground == theme.foreground);
+    CHECK(palette.muted != theme.muted);
+    checkReadable(palette.muted, palette.background, "corrected muted on background");
+    checkReadable(palette.muted, palette.surface, "corrected muted on surface");
+}
+
+TEST_CASE("non high contrast corrects a muted that fails only on surface") {
+    // Nord-dark preset values: muted clears background but not surface.
+    Settings::Theme theme;
+    theme.background = rgb(0x2e, 0x34, 0x40);
+    theme.foreground = rgb(0xd8, 0xde, 0xe9);
+    theme.accent = rgb(0x88, 0xc0, 0xd0);
+    theme.muted = rgb(0xa0, 0xa8, 0xbd);
+    theme.surface = rgb(0x3b, 0x42, 0x52);
+    theme.selection = rgb(0x43, 0x4c, 0x5e);
+    REQUIRE(contrastRatio(theme.muted, theme.background) >= kMinimumTextContrastRatio);
+    REQUIRE(contrastRatio(theme.muted, theme.surface) < kMinimumTextContrastRatio);
+
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+
+    checkReadable(palette.muted, palette.background, "surface-corrected muted on background");
+    checkReadable(palette.muted, palette.surface, "surface-corrected muted on surface");
+}
+
+TEST_CASE("effective muted clears WCAG AA on background and surface for every preset") {
+    int index = 0;
+    for (const auto& name : tapir::themes::builtinPresetNames()) {
+        for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+            CAPTURE(index);
+            const auto preset = tapir::themes::builtinPalette(name, mode);
+            REQUIRE(preset.has_value());
+
+            Settings::Theme theme;
+            theme.background = preset->background;
+            theme.foreground = preset->foreground;
+            theme.accent = preset->accent;
+            theme.muted = preset->muted;
+            theme.surface = preset->surface;
+            theme.selection = preset->selection;
+
+            const PaletteColors palette =
+                effectivePalette(theme, false, highContrastBlack());
+            checkCorrectedReadable(palette.muted, palette.background, "preset muted on background");
+            checkCorrectedReadable(palette.muted, palette.surface, "preset muted on surface");
+            ++index;
+        }
+    }
+}
+
+TEST_CASE("effective accent clears WCAG AA as text on every preset surface") {
+    // Accent is drawn as text: matched characters and the active pill label
+    // (background, and the 0.10-alpha selection fill over it on selected
+    // rows / in the pill; 0.05 hover fill likewise), the pin glyph, and the
+    // letter-tile glyph on surface.
+    int index = 0;
+    for (const auto& name : tapir::themes::builtinPresetNames()) {
+        for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+            CAPTURE(index);
+            const auto preset = tapir::themes::builtinPalette(name, mode);
+            REQUIRE(preset.has_value());
+
+            Settings::Theme theme;
+            theme.background = preset->background;
+            theme.foreground = preset->foreground;
+            theme.accent = preset->accent;
+            theme.muted = preset->muted;
+            theme.surface = preset->surface;
+            theme.selection = preset->selection;
+
+            const PaletteColors palette =
+                effectivePalette(theme, false, highContrastBlack());
+            checkCorrectedReadable(palette.accent, palette.background, "preset accent on background");
+            checkCorrectedReadable(palette.accent, palette.surface, "preset accent on surface");
+            checkCorrectedReadable(palette.accent, blendOver(palette.selection, palette.background, 0.10),
+                                   "preset accent on selection fill");
+            checkCorrectedReadable(palette.accent, blendOver(palette.selection, palette.background, 0.05),
+                                   "preset accent on hover fill");
+            ++index;
+        }
+    }
+}
+
+TEST_CASE("an unreadable accent is corrected, a readable one preserved") {
+    // Nord-light values: the preset accent fails on every surface.
+    Settings::Theme theme;
+    theme.background = rgb(0xec, 0xef, 0xf4);
+    theme.foreground = rgb(0x2e, 0x34, 0x40);
+    theme.accent = rgb(0x5e, 0x81, 0xac);
+    theme.muted = rgb(0x4c, 0x56, 0x6a);
+    theme.surface = rgb(0xe5, 0xe9, 0xf0);
+    theme.selection = rgb(0xd8, 0xde, 0xe9);
+    REQUIRE(contrastRatio(theme.accent, theme.background) < kMinimumTextContrastRatio);
+
+    const PaletteColors corrected = effectivePalette(theme, false, highContrastBlack());
+    CHECK(corrected.accent != theme.accent);
+    checkReadable(corrected.accent, corrected.background, "corrected accent on background");
+    checkReadable(corrected.accent, corrected.surface, "corrected accent on surface");
+    checkReadable(corrected.accent, blendOver(corrected.selection, corrected.background, 0.10),
+                  "corrected accent on selection fill");
+
+    // Catppuccin-dark shaped theme: the configured accent already clears
+    // every surface, so it comes back verbatim.
+    Settings::Theme readable;
+    readable.background = rgb(0x2b, 0x2b, 0x2b);
+    readable.foreground = rgb(0xcd, 0xd6, 0xf4);
+    readable.accent = rgb(0xcb, 0xa6, 0xf7);
+    readable.muted = rgb(0xa6, 0xad, 0xc8);
+    readable.surface = rgb(0x31, 0x32, 0x44);
+    readable.selection = rgb(0xcb, 0xa6, 0xf7);
+    const PaletteColors preserved = effectivePalette(readable, false, highContrastBlack());
+    CHECK(preserved.accent == readable.accent);
 }
 
 TEST_CASE("high contrast maps the Windows system palette") {
@@ -113,6 +279,33 @@ TEST_CASE("readableOn prefers readable colors then uses a high contrast fallback
     CHECK(readableOn(white, black, gray) == black);
     CHECK(readableOn(white, gray, black) == black); // preferred too weak, fallback readable
     CHECK(readableOn(white, gray, gray) == black);  // neither works, strongest fallback
+}
+
+TEST_CASE("ghost text sits between muted and foreground, status text is foreground") {
+    // Default catppuccin-dark shaped theme (see the preservation test above):
+    // muted and foreground need no correction there.
+    Settings::Theme theme;
+    theme.background = rgb(0x2b, 0x2b, 0x2b);
+    theme.foreground = rgb(0xcd, 0xd6, 0xf4);
+    theme.accent = rgb(0xcb, 0xa6, 0xf7);
+    theme.muted = rgb(0xa6, 0xad, 0xc8);
+    theme.surface = rgb(0x31, 0x32, 0x44);
+    theme.selection = rgb(0xcb, 0xa6, 0xf7);
+
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+
+    CHECK(palette.statusText == palette.foreground);
+    const double mutedLuminance = relativeLuminance(palette.muted);
+    const double ghostLuminance = relativeLuminance(palette.ghostText);
+    const double foregroundLuminance = relativeLuminance(palette.foreground);
+    CHECK(ghostLuminance > mutedLuminance);
+    CHECK(ghostLuminance < foregroundLuminance);
+}
+
+TEST_CASE("ghost and status tokens map consistently in high contrast") {
+    const PaletteColors palette = effectivePalette(Settings::Theme{}, true, highContrastBlack());
+    CHECK(palette.ghostText == palette.muted);
+    CHECK(palette.statusText == palette.foreground);
 }
 
 TEST_CASE("muted stays derived from foreground while preserving contrast") {

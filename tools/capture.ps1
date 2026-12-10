@@ -307,9 +307,9 @@ try {
     Save-Still $background 'co' 'apps' (Join-Path $shotsDir 'apps-code.png')
     Save-Still $background 'chr' 'apps' (Join-Path $shotsDir 'apps-chr.png')
     Save-Still $background '' 'clipboard' (Join-Path $shotsDir 'clipboard.png')
-    # Compact mode hides the list for an empty Apps query, so the Recent group
-    # only shows in the expanded variant.
-    Save-Still $background '' 'apps-expanded' (Join-Path $shotsDir 'apps-recent.png')
+    # Compact mode hides the list for an empty Apps query, so the FREQUENT /
+    # ALL APPS groups only show in the expanded variant.
+    Save-Still $background '' 'apps-expanded' (Join-Path $shotsDir 'apps-expanded.png')
     Save-Still $background '' 'apps' (Join-Path $shotsDir 'apps-compact.png')
     if (-not $SkipHero) {
         $framesDir = Join-Path $PSScriptRoot '..\build\capture-frames'

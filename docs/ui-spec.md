@@ -8,24 +8,24 @@
 
 ```
 ┌──────────────────────────────────────────────┐
-│ [icon]  Search apps...                       │  search row
+│ [icon]  Search apps...        Apps Clipboard [Tab] │  search row
 ├──────────────────────────────────────────────┤
 │ Top result                                   │  optional section header
 │ ▌[ic] Visual Studio Code            App      │  selected row
 │   [ic] VS Code Insiders             App      │
 │   [ic] Visual Studio 2022           App      │
 ├──────────────────────────────────────────────┤
-│ Apps · Clipboard (Tab)    [Enter] Open  [Ctrl+K] More │  command bar
+│ (mode hints, left)           [Enter] Open  [Ctrl+K] Actions │  command bar
 └──────────────────────────────────────────────┘
 ```
 
 - **Window:** borderless, topmost, `WS_EX_TOOLWINDOW`, about 680 DIP wide (configurable), horizontally centered on the monitor chosen by config (default: monitor with the cursor), placed in the upper third.
-- **Search row:** about 62 DIP tall. Large input text (18 to 20 DIP), muted placeholder (`Search apps...` or `Search clipboard...`), a mode glyph on the left.
-- **Rows:** about 48 DIP tall. Icon 32 DIP, title 14 DIP, subtitle 12 DIP in the muted color, no right-aligned type label on result rows (see ADR-0001).
-- **Selected row:** rounded rectangle (radius about 6 DIP) filled with the accent color at low alpha, plus a thin accent pill (about 3 DIP wide) on the left edge, like Fluent list selection. **Hover:** a subtler fill of the same shape.
+- **Search row:** about 62 DIP tall. Large input text (18 to 20 DIP), muted placeholder (`Search apps...` or `Search clipboard...`), a mode glyph on the left, and the mode pills (`Apps` / `Clipboard`) plus the `Tab` key cap at the right end.
+- **Rows:** about 48 DIP tall. Icon 32 DIP, title 14 DIP, subtitle 11pt in the muted color, no right-aligned type label on result rows (see ADR-0001). Apps rows show a subtitle only when the app differs from the common desktop case (`Store app` for packaged apps, `Start Menu` for Start Menu shortcuts); clipboard rows keep their kind/timestamp line. When rows overflow the visible area, a thin scrollbar thumb at the right edge shows the scroll position.
+- **Selected row:** rounded rectangle (radius 8 DIP) filled with the accent color at low alpha, plus a thin accent pill (about 3 DIP wide) on the left edge, like Fluent list selection. **Hover:** a subtler fill of the same shape.
 - **Section header (optional):** small muted label: `Best match` / `Other` while a query is active, `Frequent` / `All apps` for an empty Apps query, and `Recent` for clipboard mode.
-- **Empty state:** centered muted `No results`.
-- **Command bar (footer):** about 40 DIP tall. Left: current mode and the `Tab` hint. Right: the primary action (`Enter  Open` or `Enter  Paste`) and `Ctrl+K  More`. Keys are drawn as small rounded key-cap rectangles. A launch or paste failure shows one short sentence in the free space to the left of those hints (`Could not paste: the previous window went away`) and adds no row, so the bar never changes height; the same event still writes `tapir: <operation> failed - <reason>` to `tapir.log`. The sentence is replaced by the next failure and cleared on the next keystroke, mode switch or hide.
+- **Empty state:** centered muted label with a recovery hint: `No results — try fewer letters` (Apps with no matches, and Clipboard when a search filters an otherwise non-empty history to nothing), `Nothing copied yet — copy text and it will appear here` (Clipboard with an empty history), and `Loading apps...` while the app index is still building. No section header is shown above the empty label, and the command bar shows no selection-action hints while the list is empty (a status sentence can still appear there).
+- **Command bar (footer):** about 40 DIP tall. Left, by mode: in Apps, a `→ Complete` hint shown only while ghost text is visible in the search row (Right accepts the completion); in Clipboard, `Del  Delete` and `Ctrl+P  Pin`. Right: the primary action (`Enter  Open` or `Enter  Paste`) and `Ctrl+K  Actions`. Keys are drawn as small rounded key-cap rectangles. A launch or paste failure shows one short sentence in the free space to the left of the right-side hints (`Could not paste: the previous window went away`) and adds no row, so the bar never changes height; the same event still writes `tapir: <operation> failed - <reason>` to `tapir.log`. The same status line also confirms a clipboard removal in the past tense, naming the entry (`Deleted "…" (Ctrl+Z to undo)`) or the count for a clear-all; the last removal can be undone once with Ctrl+Z in Clipboard mode (session-only, restoring the entry or entries at their original positions, confirmed by a `Restored …` sentence; a new capture or removal replaces the undo snapshot). The sentence is replaced by the next status sentence and cleared on the next typed character, mode switch or hide.
 - **Details pane:** a right-hand pane for clipboard mode that shows the full raw text of the selected entry, wraps long lines, and scrolls with the wheel when the pointer is over it. Enable with `details_pane = true` in `[window]`; off by default.
 - **Compact mode:** with `compact = true` (default), an empty query shows only the search row, like Spotlight. The window animates open to show results on the first keystroke and collapses when the query is cleared. In clipboard mode the list shows immediately.
 - **Icons:** app icons come from the shell (`IShellItemImageFactory`). UI glyphs (search, clipboard, pin) come from the **Segoe Fluent Icons** font, falling back to Segoe MDL2 Assets on Windows 10. **Ship no image assets for UI glyphs.**
@@ -37,7 +37,7 @@
 - Draw the theme background as a **tint** over the backdrop, with configurable opacity (`backdrop_opacity`).
 - On **Windows 10**, if backdrop setup fails, or in **high-contrast mode**, fall back to a solid theme background with the same layout and system colors. Never leave a broken or fully transparent window.
 - Config: `backdrop = "acrylic" | "mica" | "none"`.
-- Theme colors come only from config: `background`, `foreground`, `accent`, `muted`, `surface`, `selection`. Default theme: `#2b2b2b` base with Catppuccin Mocha text, accent, muted and surface (`#cdd6f4`, `#cba6f7`, `#6c7086`, `#313244`). Never hardcode a color in the renderer.
+- Theme colors come only from config: `background`, `foreground`, `accent`, `muted`, `surface`, `selection`. Default theme: `#2b2b2b` base with Catppuccin Mocha text, accent, muted and surface (`#cdd6f4`, `#cba6f7`, `#a6adc8`, `#313244`). Never hardcode a color in the renderer.
 
 ## 4.3 Rendering architecture
 
@@ -84,7 +84,7 @@
 | Esc | Close the More menu if open, else clear the query if not empty, else hide the popup |
 | Focus loss | Hide the popup |
 
-**More actions menu (`Ctrl+K`)**: a small filterable list, fixed and minimal:
+**More actions menu (`Ctrl+K`)**: a small filterable list, fixed and minimal. A muted naming line at the top of the menu (`For <selected item>`, ellipsized to the card width) names the row the actions will act on; it is omitted when nothing is selected. While the menu is open, the search row (mode pills and Tab cap; the text area filters the actions) and a command bar with an `Esc Close` hint stay visible around the card.
 
 - Apps: Open, Run as administrator, Open file location, Copy path
 - Clipboard: Paste, Copy only, Pin / Unpin, Delete

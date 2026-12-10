@@ -36,7 +36,7 @@ TEST_CASE("default settings match the spec schema") {
     CHECK(s.theme.background == (Rgb{0x2b, 0x2b, 0x2b}));
     CHECK(s.theme.foreground == (Rgb{0xcd, 0xd6, 0xf4}));
     CHECK(s.theme.accent == (Rgb{0xcb, 0xa6, 0xf7}));
-    CHECK(s.theme.muted == (Rgb{0x6c, 0x70, 0x86}));
+    CHECK(s.theme.muted == (Rgb{0xa6, 0xad, 0xc8}));
     CHECK(s.theme.surface == (Rgb{0x31, 0x32, 0x44}));
     CHECK(s.theme.selection == (Rgb{0xcb, 0xa6, 0xf7}));
 

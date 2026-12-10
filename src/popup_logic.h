@@ -33,6 +33,12 @@ std::size_t filterMoreActions(bool appsMode, bool packagedApp,
                               std::span<MoreItem> out) noexcept;
 
 EnterAction enterAction(bool appsMode, bool shift) noexcept;
+// Apps-row subtitle in plain words, shown only when the app differs from
+// the common desktop case: packaged (Store) apps say so, and Start Menu
+// shortcuts (no AUMID) keep their source label; every other app shows no
+// subtitle. `packaged` is the AUMID-contains-'!' test, as elsewhere.
+std::wstring_view appKindLabel(bool packaged, bool hasAumid,
+                               std::wstring_view shortLabel) noexcept;
 bool hasVisibleQuery(std::wstring_view query) noexcept;
 bool listVisible(bool compact, bool appsMode, std::wstring_view query) noexcept;
 bool needsEmptyState(bool visible, std::size_t rowCount) noexcept;
@@ -44,8 +50,32 @@ std::size_t accessibleRowCount(bool listVisible, bool moreMenuOpen,
 // True when a result index falls inside the scroll window that is drawn on screen.
 bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
                          std::size_t visibleRows) noexcept;
+// Proportional list scroll thumb within a track of `trackHeightDip`: shown
+// only when rows overflow (`visibleRows < totalRows`), sized by the visible
+// fraction (minimum 8 DIP, as on the details pane) and placed by the clamped
+// scroll offset. Offsets/heights are relative to the track top.
+struct ScrollThumbGeometry {
+    bool show = false;
+    float offsetDip = 0.0f;
+    float heightDip = 0.0f;
+};
+ScrollThumbGeometry listScrollThumb(std::size_t totalRows, std::size_t visibleRows,
+                                    std::size_t scrollOffset,
+                                    float trackHeightDip) noexcept;
+// Wheel-scroll offset after `notches`: clamped to the valid range only.
+// The selection is not consulted — the view scrolls independently of it.
+std::size_t wheelScrollOffset(std::size_t totalRows, std::size_t visibleRows,
+                              std::size_t scrollOffset, int notches) noexcept;
+// Keyboard-path offset: range-clamped, then adjusted just enough to keep
+// `selected` inside the visible window.
+std::size_t ensureSelectionVisible(std::size_t selected, std::size_t scrollOffset,
+                                   std::size_t visibleRows,
+                                   std::size_t totalRows) noexcept;
+// `headerHeightDip` is the item-naming header band at the top of the menu
+// card (0 when the menu names no item); points inside it hit no action row.
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
-                       float searchHeightDip, float menuRowHeightDip) noexcept;
+                       float searchHeightDip, float menuRowHeightDip,
+                       float headerHeightDip = 0.0f) noexcept;
 // Length of the leading run of rows that were launched before. Empty-query
 // ranking puts launched apps first, so the Frequent group - ranked by launch
 // count, not by any timestamp - is always a prefix of the rows in display order.
@@ -57,6 +87,12 @@ int resultRowAtY(float yDip, std::size_t rowCount,
                  std::span<const std::size_t> headerRows, float searchHeightDip,
                  float headerHeightDip, float rowHeightDip) noexcept;
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept;
+// True while a ghost completion is actually drawn in the search row: a
+// non-empty suffix over a non-empty query, a collapsed selection, and the
+// caret at the end of the query. Mirrors the renderer's draw condition so
+// callers can key transient hints on the ghost being on screen.
+bool ghostVisible(std::wstring_view ghost, std::wstring_view query, std::size_t caret,
+                  bool selectionCollapsed) noexcept;
 bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexcept;
 
 // First letter of an app name for the icon fallback tile: leading whitespace is

@@ -93,9 +93,8 @@ AppState* stateFromHwnd(HWND hwnd) {
 }
 
 std::wstring_view appSubtitle(const index::App& app) noexcept {
-    if (!app.aumid.empty()) return L"UWP";
-    if (app.shortLabel == L"AppsFolder" || app.shortLabel == L"App") return L"Win32";
-    return app.shortLabel;
+    return popup::appKindLabel(app.aumid.find(L'!') != std::wstring::npos,
+                               !app.aumid.empty(), app.shortLabel);
 }
 
 void notifyAccessibleEvent(AppState& app, DWORD event, long childId) noexcept {
@@ -383,19 +382,30 @@ int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) {
     return static_cast<int>(planSections(app).count);
 }
 
+// True while the open menu acts on a selected row it can name. The menu is
+// reachable with no selection (Ctrl+K in the empty state); then there is no
+// item to name and the card carries no naming band.
+bool moreMenuNamesItem(const AppState& app) noexcept {
+    return app.moreMenuOpen && app.selected < app.resultCount;
+}
+
 int desiredHeightDip(const AppState& app) noexcept {
     if (app.moreMenuOpen) {
         const int rows = app.moreCount > 0 ? static_cast<int>(app.moreCount) : 1;
         return static_cast<int>(render::kSearchRowHeightDip + 8.0f +
+                                 (moreMenuNamesItem(app) ? render::kSectionHeaderHeightDip
+                                                         : 0.0f) +
                                  static_cast<float>(rows) * render::kMoreMenuRowHeightDip +
-                                 12.0f);
+                                 12.0f + render::kCommandBarHeightDip);
     }
     const bool listVisible = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
     if (!listVisible) return static_cast<int>(render::kSearchRowHeightDip);
     const int rows = static_cast<int>(app::visibleRowCount(app));
     const int shown = rows > 0 ? rows : 1; // the empty state still occupies one row
-    const int headerCount = sectionHeaderCount(app);
+    // The empty state shows no section header (mirrors the sectionCount
+    // suppression in draw()).
+    const int headerCount = rows > 0 ? sectionHeaderCount(app) : 0;
     return static_cast<int>(render::kSearchRowHeightDip +
                              static_cast<float>(headerCount) * render::kSectionHeaderHeightDip +
                              static_cast<float>(shown) * render::kResultRowHeightDip +
@@ -411,8 +421,9 @@ int maxHeightDip(const AppState& app) noexcept {
         static_cast<float>(rows) * render::kResultRowHeightDip +
         render::kCommandBarHeightDip);
     const int menuHeight = static_cast<int>(
-        render::kSearchRowHeightDip + 8.0f +
-        static_cast<float>(kMaxMoreActions) * render::kMoreMenuRowHeightDip + 12.0f);
+        render::kSearchRowHeightDip + 8.0f + render::kSectionHeaderHeightDip +
+        static_cast<float>(kMaxMoreActions) * render::kMoreMenuRowHeightDip + 12.0f +
+        render::kCommandBarHeightDip);
     return std::max(listHeight, menuHeight);
 }
 
@@ -477,22 +488,19 @@ void draw(AppState& app) {
     view.search.glyph = glyph;
     view.search.ghost = app.moreMenuOpen ? L""
         : popup::ghostSuffix(app::ghostTitle(app), app.text.value());
-    if (app.moreMenuOpen) {
-        view.search.activeModeLabel = L"Actions";
-        view.search.inactiveModeLabel = L"";
-        view.search.modeKey = L"";
-        view.search.activeModeIndex = 0;
-    } else {
-        // activeModeIndex selects which label is current; keep label order fixed.
-        view.search.activeModeLabel = L"Apps";
-        view.search.inactiveModeLabel = L"Clipboard";
-        view.search.modeKey = L"Tab";
-        view.search.activeModeIndex = app.appsMode ? 0 : 1;
-    }
+    // Mode pills and the Tab cap stay visible while the menu is open (the
+    // menu replaces the list, not the search row's mode context). The text
+    // area still shows the menu filter above, since keystrokes edit it.
+    // activeModeIndex selects which label is current; keep label order fixed.
+    view.search.activeModeLabel = L"Apps";
+    view.search.inactiveModeLabel = L"Clipboard";
+    view.search.modeKey = L"Tab";
+    view.search.activeModeIndex = app.appsMode ? 0 : 1;
     const details_layout::Widths widths = popupWidths(app);
     view.search.widthDip = static_cast<float>(widths.listDip);
     view.search.heightDip = render::kSearchRowHeightDip;
     view.firstVisibleRow = app.scrollOffset;
+    view.totalRowCount = app.resultCount;
     view.highContrast = highContrastActive() || app.demoHighContrast;
     view.dpi = app.dpi;
 
@@ -533,7 +541,6 @@ void draw(AppState& app) {
             view.details.footerCharCount = footerCharCount;
             footerCopied = clipboard::RelativeTime(entry->filetime, nowTicks);
             view.details.footerCopied = footerCopied;
-            view.details.showScrollHint = true;
         }
     }
 
@@ -541,12 +548,32 @@ void draw(AppState& app) {
         app.settings.window.compact, app.appsMode, app.text.value());
 
     std::array<render::MenuRowView, kMaxMoreActions> menuRows{};
+    std::wstring menuItemLabel;
     if (app.moreMenuOpen) {
         for (std::size_t i = 0; i < app.moreCount && i < menuRows.size(); ++i) {
             menuRows[i] = render::MenuRowView{app.moreItems[i].label, i == app.moreSelected};
         }
         view.menu.rows = menuRows.data();
         view.menu.rowCount = app.moreCount;
+        if (moreMenuNamesItem(app)) {
+            // The same title/preview the selected row shows; bounded copy —
+            // the renderer ellipsizes to the card width anyway.
+            constexpr std::size_t kMaxMenuItemChars = 80;
+            if (app.appsMode) {
+                if (const index::App* target = app::appAtResult(app, app.selected)) {
+                    menuItemLabel = L"For ";
+                    menuItemLabel.append(target->name.substr(0, kMaxMenuItemChars));
+                }
+            } else if (app.clipboard != nullptr && app.selected < app.results.size()) {
+                const std::wstring_view preview =
+                    app.clipboard->PreviewAt(app.results[app.selected].index);
+                if (!preview.empty()) {
+                    menuItemLabel = L"For ";
+                    menuItemLabel.append(preview.substr(0, kMaxMenuItemChars));
+                }
+            }
+            view.menu.itemLabel = menuItemLabel;
+        }
     }
 
     std::array<render::ResultRowView, kMaxResults> rows{};
@@ -595,16 +622,40 @@ void draw(AppState& app) {
     view.emptyLabel = app.appsMode
                           ? (app.appIndex != nullptr && !app.appIndex->Ready()
                                  ? L"Loading apps..."
-                                 : L"No results")
-                          : L"No clipboard history";
+                                 : L"No results \u2014 try fewer letters")
+                          : (app.clipboard != nullptr && app.clipboard->Count() > 0
+                                 ? L"No results \u2014 try fewer letters"
+                                 : L"Nothing copied yet \u2014 copy text and it will appear here");
     view.showEmptyState = popup::needsEmptyState(view.listVisible, app.resultCount);
+    // With no rows there is nothing to head or act on: no section header
+    // above the empty label, and no selection-action hints in the command
+    // bar. The status sentence still shows (e.g. after a clear-all). The
+    // renderer derives the empty list height from sectionCount, and
+    // desiredHeightDip mirrors this.
+    if (view.showEmptyState) view.sectionCount = 0;
     view.commands.filterGlyph = static_cast<wchar_t>(0xE71C);
-    view.commands.primaryKey = L"Enter";
-    view.commands.primaryLabel = app.appsMode ? L" Open" : L" Paste";
-    view.commands.moreKey = L"Ctrl+K";
-    view.commands.moreLabel = L" Actions";
-    view.commands.showMore = true;
-    view.commands.showFilter = !app.moreMenuOpen && !app.text.value().empty();
+    // While the menu is open the command bar stays below the card and the
+    // primary hint becomes the way out (Esc closes the menu).
+    view.commands.primaryKey =
+        view.showEmptyState ? L"" : (app.moreMenuOpen ? L"Esc" : L"Enter");
+    view.commands.primaryLabel =
+        view.showEmptyState ? L"" : (app.moreMenuOpen ? L" Close" : (app.appsMode ? L" Open" : L" Paste"));
+    view.commands.moreKey = (view.showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+K";
+    view.commands.moreLabel = (view.showEmptyState || app.moreMenuOpen) ? L"" : L" Actions";
+    view.commands.showMore = !view.showEmptyState && !app.moreMenuOpen;
+    view.commands.showFilter =
+        !app.moreMenuOpen && !app.text.value().empty() && !view.showEmptyState;
+    view.commands.deleteKey = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L"Del";
+    view.commands.deleteLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L" Delete";
+    view.commands.pinKey = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
+    view.commands.pinLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L" Pin";
+    // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
+    // is always empty and this hint never appears there.
+    const bool ghostOnScreen =
+        popup::ghostVisible(view.search.ghost, app.text.value(), app.text.caret(),
+                            app.text.selection().first == app.text.selection().second);
+    view.commands.completeKey = (ghostOnScreen && !view.showEmptyState) ? L"\u2192" : L"";
+    view.commands.completeLabel = (ghostOnScreen && !view.showEmptyState) ? L" Complete" : L"";
     view.status = app.statusText;
     // Only animation frames wait for the compositor. An input frame is drawn in
     // response to a keystroke and must reach the screen now, not one vblank
@@ -1869,7 +1920,8 @@ public:
             const details_layout::Widths widths = popupWidths(app_);
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
-                render::kSearchRowHeightDip + 8.0f, render::kMoreMenuRowHeightDip);
+                render::kSearchRowHeightDip + 8.0f, render::kMoreMenuRowHeightDip,
+                moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip : 0.0f);
             pvarChild->lVal = item >= 0 ? item + 1 : CHILDID_SELF;
             return S_OK;
         }
@@ -2676,12 +2728,17 @@ private:
             *pcxWidth =
                 static_cast<long>(std::lround(std::min(260.0f, listW - 32.0f) * scale));
             *pcyHeight = static_cast<long>(std::lround(
-                (static_cast<float>(rows) * render::kMoreMenuRowHeightDip + 12.0f) * scale));
+                ((moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip : 0.0f) +
+                 static_cast<float>(rows) * render::kMoreMenuRowHeightDip + 12.0f) *
+                scale));
             return true;
         }
         case Node::MenuItem: {
             if (index_ >= app_.moreCount) return false;
-            const float topDip = render::kSearchRowHeightDip + 8.0f + 6.0f +
+            const float topDip = render::kSearchRowHeightDip + 8.0f +
+                                 (moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip
+                                                          : 0.0f) +
+                                 6.0f +
                                  static_cast<float>(index_) * render::kMoreMenuRowHeightDip;
             *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
@@ -2820,7 +2877,39 @@ void togglePinSelected(AppState& app) {
 void deleteSelected(AppState& app) {
     if (app.demoMode) return;
     if (app.clipboard == nullptr || app.selected >= app.resultCount) return;
-    if (app.clipboard->Remove(app.results[app.selected].index)) markHistoryChanged(app);
+    const std::size_t index = app.results[app.selected].index;
+    // Form the sentence before removing: the preview view dies with the entry.
+    const std::wstring sentence = status::deletedEntry(app.clipboard->PreviewAt(index));
+    if (app.clipboard->Remove(index)) {
+        markHistoryChanged(app);
+        setStatus(app, sentence);
+    }
+}
+
+// Session-only undo for the last delete/clear-all (Ctrl+Z, Clipboard mode).
+// Restores through the same markHistoryChanged save path as the removal,
+// then re-ranks now so the selection can land on the first restored entry
+// (the dispatch refresh that follows sees the synced revision and leaves
+// the selection where this puts it). Returns false when there is nothing
+// to undo (in demo mode the snapshot is always empty: removals never run).
+bool undoLastDelete(AppState& app) {
+    if (app.clipboard == nullptr) return false;
+    std::size_t restored = 0;
+    std::size_t firstIndex = 0;
+    if (app.clipboard->UndoRemove(restored, firstIndex) == 0) return false;
+    markHistoryChanged(app);
+    setStatus(app, restored == 1
+                       ? status::restoredEntry(app.clipboard->PreviewAt(firstIndex))
+                       : status::restoredCleared(restored));
+    app::refreshResults(app);
+    const std::size_t count = std::min(app.resultCount, app.results.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        if (app.results[i].index == firstIndex) {
+            app::moveSelection(app, static_cast<int>(i) - static_cast<int>(app.selected));
+            break;
+        }
+    }
+    return true;
 }
 
 void closeMoreMenu(AppState& app, bool notifyFocus = true) {
@@ -3003,8 +3092,15 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         if (app.appsMode) {
             app.text.deleteForward();
         } else if (ctrl && shift) {
-            if (!app.demoMode && app.clipboard != nullptr && app.clipboard->ClearUnpinned()) {
-                markHistoryChanged(app);
+            if (!app.demoMode && app.clipboard != nullptr) {
+                std::size_t unpinned = 0;
+                for (const clipboard::Entry& entry : app.clipboard->Entries()) {
+                    if (!entry.pinned) ++unpinned;
+                }
+                if (app.clipboard->ClearUnpinned()) {
+                    markHistoryChanged(app);
+                    setStatus(app, status::clearedUnpinned(unpinned));
+                }
             }
         } else {
             deleteSelected(app);
@@ -3041,6 +3137,9 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         if (!ctrl || app.appsMode) return false;
         togglePinSelected(app);
         break;
+    case 'Z':
+        if (!ctrl || app.appsMode || app.moreMenuOpen) return false;
+        return undoLastDelete(app);
     case 'C':
         if (ctrl) copyToClipboard(hwnd, app.text.selectedText());
         else return false;
@@ -3154,9 +3253,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_KEYDOWN:
         if (app) snapActive(*app);
-        // Any key except the one that runs an action is a new attempt, so a
-        // failure sentence only lives until the user does something else.
-        if (app && wParam != VK_RETURN) clearStatus(*app);
+        // The status sentence clears on the next typed character (the
+        // WM_CHAR insertion branch in handleEditingRaw), on a mode switch,
+        // or on hide -- not on navigation/editing keydowns.
         if (wParam == VK_ESCAPE) {
             if (app && app->moreMenuOpen) {
                 const std::wstring before = queryValue(*app);
@@ -3201,7 +3300,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const details_layout::Widths widths = popupWidths(*app);
                 const int menuRow = popup::moreMenuRowAtPoint(
                     xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                    render::kSearchRowHeightDip, render::kMoreMenuRowHeightDip);
+                    render::kSearchRowHeightDip, render::kMoreMenuRowHeightDip,
+                    moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip : 0.0f);
                 if (menuRow >= 0) {
                     app->moreSelected = static_cast<std::size_t>(menuRow);
                     draw(*app);
