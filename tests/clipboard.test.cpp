@@ -18,6 +18,7 @@ using tapir::clipboard::Entry;
 using tapir::clipboard::EvaluatePrivacy;
 using tapir::clipboard::History;
 using tapir::clipboard::IsIgnored;
+using tapir::clipboard::KindLabel;
 using tapir::clipboard::NormalizePreview;
 using tapir::clipboard::Privacy;
 using tapir::clipboard::PrivacyFacts;
@@ -454,6 +455,14 @@ TEST_CASE("clipboard: classification separates links, code, paths and plain text
 
   CHECK(ClipboardKind::Image != ClipboardKind::Text);
   CHECK(Classify(L"a picture of a cat") == ClipboardKind::Text);
+}
+
+TEST_CASE("clipboard: kind labels are the plain words the details footer uses") {
+  CHECK_EQ(KindLabel(ClipboardKind::Text), L"Text");
+  CHECK_EQ(KindLabel(ClipboardKind::Link), L"Link");
+  CHECK_EQ(KindLabel(ClipboardKind::Code), L"Code");
+  CHECK_EQ(KindLabel(ClipboardKind::Path), L"Path");
+  CHECK_EQ(KindLabel(ClipboardKind::Image), L"Image");
 }
 
 TEST_CASE("clipboard: entries carry a classification kind through Push, Load and Rebuild") {

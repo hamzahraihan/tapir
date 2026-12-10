@@ -488,14 +488,23 @@ void draw(AppState& app) {
     view.search.glyph = glyph;
     view.search.ghost = app.moreMenuOpen ? L""
         : popup::ghostSuffix(app::ghostTitle(app), app.text.value());
-    // Mode pills and the Tab cap stay visible while the menu is open (the
-    // menu replaces the list, not the search row's mode context). The text
-    // area still shows the menu filter above, since keystrokes edit it.
-    // activeModeIndex selects which label is current; keep label order fixed.
-    view.search.activeModeLabel = L"Apps";
-    view.search.inactiveModeLabel = L"Clipboard";
-    view.search.modeKey = L"Tab";
-    view.search.activeModeIndex = app.appsMode ? 0 : 1;
+    if (app.moreMenuOpen) {
+        // Typed text filters the actions here, not the list: the row must
+        // not present mode pills/Tab cap implying list search (Tab would
+        // also close the menu, switch mode, and clear the query). A single
+        // Actions pill names the context instead; the text area above
+        // already shows the filter being edited.
+        view.search.activeModeLabel = L"Actions";
+        view.search.inactiveModeLabel = L"";
+        view.search.modeKey = L"";
+        view.search.activeModeIndex = 0;
+    } else {
+        // activeModeIndex selects which label is current; keep label order fixed.
+        view.search.activeModeLabel = L"Apps";
+        view.search.inactiveModeLabel = L"Clipboard";
+        view.search.modeKey = L"Tab";
+        view.search.activeModeIndex = app.appsMode ? 0 : 1;
+    }
     const details_layout::Widths widths = popupWidths(app);
     view.search.widthDip = static_cast<float>(widths.listDip);
     view.search.heightDip = render::kSearchRowHeightDip;
@@ -634,12 +643,27 @@ void draw(AppState& app) {
     // desiredHeightDip mirrors this.
     if (view.showEmptyState) view.sectionCount = 0;
     view.commands.filterGlyph = static_cast<wchar_t>(0xE71C);
+    // Wheel scrolling is independent of the selection: when it has been
+    // scrolled out of the window, Enter still acts on it — say so in the
+    // hint instead of implying the visible rows are the target.
+    const bool selectionOffscreen =
+        !app.moreMenuOpen && !view.showEmptyState && app.resultCount > 0 &&
+        popup::selectionOffscreen(app.selected, app.scrollOffset,
+                                  app::visibleRowCount(app), app.resultCount);
     // While the menu is open the command bar stays below the card and the
-    // primary hint becomes the way out (Esc closes the menu).
+    // primary hint becomes the way out (Esc closes the menu). In the empty
+    // state the primary slot carries the recovery key instead: Esc clears
+    // the query, or closes the popup when there is nothing to clear.
     view.commands.primaryKey =
-        view.showEmptyState ? L"" : (app.moreMenuOpen ? L"Esc" : L"Enter");
+        view.showEmptyState ? L"Esc" : (app.moreMenuOpen ? L"Esc" : L"Enter");
     view.commands.primaryLabel =
-        view.showEmptyState ? L"" : (app.moreMenuOpen ? L" Close" : (app.appsMode ? L" Open" : L" Paste"));
+        view.showEmptyState
+            ? (app.text.value().empty() ? L" Close" : L" Clear search")
+            : (app.moreMenuOpen ? L" Close"
+                                : (selectionOffscreen
+                                       ? (app.appsMode ? L" Open (offscreen)"
+                                                       : L" Paste (offscreen)")
+                                       : (app.appsMode ? L" Open" : L" Paste")));
     view.commands.moreKey = (view.showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+K";
     view.commands.moreLabel = (view.showEmptyState || app.moreMenuOpen) ? L"" : L" Actions";
     view.commands.showMore = !view.showEmptyState && !app.moreMenuOpen;
@@ -1294,8 +1318,14 @@ private:
 
 void runPasteFlow(AppState& app, paste::Mode mode) {
     const clipboard::Entry* entry = nullptr;
+    std::wstring copiedPreview;
     if (app.clipboard != nullptr && app.selected < app.resultCount) {
         entry = app.clipboard->EntryAt(app.results[app.selected].index);
+        // Copy before the flow runs: the CopyOnly success sentence names the
+        // entry by this preview, as the row shows it.
+        if (entry != nullptr) {
+            copiedPreview = app.clipboard->PreviewAt(app.results[app.selected].index);
+        }
     }
     if (entry == nullptr) {
         OutputDebugStringA("tapir: paste failed - no selected clipboard item\n");
@@ -1367,8 +1397,12 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
             diagnostics::append(util::config::logPath(), line);
             // The flow hid the popup before it validated the target, so record
             // the sentence now and bring the popup back below; otherwise a
-            // failed paste would be silent on screen.
-            setStatus(app, status::pasteFailure(flow.failure()));
+            // failed paste would be silent on screen. A refused clipboard
+            // write on the CopyOnly path is a failed copy, not a paste.
+            setStatus(app, mode == paste::Mode::CopyOnly &&
+                                   flow.failure() == paste::Failure::WriteFailed
+                               ? std::wstring_view(status::copyFailure())
+                               : status::pasteFailure(flow.failure()));
             break;
         }
         default:
@@ -1387,6 +1421,10 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
         const HWND savedTarget = app.previous;
         show(app);
         app.previous = savedTarget;
+    } else if (mode == paste::Mode::CopyOnly) {
+        // CopyOnly never hid the popup, so the confirmation shows in place
+        // (a successful Paste stays hidden: the paste already happened).
+        setStatus(app, status::copiedEntry(copiedPreview));
     }
 }
 
@@ -1442,7 +1480,13 @@ std::wstring resultSubtitle(const AppState& app, std::size_t resultIndex) {
     const std::uint64_t nowTicks =
         (static_cast<std::uint64_t>(nowFiletime.dwHighDateTime) << 32) |
         static_cast<std::uint64_t>(nowFiletime.dwLowDateTime);
-    return clipboard::RelativeTime(entry->filetime, nowTicks);
+    // Kind (and pin) are shown by glyphs visually; carry them in the
+    // accessibility subtitle too. Apps rows above are unaffected.
+    std::wstring subtitle = std::wstring(clipboard::KindLabel(entry->kind));
+    if (entry->pinned) subtitle += L" \u00b7 Pinned";
+    subtitle += L" \u00b7 ";
+    subtitle += clipboard::RelativeTime(entry->filetime, nowTicks);
+    return subtitle;
 }
 
 bool rowVisibleInViewport(const AppState& app, std::size_t resultIndex) {
@@ -2869,8 +2913,17 @@ void togglePinSelected(AppState& app) {
     if (app.clipboard == nullptr || app.selected >= app.resultCount) return;
     const std::size_t index = app.results[app.selected].index;
     const clipboard::Entry* entry = app.clipboard->EntryAt(index);
-    if (entry != nullptr && app.clipboard->SetPinned(index, !entry->pinned)) {
+    if (entry == nullptr) return;
+    const bool pinning = !entry->pinned;
+    const std::wstring_view preview = app.clipboard->PreviewAt(index);
+    if (app.clipboard->SetPinned(index, pinning)) {
         markHistoryChanged(app);
+        setStatus(app, pinning ? status::pinnedEntry(preview)
+                               : status::unpinnedEntry(preview));
+    } else if (pinning) {
+        // The index is valid and the flag differs, so a refused pin is the
+        // pinned-size budget (`History::SetPinned`); an unpin never refuses.
+        setStatus(app, status::pinSizeLimitReached());
     }
 }
 
@@ -2896,7 +2949,10 @@ bool undoLastDelete(AppState& app) {
     if (app.clipboard == nullptr) return false;
     std::size_t restored = 0;
     std::size_t firstIndex = 0;
-    if (app.clipboard->UndoRemove(restored, firstIndex) == 0) return false;
+    if (app.clipboard->UndoRemove(restored, firstIndex) == 0) {
+        setStatus(app, status::nothingToUndo());
+        return false;
+    }
     markHistoryChanged(app);
     setStatus(app, restored == 1
                        ? status::restoredEntry(app.clipboard->PreviewAt(firstIndex))
@@ -2971,7 +3027,13 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
         }
         break;
     case popup::MoreAction::CopyPath:
-        if (selected != nullptr) copyToClipboard(hwnd, selected->target);
+        if (selected != nullptr) {
+            if (copyToClipboard(hwnd, selected->target)) {
+                setStatus(app, status::copiedPath(selected->target));
+            } else {
+                setStatus(app, status::copyFailure());
+            }
+        }
         break;
     case popup::MoreAction::Paste:
         activateSelected(app, false);
@@ -3141,8 +3203,14 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         if (!ctrl || app.appsMode || app.moreMenuOpen) return false;
         return undoLastDelete(app);
     case 'C':
-        if (ctrl) copyToClipboard(hwnd, app.text.selectedText());
-        else return false;
+        if (ctrl) {
+            const std::wstring text = app.text.selectedText();
+            if (copyToClipboard(hwnd, text)) {
+                if (!text.empty()) setStatus(app, status::copiedText(text));
+            } else {
+                setStatus(app, status::copyFailure());
+            }
+        } else return false;
         break;
     case 'X':
         if (ctrl) {
@@ -3164,6 +3232,9 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
     case VK_RETURN:
         switch (popup::enterAction(app.appsMode, shift)) {
         case popup::EnterAction::None:
+            // Apps + Shift+Enter: `enterAction` yields None (no elevated
+            // launch binding), but the keypress must not look inert.
+            setStatus(app, status::shiftEnterUnavailableOnApps());
             break;
         case popup::EnterAction::Launch:
             openSelected(app);

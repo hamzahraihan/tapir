@@ -76,6 +76,39 @@ bool passesTextContrast(Rgb color, std::span<const Rgb> backgrounds, double targ
     return true;
 }
 
+// `contrastSafeMuted` against several surfaces at once (high contrast: the
+// window color and the button-face surface muted text also renders on).
+// Same walk as the single-surface form; when the foreground itself fails a
+// surface no tint of it can pass there, so fall back to the strongest gray
+// that clears every surface (black/white first, then the mid band that can
+// clear opposite-luminance surfaces at once).
+Rgb contrastSafeMutedOnSurfaces(Rgb foreground, std::span<const Rgb> backgrounds,
+                                double target) noexcept {
+    if (!passesTextContrast(foreground, backgrounds, target)) {
+        if (passesTextContrast(kBlack, backgrounds, target)) return kBlack;
+        if (passesTextContrast(kWhite, backgrounds, target)) return kWhite;
+        for (int value = 0; value <= 255; ++value) {
+            const auto gray = static_cast<std::uint8_t>(value);
+            const Rgb candidate{gray, gray, gray};
+            if (passesTextContrast(candidate, backgrounds, target)) return candidate;
+        }
+        return readableOnTarget(backgrounds[0], foreground,
+                                contrastingBlackWhite(backgrounds[0]), target);
+    }
+    constexpr double kStartForegroundWeight = 0.55;
+    constexpr int kSteps = 20;
+    Rgb candidate = blend(foreground, backgrounds[0], kStartForegroundWeight);
+    if (passesTextContrast(candidate, backgrounds, target)) return candidate;
+    for (int step = 1; step <= kSteps; ++step) {
+        const double weight =
+            kStartForegroundWeight + (1.0 - kStartForegroundWeight) *
+                                         (static_cast<double>(step) / kSteps);
+        candidate = blend(foreground, backgrounds[0], weight);
+        if (passesTextContrast(candidate, backgrounds, target)) return candidate;
+    }
+    return foreground;
+}
+
 // Text colors derive from the foreground hue: keep the configured color
 // verbatim when it already reads on every surface it renders on, otherwise
 // walk it toward the foreground only as far as the corrected-target
@@ -117,8 +150,15 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
     if (!highContrast) {
         PaletteColors palette = themePalette(theme);
         // Muted text (subtitles, headers, placeholder, hints) sits on the
-        // background and on surface (tiles, details pane).
-        const Rgb mutedSurfaces[]{palette.background, palette.surface};
+        // background and on surface (tiles, details pane). The details pane
+        // draws surface at 0.55 alpha over the background
+        // (`detailsBackgroundAlpha` in render.cpp), and its muted label,
+        // empty-state and footer text sits on that blend — mirror the
+        // blend here so the correction covers the surface actually drawn.
+        // (Accent never appears as text on the details pane, only as the
+        // scroll thumb graphic, so its spans stay unchanged.)
+        const Rgb mutedSurfaces[]{palette.background, palette.surface,
+                                  blend(palette.surface, palette.background, 0.55)};
         palette.muted =
             correctedTextColor(palette.foreground, mutedSurfaces, palette.muted);
         // Accent is text too: matched characters, the active pill label and
@@ -146,9 +186,13 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         readableOn(palette.background, system.windowText, contrastingBlackWhite(palette.background));
     palette.accent =
         readableOn(palette.background, system.highlight, palette.foreground);
-    palette.muted =
-        contrastSafeMuted(palette.foreground, palette.background, kMinimumTextContrastRatio);
     palette.surface = system.buttonFace;
+    // Muted text also renders on the button-face surface (details pane,
+    // tiles), which need not match the window color — derive muted against
+    // both, not the background alone.
+    const Rgb mutedSurfaces[]{palette.background, palette.surface};
+    palette.muted = contrastSafeMutedOnSurfaces(palette.foreground, mutedSurfaces,
+                                                 kMinimumTextContrastRatio);
     palette.selection = system.highlight;
     palette.selectionForeground = readableOn(palette.selection, system.highlightText,
                                              contrastingBlackWhite(palette.selection));

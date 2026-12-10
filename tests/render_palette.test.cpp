@@ -162,6 +162,12 @@ TEST_CASE("effective muted clears WCAG AA on background and surface for every pr
                 effectivePalette(theme, false, highContrastBlack());
             checkCorrectedReadable(palette.muted, palette.background, "preset muted on background");
             checkCorrectedReadable(palette.muted, palette.surface, "preset muted on surface");
+            // The details pane draws its surface at 0.55 alpha over the
+            // solid background (render.cpp `detailsBackgroundAlpha`), so
+            // muted label/footer text there sits on this blend.
+            checkCorrectedReadable(palette.muted,
+                                   blendOver(palette.surface, palette.background, 0.55),
+                                   "preset muted on details-pane blend");
             ++index;
         }
     }
@@ -229,6 +235,48 @@ TEST_CASE("an unreadable accent is corrected, a readable one preserved") {
     readable.selection = rgb(0xcb, 0xa6, 0xf7);
     const PaletteColors preserved = effectivePalette(readable, false, highContrastBlack());
     CHECK(preserved.accent == readable.accent);
+}
+
+TEST_CASE("muted is corrected against the blended details-pane surface") {
+    // Cross-hue custom theme: the 0.55-alpha surface-over-background blend
+    // (150,106,115) has luminance below both endpoint luminances, so a
+    // muted that clears both solid surfaces (4.70:1 and 6.15:1) still fails
+    // on the blend the details pane actually draws (3.23:1, uncorrected).
+    Settings::Theme theme;
+    theme.background = rgb(0xff, 0x00, 0xff);
+    theme.foreground = rgb(0x00, 0x00, 0x00);
+    theme.accent = rgb(0x00, 0x00, 0x00);
+    theme.muted = rgb(0x28, 0x28, 0x28);
+    theme.surface = rgb(0x40, 0xc0, 0x00);
+    theme.selection = rgb(0x00, 0x00, 0x00);
+    const Rgb detailsBlend = blendOver(theme.surface, theme.background, 0.55);
+    REQUIRE(contrastRatio(theme.muted, theme.background) >= kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.muted, theme.surface) >= kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.muted, detailsBlend) < kCorrectedTextContrastRatio);
+
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+    checkCorrectedReadable(palette.muted, palette.background, "details-corrected muted on background");
+    checkCorrectedReadable(palette.muted, palette.surface, "details-corrected muted on surface");
+    checkCorrectedReadable(palette.muted, detailsBlend, "details-corrected muted on details blend");
+}
+
+TEST_CASE("high contrast muted also clears the button-face surface") {
+    // HC `surface` is COLOR_BTNFACE, which need not match COLOR_WINDOW: a
+    // muted derived against the window color alone can fail on button face
+    // (details pane and tiles draw muted text there).
+    SystemPalette system = highContrastWhite();
+    system.buttonFace = rgb(0x77, 0x77, 0x77);
+    const PaletteColors palette = effectivePalette(Settings::Theme{}, true, system);
+    CHECK(palette.surface == system.buttonFace);
+    CHECK(palette.muted != palette.foreground);
+    checkReadable(palette.muted, palette.background, "HC muted on window");
+    checkReadable(palette.muted, palette.surface, "HC muted on button face");
+
+    // The stock black/white HC palettes keep clearing their surface too.
+    for (const SystemPalette& stock : {highContrastBlack(), highContrastWhite()}) {
+        const PaletteColors p = effectivePalette(Settings::Theme{}, true, stock);
+        checkReadable(p.muted, p.surface, "stock HC muted on button face");
+    }
 }
 
 TEST_CASE("high contrast maps the Windows system palette") {

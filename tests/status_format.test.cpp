@@ -8,11 +8,20 @@
 
 using tapir::paste::Failure;
 using tapir::status::clearedUnpinned;
+using tapir::status::copiedEntry;
+using tapir::status::copiedPath;
+using tapir::status::copiedText;
+using tapir::status::copyFailure;
 using tapir::status::deletedEntry;
 using tapir::status::launchFailure;
+using tapir::status::nothingToUndo;
 using tapir::status::pasteFailure;
+using tapir::status::pinSizeLimitReached;
+using tapir::status::pinnedEntry;
 using tapir::status::restoredCleared;
 using tapir::status::restoredEntry;
+using tapir::status::shiftEnterUnavailableOnApps;
+using tapir::status::unpinnedEntry;
 
 TEST_CASE("every paste failure maps to a visible sentence") {
     const std::vector<Failure> failures{
@@ -82,6 +91,66 @@ TEST_CASE("a restored entry is named by its preview, truncated like the deletion
     CHECK(text.back() == L'"');
     CHECK(text[text.size() - 2] == L'\u2026');
     CHECK(text.find(L'\n') == std::wstring::npos);
+}
+
+TEST_CASE("pin and unpin confirmations name the entry like the other past-tense forms") {
+    CHECK(pinnedEntry(L"curl https://example.com") == L"Pinned \"curl https://example.com\"");
+    CHECK(unpinnedEntry(L"curl https://example.com") == L"Unpinned \"curl https://example.com\"");
+    CHECK(pinnedEntry(L"") == L"Pinned clipboard item");
+    CHECK(unpinnedEntry(L"") == L"Unpinned clipboard item");
+
+    const std::wstring longPreview(100, L'a');
+    const std::wstring pinned = pinnedEntry(longPreview);
+    CHECK(pinned.size() == std::wstring(L"Pinned \"").size() + 39 + 1 + 1);
+    CHECK(pinned.back() == L'"');
+    CHECK(pinned[pinned.size() - 2] == L'\u2026');
+    CHECK(pinned.find(L'\n') == std::wstring::npos);
+}
+
+TEST_CASE("shift+enter on apps, the pin size limit, copy failure and dead undo each have a sentence") {
+    CHECK(shiftEnterUnavailableOnApps() == L"Shift+Enter is unavailable in Apps");
+    CHECK(pinSizeLimitReached() == L"Could not pin: pinned size limit reached");
+    CHECK(copyFailure() == L"Could not copy: another app is holding the clipboard");
+    CHECK(nothingToUndo() == L"Nothing to undo");
+    for (const std::wstring_view text :
+         {shiftEnterUnavailableOnApps(), pinSizeLimitReached(), copyFailure(), nothingToUndo()}) {
+        CHECK_FALSE(text.empty());
+        CHECK(text.find(L'\n') == std::wstring_view::npos);
+    }
+}
+
+TEST_CASE("a copied clipboard entry is named by its preview, truncated like the deletion") {
+    CHECK(copiedEntry(L"curl https://example.com") == L"Copied \"curl https://example.com\"");
+    CHECK(copiedEntry(L"") == L"Copied clipboard item");
+
+    const std::wstring longPreview(100, L'a');
+    const std::wstring text = copiedEntry(longPreview);
+    CHECK(text.size() == std::wstring(L"Copied \"").size() + 39 + 1 + 1);
+    CHECK(text.back() == L'"');
+    CHECK(text[text.size() - 2] == L'\u2026');
+    CHECK(text.find(L'\n') == std::wstring::npos);
+}
+
+TEST_CASE("a copied path is named, truncated like the deletion") {
+    CHECK(copiedPath(L"C:\\Apps\\Code.exe") == L"Copied path \"C:\\Apps\\Code.exe\"");
+    CHECK(copiedPath(L"") == L"Copied path");
+
+    const std::wstring longPath(100, L'b');
+    const std::wstring text = copiedPath(longPath);
+    CHECK(text.size() == std::wstring(L"Copied path \"").size() + 39 + 1 + 1);
+    CHECK(text.back() == L'"');
+    CHECK(text[text.size() - 2] == L'\u2026');
+}
+
+TEST_CASE("copied search text is named, truncated like the deletion") {
+    CHECK(copiedText(L"hello") == L"Copied \"hello\"");
+    CHECK(copiedText(L"") == L"Copied text");
+
+    const std::wstring longText(100, L'c');
+    const std::wstring text = copiedText(longText);
+    CHECK(text.size() == std::wstring(L"Copied \"").size() + 39 + 1 + 1);
+    CHECK(text.back() == L'"');
+    CHECK(text[text.size() - 2] == L'\u2026');
 }
 
 TEST_CASE("a restored clear-all names how many entries came back") {

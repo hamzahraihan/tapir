@@ -38,6 +38,8 @@ struct Entry {
 
 // Pure helpers shared with the renderer. None of these touch Win32 or the
 // clipboard, and none of them log payload text.
+// Plain-word label for a kind (details footer, accessibility subtitle).
+std::wstring_view KindLabel(ClipboardKind kind) noexcept;
 ClipboardKind Classify(std::wstring_view text) noexcept;
 std::wstring NormalizePreview(std::wstring_view text);
 std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime);

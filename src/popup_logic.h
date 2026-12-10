@@ -50,6 +50,10 @@ std::size_t accessibleRowCount(bool listVisible, bool moreMenuOpen,
 // True when a result index falls inside the scroll window that is drawn on screen.
 bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
                          std::size_t visibleRows) noexcept;
+// True when the selected row has been wheel-scrolled out of the window
+// (selection independence is deliberate; callers cue it instead of acting).
+bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
+                        std::size_t visibleRows, std::size_t totalRows) noexcept;
 // Proportional list scroll thumb within a track of `trackHeightDip`: shown
 // only when rows overflow (`visibleRows < totalRows`), sized by the visible
 // fraction (minimum 8 DIP, as on the details pane) and placed by the clamped

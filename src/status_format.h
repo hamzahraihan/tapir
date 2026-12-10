@@ -33,4 +33,25 @@ std::wstring clearedUnpinned(std::size_t removed);
 std::wstring restoredEntry(std::wstring_view preview);
 std::wstring restoredCleared(std::size_t restored);
 
+// Pin-toggle confirmations, same quoted-preview truncation: `Pinned "…"`,
+// `Unpinned "…"`.
+std::wstring pinnedEntry(std::wstring_view preview);
+std::wstring unpinnedEntry(std::wstring_view preview);
+
+// Actions that used to be silent, now one short sentence each through the
+// same status line: Shift+Enter has no Apps-mode action, a pin was refused
+// because the pinned-size budget (ADR-0005) is full, a clipboard write was
+// refused, and Ctrl+Z had no deletion to undo.
+std::wstring_view shiftEnterUnavailableOnApps() noexcept;
+std::wstring_view pinSizeLimitReached() noexcept;
+std::wstring_view copyFailure() noexcept;
+std::wstring_view nothingToUndo() noexcept;
+
+// Copy confirmations (`Copied …`), naming what was copied with the same
+// quoted-preview truncation: a clipboard entry by its preview, an app by
+// its target path, and selected search-field text as typed.
+std::wstring copiedEntry(std::wstring_view preview);
+std::wstring copiedPath(std::wstring_view path);
+std::wstring copiedText(std::wstring_view text);
+
 }  // namespace tapir::status

@@ -74,4 +74,45 @@ std::wstring restoredCleared(std::size_t restored) {
     return countedSentence(L"Restored", restored, false);
 }
 
+std::wstring pinnedEntry(std::wstring_view preview) {
+    if (preview.empty()) return L"Pinned clipboard item";
+    return L"Pinned " + quotedPreview(preview);
+}
+
+std::wstring unpinnedEntry(std::wstring_view preview) {
+    if (preview.empty()) return L"Unpinned clipboard item";
+    return L"Unpinned " + quotedPreview(preview);
+}
+
+std::wstring_view shiftEnterUnavailableOnApps() noexcept {
+    return L"Shift+Enter is unavailable in Apps";
+}
+
+std::wstring_view pinSizeLimitReached() noexcept {
+    return L"Could not pin: pinned size limit reached";
+}
+
+std::wstring_view copyFailure() noexcept {
+    return L"Could not copy: another app is holding the clipboard";
+}
+
+std::wstring_view nothingToUndo() noexcept {
+    return L"Nothing to undo";
+}
+
+std::wstring copiedEntry(std::wstring_view preview) {
+    if (preview.empty()) return L"Copied clipboard item";
+    return L"Copied " + quotedPreview(preview);
+}
+
+std::wstring copiedPath(std::wstring_view path) {
+    if (path.empty()) return L"Copied path";
+    return L"Copied path " + quotedPreview(path);
+}
+
+std::wstring copiedText(std::wstring_view text) {
+    if (text.empty()) return L"Copied text";
+    return L"Copied " + quotedPreview(text);
+}
+
 }  // namespace tapir::status

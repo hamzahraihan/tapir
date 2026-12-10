@@ -87,6 +87,12 @@ bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
          resultIndex - scrollOffset < visibleRows;
 }
 
+bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
+                        std::size_t visibleRows, std::size_t totalRows) noexcept {
+  if (totalRows == 0 || visibleRows == 0) return false;
+  return !resultRowInViewport(selected, scrollOffset, visibleRows);
+}
+
 ScrollThumbGeometry listScrollThumb(std::size_t totalRows, std::size_t visibleRows,
                                     std::size_t scrollOffset,
                                     float trackHeightDip) noexcept {

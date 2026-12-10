@@ -243,6 +243,17 @@ std::wstring NormalizePreview(std::wstring_view text) {
   return preview;
 }
 
+std::wstring_view KindLabel(ClipboardKind kind) noexcept {
+  switch (kind) {
+    case ClipboardKind::Link: return L"Link";
+    case ClipboardKind::Code: return L"Code";
+    case ClipboardKind::Path: return L"Path";
+    case ClipboardKind::Image: return L"Image";
+    case ClipboardKind::Text: return L"Text";
+  }
+  return L"Text";
+}
+
 ClipboardKind Classify(std::wstring_view text) noexcept {
   if (text.empty()) return ClipboardKind::Text;
 

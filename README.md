@@ -82,7 +82,7 @@ Switching modes clears the query. In compact mode the list stays hidden until yo
 | `Up`, `Down` | Move the selection one row |
 | `PageUp`, `PageDown` | Move the selection one page |
 | `Enter` | Launch the selected app, or paste the selected clipboard entry |
-| `Shift+Enter` | In Clipboard, copy the entry without pasting. In Apps, does nothing |
+| `Shift+Enter` | In Clipboard, copy the entry without pasting. In Apps, explains it is unavailable |
 | `Ctrl+K` | Open or close the More actions menu for the selected item |
 | `Ctrl+P` | Pin or unpin the selected clipboard entry. Apps ignores this key |
 | `Delete` | Remove the selected clipboard entry. In Apps, delete forward in the text field |

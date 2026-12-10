@@ -36,6 +36,7 @@ using tapir::popup::pinMarkerLayout;
 using tapir::popup::resultRowAtY;
 using tapir::popup::resultRowHitTestAllowed;
 using tapir::popup::resultRowInViewport;
+using tapir::popup::selectionOffscreen;
 using tapir::popup::wheelScrollOffset;
 using tapir::popup::tryAcceptGhost;
 
@@ -354,6 +355,20 @@ TEST_CASE("list scroll thumb shows only on overflow, sized and placed proportion
     const auto tiny = listScrollThumb(10000, 8, 0, 384.0f);
     CHECK(tiny.show);
     CHECK(tiny.heightDip == doctest::Approx(8.0f));
+}
+
+TEST_CASE("selection offscreen only when the window scrolled past it") {
+    // 20 rows, 8 visible, selection parked at 0.
+    CHECK_FALSE(selectionOffscreen(0, 0, 8, 20));
+    CHECK_FALSE(selectionOffscreen(7, 0, 8, 20));
+    CHECK(selectionOffscreen(0, 3, 8, 20));
+    CHECK(selectionOffscreen(0, 12, 8, 20));
+    // Selection below the window.
+    CHECK(selectionOffscreen(19, 0, 8, 20));
+    CHECK_FALSE(selectionOffscreen(19, 12, 8, 20));
+    // Nothing to be offscreen from.
+    CHECK_FALSE(selectionOffscreen(0, 0, 8, 0));
+    CHECK_FALSE(selectionOffscreen(0, 0, 0, 20));
 }
 
 TEST_CASE("result row hit-testing accounts for inline section headers") {
