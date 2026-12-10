@@ -12,9 +12,12 @@ using tapir::status::copiedEntry;
 using tapir::status::copiedPath;
 using tapir::status::copiedText;
 using tapir::status::copyFailure;
+using tapir::status::cutText;
 using tapir::status::deletedEntry;
 using tapir::status::launchFailure;
+using tapir::status::nothingSelected;
 using tapir::status::nothingToUndo;
+using tapir::status::offscreenPrimaryLabel;
 using tapir::status::pasteFailure;
 using tapir::status::pinSizeLimitReached;
 using tapir::status::pinnedEntry;
@@ -107,10 +110,60 @@ TEST_CASE("pin and unpin confirmations name the entry like the other past-tense 
     CHECK(pinned.find(L'\n') == std::wstring::npos);
 }
 
+TEST_CASE("every failure sentence states the cause and a next action, within one clipped line") {
+    const std::vector<std::wstring_view> failures{
+        pasteFailure(Failure::InvalidTarget), pasteFailure(Failure::RestoreFailed),
+        pasteFailure(Failure::TimeoutBeforeWrite), pasteFailure(Failure::WriteFailed),
+        pasteFailure(Failure::KeysFailed),        launchFailure(),
+        pinSizeLimitReached(),                    copyFailure(),
+    };
+    for (const std::wstring_view text : failures) {
+        CAPTURE(text);
+        REQUIRE_FALSE(text.empty());
+        // The prescription rides on the same line (the bar clips beyond it):
+        // no sentence may outgrow the line it has to share with the hints.
+        CHECK(text.size() <= 90);
+        CHECK(text.find(L" \u2014 ") != std::wstring_view::npos);
+        CHECK(text.find(L'\n') == std::wstring_view::npos);
+    }
+    CHECK(pinSizeLimitReached() ==
+          L"Could not pin: pinned size limit reached \u2014 unpin an entry first");
+    CHECK(copyFailure() ==
+          L"Could not copy: another app is holding the clipboard \u2014 try again");
+    CHECK(nothingSelected() == L"Nothing selected");
+}
+
+TEST_CASE("a cut text is named by what was removed, truncated like the copy forms") {
+    CHECK(cutText(L"hello") == L"Cut \"hello\"");
+    CHECK(cutText(L"") == L"Cut text");
+
+    const std::wstring longText(100, L'd');
+    const std::wstring text = cutText(longText);
+    CHECK(text.size() == std::wstring(L"Cut \"").size() + 39 + 1 + 1);
+    CHECK(text.back() == L'"');
+    CHECK(text[text.size() - 2] == L'\u2026');
+    CHECK(text.find(L'\n') == std::wstring::npos);
+}
+
+TEST_CASE("the offscreen primary label names the item, capped so the bar cannot collide") {
+    CHECK(offscreenPrimaryLabel(L"Open", L"Google Chrome") ==
+          L" Open \"Google Chrome\" (offscreen)");
+    CHECK(offscreenPrimaryLabel(L"Paste", L"bravo two") == L" Paste \"bravo two\" (offscreen)");
+    CHECK(offscreenPrimaryLabel(L"Open", L"") == L" Open (offscreen)");
+
+    // Long names truncate at 24 chars (23 + ellipsis) inside the quotes.
+    const std::wstring longName(100, L'a');
+    const std::wstring label = offscreenPrimaryLabel(L"Open", longName);
+    CHECK(label == L" Open \"" + std::wstring(23, L'a') + L"\u2026\" (offscreen)");
+    CHECK(label.find(L'\n') == std::wstring::npos);
+}
+
 TEST_CASE("shift+enter on apps, the pin size limit, copy failure and dead undo each have a sentence") {
     CHECK(shiftEnterUnavailableOnApps() == L"Shift+Enter is unavailable in Apps");
-    CHECK(pinSizeLimitReached() == L"Could not pin: pinned size limit reached");
-    CHECK(copyFailure() == L"Could not copy: another app is holding the clipboard");
+    CHECK(pinSizeLimitReached() ==
+          L"Could not pin: pinned size limit reached \u2014 unpin an entry first");
+    CHECK(copyFailure() ==
+          L"Could not copy: another app is holding the clipboard \u2014 try again");
     CHECK(nothingToUndo() == L"Nothing to undo");
     for (const std::wstring_view text :
          {shiftEnterUnavailableOnApps(), pinSizeLimitReached(), copyFailure(), nothingToUndo()}) {

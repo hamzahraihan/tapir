@@ -173,6 +173,69 @@ TEST_CASE("effective muted clears WCAG AA on background and surface for every pr
     }
 }
 
+TEST_CASE("effective foreground clears corrected contrast on background, surface and details blend for every preset") {
+    // Every builtin foreground already clears 4.6:1 on all three surfaces
+    // (worst preset: 5.00:1 on surface), so correction must return it
+    // verbatim — checked byte-for-byte against the preset value.
+    int index = 0;
+    for (const auto& name : tapir::themes::builtinPresetNames()) {
+        for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+            CAPTURE(index);
+            const auto preset = tapir::themes::builtinPalette(name, mode);
+            REQUIRE(preset.has_value());
+
+            Settings::Theme theme;
+            theme.background = preset->background;
+            theme.foreground = preset->foreground;
+            theme.accent = preset->accent;
+            theme.muted = preset->muted;
+            theme.surface = preset->surface;
+            theme.selection = preset->selection;
+
+            const PaletteColors palette =
+                effectivePalette(theme, false, highContrastBlack());
+            CHECK(palette.foreground == theme.foreground);
+            CHECK(palette.selectionForeground == theme.foreground);
+            checkCorrectedReadable(palette.foreground, palette.background,
+                                   "preset foreground on background");
+            checkCorrectedReadable(palette.foreground, palette.surface,
+                                   "preset foreground on surface");
+            checkCorrectedReadable(palette.foreground,
+                                   blendOver(palette.surface, palette.background, 0.55),
+                                   "preset foreground on details-pane blend");
+            ++index;
+        }
+    }
+}
+
+TEST_CASE("an unreadable foreground is corrected toward the pole that first clears every surface") {
+    // Catppuccin-dark surfaces with the old shipped default muted as the
+    // foreground: fails on background (2.91:1), surface (2.58:1) and the
+    // details blend (2.73:1). Correction walks it toward white (the dark
+    // surfaces' pole) only as far as 4.6:1 demands.
+    Settings::Theme theme;
+    theme.background = rgb(0x2b, 0x2b, 0x2b);
+    theme.foreground = rgb(0x6c, 0x70, 0x88);
+    theme.accent = rgb(0xcb, 0xa6, 0xf7);
+    theme.muted = rgb(0xa6, 0xad, 0xc8);
+    theme.surface = rgb(0x31, 0x32, 0x44);
+    theme.selection = rgb(0x45, 0x47, 0x5a);
+    const Rgb detailsBlend = blendOver(theme.surface, theme.background, 0.55);
+    REQUIRE(contrastRatio(theme.foreground, theme.background) < kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, theme.surface) < kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, detailsBlend) < kCorrectedTextContrastRatio);
+
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+    CHECK(palette.foreground != theme.foreground);
+    CHECK(palette.selectionForeground == palette.foreground);
+    checkCorrectedReadable(palette.foreground, palette.background,
+                           "corrected foreground on background");
+    checkCorrectedReadable(palette.foreground, palette.surface,
+                           "corrected foreground on surface");
+    checkCorrectedReadable(palette.foreground, detailsBlend,
+                           "corrected foreground on details blend");
+}
+
 TEST_CASE("effective accent clears WCAG AA as text on every preset surface") {
     // Accent is drawn as text: matched characters and the active pill label
     // (background, and the 0.10-alpha selection fill over it on selected
@@ -348,6 +411,29 @@ TEST_CASE("ghost text sits between muted and foreground, status text is foregrou
     const double foregroundLuminance = relativeLuminance(palette.foreground);
     CHECK(ghostLuminance > mutedLuminance);
     CHECK(ghostLuminance < foregroundLuminance);
+    // Exactly a 0.65-muted / 0.35-foreground blend: dimmer than midway, so
+    // the ghost reads as completion rather than typed text.
+    CHECK(palette.ghostText == blendOver(palette.foreground, palette.muted, 0.35));
+}
+
+TEST_CASE("ghost text clears the corrected contrast floor on every preset") {
+    for (const auto& name : tapir::themes::builtinPresetNames()) {
+        for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+            const auto preset = tapir::themes::builtinPalette(name, mode);
+            REQUIRE(preset.has_value());
+            Settings::Theme theme;
+            theme.background = preset->background;
+            theme.foreground = preset->foreground;
+            theme.accent = preset->accent;
+            theme.muted = preset->muted;
+            theme.surface = preset->surface;
+            theme.selection = preset->selection;
+            const PaletteColors palette =
+                effectivePalette(theme, false, highContrastBlack());
+            CHECK(contrastRatio(palette.ghostText, palette.background) >=
+                  kCorrectedTextContrastRatio);
+        }
+    }
 }
 
 TEST_CASE("ghost and status tokens map consistently in high contrast") {

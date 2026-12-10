@@ -109,6 +109,36 @@ Rgb contrastSafeMutedOnSurfaces(Rgb foreground, std::span<const Rgb> backgrounds
     return foreground;
 }
 
+// Foreground text itself (rows, search text, details body): keep the
+// configured color verbatim when it already clears every surface it
+// renders on; otherwise walk it toward black and toward white in parallel
+// steps and take whichever pole's tint first clears all surfaces. If no
+// tint toward either pole can (surfaces at opposite luminance extremes),
+// fall back to the first gray that clears every surface — the same chain
+// as `contrastSafeMutedOnSurfaces` — else the strongest of black/white on
+// the primary surface.
+Rgb correctedForeground(Rgb foreground, std::span<const Rgb> backgrounds) noexcept {
+    if (passesTextContrast(foreground, backgrounds, kCorrectedTextContrastRatio))
+        return foreground;
+    constexpr int kSteps = 100;
+    for (int step = 1; step <= kSteps; ++step) {
+        const double weightForeground = 1.0 - static_cast<double>(step) / kSteps;
+        const Rgb towardBlack = blend(foreground, kBlack, weightForeground);
+        if (passesTextContrast(towardBlack, backgrounds, kCorrectedTextContrastRatio))
+            return towardBlack;
+        const Rgb towardWhite = blend(foreground, kWhite, weightForeground);
+        if (passesTextContrast(towardWhite, backgrounds, kCorrectedTextContrastRatio))
+            return towardWhite;
+    }
+    for (int value = 0; value <= 255; ++value) {
+        const auto gray = static_cast<std::uint8_t>(value);
+        const Rgb candidate{gray, gray, gray};
+        if (passesTextContrast(candidate, backgrounds, kCorrectedTextContrastRatio))
+            return candidate;
+    }
+    return contrastingBlackWhite(backgrounds[0]);
+}
+
 // Text colors derive from the foreground hue: keep the configured color
 // verbatim when it already reads on every surface it renders on, otherwise
 // walk it toward the foreground only as far as the corrected-target
@@ -159,6 +189,13 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         // scroll thumb graphic, so its spans stay unchanged.)
         const Rgb mutedSurfaces[]{palette.background, palette.surface,
                                   blend(palette.surface, palette.background, 0.55)};
+        // Foreground is corrected first, against the same surfaces: muted
+        // and accent then walk toward a foreground that itself reads
+        // everywhere they render, and selection/status text (both the
+        // foreground token) inherit the guarantee. Every builtin preset
+        // foreground already clears these spans and stays verbatim.
+        palette.foreground = correctedForeground(palette.foreground, mutedSurfaces);
+        palette.selectionForeground = palette.foreground;
         palette.muted =
             correctedTextColor(palette.foreground, mutedSurfaces, palette.muted);
         // Accent is text too: matched characters, the active pill label and
@@ -172,10 +209,12 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
                                    blend(palette.selection, palette.background, 0.05)};
         palette.accent =
             correctedTextColor(palette.foreground, accentSurfaces, palette.accent);
-        // Ghost completion reads as a midway step from the corrected muted
-        // toward the foreground; the status sentence is full-strength
-        // foreground. Both derive from the corrected tokens, never literals.
-        palette.ghostText = blend(palette.muted, palette.foreground, 0.5);
+        // Ghost completion reads as a step from the corrected muted toward
+        // the foreground (0.35 foreground share — clearly dimmer than typed
+        // text, still above the corrected floor on every preset); the status
+        // sentence is full-strength foreground. Both derive from the
+        // corrected tokens, never literals.
+        palette.ghostText = blend(palette.muted, palette.foreground, 0.65);
         palette.statusText = palette.foreground;
         return palette;
     }

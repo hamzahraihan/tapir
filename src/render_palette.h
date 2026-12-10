@@ -49,13 +49,16 @@ struct SystemPalette {
 // Resolve the effective renderer palette. With highContrast=false the configured
 // theme is returned with only the text colors corrected when they fail
 // `kCorrectedTextContrastRatio` (4.6:1, a margin over the 4.5:1 minimum for
-// the translucent backdrop tint) on the surfaces they render on (`muted` on
-// background/surface and on the 0.55-alpha details-pane blend of surface
-// over background; `accent`, also drawn as text, additionally on the
-// selection/hover fills over the background), walked toward the foreground
-// hue. With highContrast=true all colors come from the system palette;
-// `muted` is a contrast-safe derivative, never a faded blend, cleared
-// against both the window color and the button-face surface.
+// the translucent backdrop tint) on the surfaces they render on: the
+// foreground itself on background/surface and on the 0.55-alpha
+// details-pane blend of surface over background (walked toward whichever
+// of black/white first clears every span; verbatim when it already does),
+// then `muted` on the same spans and `accent` (also drawn as text)
+// additionally on the selection/hover fills over the background, walked
+// toward the (corrected) foreground hue. With highContrast=true all colors
+// come from the system palette; `muted` is a contrast-safe derivative,
+// never a faded blend, cleared against both the window color and the
+// button-face surface.
 PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
                                const SystemPalette& system) noexcept;
 

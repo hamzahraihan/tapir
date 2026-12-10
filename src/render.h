@@ -102,6 +102,14 @@ struct CommandBarView {
     // visible in the search row; empty otherwise.
     std::wstring_view completeKey;
     std::wstring_view completeLabel;
+    // Clipboard copy-only hint (right segment, between primary and Actions);
+    // empty in Apps mode, where Shift+Enter has no action.
+    std::wstring_view shiftEnterKey;
+    std::wstring_view shiftEnterLabel;
+    // Undo hint (left segment), present only while a deletion undo snapshot
+    // exists; empty otherwise.
+    std::wstring_view undoKey;
+    std::wstring_view undoLabel;
     bool showMore = true;
     bool showFilter = false;
     wchar_t filterGlyph = 0;
@@ -162,6 +170,9 @@ public:
         Microsoft::WRL::ComPtr<ID2D1RenderTarget> target, const Settings& settings);
 
     void draw(const PaletteView& view);
+    // Mode (0=Apps, 1=Clipboard) whose search-row pill contains the DIP
+    // point, or -1. Rects are those of the most recent draw.
+    int modePillAt(float xDip, float yDip) const;
     void setTarget(Microsoft::WRL::ComPtr<ID2D1RenderTarget> target);
     void applySettings(const Settings& settings);
     void clearTextCache() noexcept;

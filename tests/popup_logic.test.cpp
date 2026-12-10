@@ -37,6 +37,7 @@ using tapir::popup::resultRowAtY;
 using tapir::popup::resultRowHitTestAllowed;
 using tapir::popup::resultRowInViewport;
 using tapir::popup::selectionOffscreen;
+using tapir::popup::modePillAt;
 using tapir::popup::wheelScrollOffset;
 using tapir::popup::tryAcceptGhost;
 
@@ -292,6 +293,16 @@ TEST_CASE("more-menu hit-testing maps menu geometry to action rows") {
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 0, search, row), -1);
 }
 
+TEST_CASE("more-menu hit-testing matches the drawn card width at narrow widths") {
+    // Drawn width is min(260, listWidth - 32): at listWidth 200 the card
+    // spans x=16..184 and rows end at 180. A point at 190 is outside the
+    // drawn card and must hit nothing (the old width-16 formula hit row 0).
+    constexpr float search = 62.0f;
+    constexpr float row = 36.0f;
+    CHECK_EQ(moreMenuRowAtPoint(190.0f, search + 14.0f, 200.0f, 4, search, row), -1);
+    CHECK_EQ(moreMenuRowAtPoint(170.0f, search + 14.0f, 200.0f, 4, search, row), 0);
+}
+
 TEST_CASE("more-menu hit-testing skips the item-naming header band") {
     constexpr float search = 62.0f;
     constexpr float row = 36.0f;
@@ -369,6 +380,20 @@ TEST_CASE("selection offscreen only when the window scrolled past it") {
     // Nothing to be offscreen from.
     CHECK_FALSE(selectionOffscreen(0, 0, 8, 0));
     CHECK_FALSE(selectionOffscreen(0, 0, 0, 20));
+}
+
+TEST_CASE("mode pill hit-testing maps the search-row pill band to modes") {
+    const std::array<tapir::popup::ModePillHit, 2> pills{{
+        {500.0f, 44.0f, 0}, // Apps (active)
+        {552.0f, 64.0f, 1}, // Clipboard (inactive)
+    }};
+    const float top = 19.0f;
+    const float height = 24.0f;
+    CHECK_EQ(modePillAt(520.0f, 30.0f, top, height, pills), 0);
+    CHECK_EQ(modePillAt(580.0f, 30.0f, top, height, pills), 1);
+    CHECK_EQ(modePillAt(548.0f, 30.0f, top, height, pills), -1);
+    CHECK_EQ(modePillAt(580.0f, 10.0f, top, height, pills), -1);
+    CHECK_EQ(modePillAt(580.0f, 30.0f, top, height, {}), -1);
 }
 
 TEST_CASE("result row hit-testing accounts for inline section headers") {

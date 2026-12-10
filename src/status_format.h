@@ -38,20 +38,36 @@ std::wstring restoredCleared(std::size_t restored);
 std::wstring pinnedEntry(std::wstring_view preview);
 std::wstring unpinnedEntry(std::wstring_view preview);
 
+// Primary-action label while the selection is wheel-scrolled offscreen:
+// leading space per the label convention, e.g. ` Open "Google Chrome"
+// (offscreen)`. The name truncates at 24 chars; in the triple state
+// (clipboard + offscreen + undo snapshot) assembly additionally suppresses
+// the Shift+Enter cap so the named block stays clear of the left segment
+// and leaves room for the status sentence at 680 DIP.
+std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view name);
+
 // Actions that used to be silent, now one short sentence each through the
 // same status line: Shift+Enter has no Apps-mode action, a pin was refused
 // because the pinned-size budget (ADR-0005) is full, a clipboard write was
-// refused, and Ctrl+Z had no deletion to undo.
+// refused, and Ctrl+Z had no deletion to undo. Every failure sentence
+// states the cause and appends the next action after an em dash, kept
+// within the one line the command bar can show. `nothingSelected` covers a
+// menu action invoked with no row selected.
 std::wstring_view shiftEnterUnavailableOnApps() noexcept;
 std::wstring_view pinSizeLimitReached() noexcept;
 std::wstring_view copyFailure() noexcept;
 std::wstring_view nothingToUndo() noexcept;
+std::wstring_view nothingSelected() noexcept;
 
 // Copy confirmations (`Copied …`), naming what was copied with the same
 // quoted-preview truncation: a clipboard entry by its preview, an app by
-// its target path, and selected search-field text as typed.
+// its target path, and selected search-field text as typed. `cutText` is
+// the Ctrl+X counterpart (`Cut …`): it names the removed search text and
+// carries no undo hint — a cut bypasses the history undo snapshot and is
+// not restorable.
 std::wstring copiedEntry(std::wstring_view preview);
 std::wstring copiedPath(std::wstring_view path);
 std::wstring copiedText(std::wstring_view text);
+std::wstring cutText(std::wstring_view text);
 
 }  // namespace tapir::status

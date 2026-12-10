@@ -93,6 +93,8 @@ class History {
   // Returns how many entries were restored (0 when there is nothing to
   // undo) and, when non-zero, the entries_ index of the first one restored.
   std::size_t UndoRemove(std::size_t& restoredCount, std::size_t& firstIndex);
+  // True while UndoRemove would restore something (session-only snapshot).
+  bool HasUndoSnapshot() const noexcept { return !undoSnapshot_.empty(); }
   void Load(const history::Records& records);
   history::Records ToRecords() const;
 

@@ -93,6 +93,15 @@ bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
   return !resultRowInViewport(selected, scrollOffset, visibleRows);
 }
 
+int modePillAt(float xDip, float yDip, float pillTopDip, float pillHeightDip,
+               std::span<const ModePillHit> pills) noexcept {
+  if (yDip < pillTopDip || yDip >= pillTopDip + pillHeightDip) return -1;
+  for (const ModePillHit& pill : pills) {
+    if (xDip >= pill.left && xDip < pill.left + pill.width) return pill.mode;
+  }
+  return -1;
+}
+
 ScrollThumbGeometry listScrollThumb(std::size_t totalRows, std::size_t visibleRows,
                                     std::size_t scrollOffset,
                                     float trackHeightDip) noexcept {
@@ -145,7 +154,7 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   constexpr float kMenuTopGapDip = 8.0f;
   constexpr float kMenuRowPaddingDip = 6.0f;
   constexpr float kMenuMaxWidthDip = 260.0f;
-  constexpr float kMenuCardSidePaddingDip = 16.0f;
+  constexpr float kMenuCardSidePaddingDip = 32.0f;
   constexpr float kMenuRowInsetDip = 4.0f;
   constexpr float kMenuRowBottomInsetDip = 2.0f;
   if (rowCount == 0 || rowCount > 8) return -1;

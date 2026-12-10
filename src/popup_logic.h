@@ -54,6 +54,17 @@ bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
 // (selection independence is deliberate; callers cue it instead of acting).
 bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
                         std::size_t visibleRows, std::size_t totalRows) noexcept;
+// One mode pill's hit rect (DIPs, search-row band) and the mode it selects
+// (0 = Apps, 1 = Clipboard).
+struct ModePillHit {
+    float left = 0.0f;
+    float width = 0.0f;
+    int mode = -1;
+};
+// Mode whose pill contains the point, or -1. Points outside the pill band
+// (top/height) hit nothing.
+int modePillAt(float xDip, float yDip, float pillTopDip, float pillHeightDip,
+               std::span<const ModePillHit> pills) noexcept;
 // Proportional list scroll thumb within a track of `trackHeightDip`: shown
 // only when rows overflow (`visibleRows < totalRows`), sized by the visible
 // fraction (minimum 8 DIP, as on the details pane) and placed by the clamped

@@ -4,6 +4,7 @@
 #include "util/text_layout_cache.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cwctype>
 #include <optional>
@@ -123,6 +124,12 @@ struct Painter::Impl {
     ComPtr<IDWriteTextFormat> detailsMonoFormat;
     tapir::util::BoundedTextLayoutCache<CachedLayout> layoutCache;
     CachedLayout scratchLayout;
+    // Mode-pill hit rects from the most recent search-row draw (DIPs);
+    // empty while the menu's Actions pill is shown.
+    std::array<popup::ModePillHit, 2> modePills{};
+    std::size_t modePillCount = 0;
+    float modePillTopDip = 0.0f;
+    float modePillHeightDip = 0.0f;
 };
 
 namespace {
@@ -531,8 +538,16 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
 
     float x = width - 16.0f * scale - slotW;
+    const float pillTop = (height - 24.0f * scale) * 0.5f;
+    // Remember the mode pills' rects for click-to-switch hit-testing. Only
+    // the Apps/Clipboard pill pair is clickable; the menu's Actions pill
+    // (inactive empty) stores nothing.
+    p.modePillCount = 0;
+    p.modePillTopDip = pillTop / scale;
+    p.modePillHeightDip = 24.0f;
+    const bool modePillsShown =
+        (active == L"Apps" || active == L"Clipboard") && !inactive.empty();
     if (!active.empty()) {
-        const float pillTop = (height - 24.0f * scale) * 0.5f;
         const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + activeW,
                                              pillTop + 24.0f * scale);
         ID2D1Brush* pillTextBrush =
@@ -541,9 +556,17 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush, active,
                           x + 8.0f * scale, pillTop, activeW - 16.0f * scale,
                           24.0f * scale, false);
+        if (modePillsShown) {
+            p.modePills[p.modePillCount++] = {x / scale, activeW / scale,
+                                              static_cast<int>(view.activeModeIndex)};
+        }
         x += activeW;
     }
     if (!inactive.empty()) {
+        if (modePillsShown) {
+            p.modePills[p.modePillCount++] = {x / scale, inactiveW / scale,
+                                              1 - static_cast<int>(view.activeModeIndex)};
+        }
         drawSegmentCustom(p, p.labelFormat.Get(), p.muted.Get(), inactive,
                           x + 6.0f * scale, 0.0f, inactiveW - 12.0f * scale,
                           height, false);
@@ -848,9 +871,34 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
     const std::wstring_view text = trimLeading(label);
     if (text.empty()) return;
     const float labelW = textWidth(p, tapir::util::TextFormatId::label, text,
-                                    120.0f * scale, height);
+                                    300.0f * scale, height);
     drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), text,
                  x + capW + 6.0f * scale, capY, labelW + scale, 22.0f * scale);
+}
+
+// Longest prefix of `text` (plus an ellipsis) that fits `maxW` at this
+// format, or the text unchanged when it fits. DirectWrite trimming does
+// not engage under NO_WRAP, so the status sentence ellipsizes manually
+// instead of hard-clipping mid-word.
+std::wstring fitToWidth(Impl& p, tapir::util::TextFormatId id, std::wstring_view text,
+                        float maxW, float h) {
+    const float wide = 10000.0f;
+    if (textWidth(p, id, text, wide, h) <= maxW) return std::wstring(text);
+    std::size_t lo = 0;
+    std::size_t hi = text.size();
+    while (lo < hi) {
+        const std::size_t mid = lo + (hi - lo + 1) / 2;
+        std::wstring probe(text.substr(0, mid));
+        probe.push_back(L'\u2026');
+        if (textWidth(p, id, probe, wide, h) <= maxW) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    std::wstring fitted(text.substr(0, lo));
+    fitted.push_back(L'\u2026');
+    return fitted;
 }
 
 void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status,
@@ -868,7 +916,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         const float capW = textWidth(p, tapir::util::TextFormatId::key, key,
                                       160.0f * scale, 22.0f * scale) + 12.0f * scale;
         const float labelW = textWidth(p, tapir::util::TextFormatId::label,
-                                        trimLeading(label), 120.0f * scale, height);
+                                        trimLeading(label), 300.0f * scale, height);
         return capW + 6.0f * scale + labelW;
     };
 
@@ -883,6 +931,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         drawActionBlock(p, bar.pinKey, bar.pinLabel, left, capY, height, scale);
         left += blockWidth(bar.pinKey, bar.pinLabel) + 12.0f * scale;
     }
+    // Undo hint, present only while a deletion snapshot exists.
+    if (!bar.undoKey.empty()) {
+        drawActionBlock(p, bar.undoKey, bar.undoLabel, left, capY, height, scale);
+        left += blockWidth(bar.undoKey, bar.undoLabel) + 12.0f * scale;
+    }
     // Ghost-completion hint, only present while the ghost itself is on screen.
     if (!bar.completeKey.empty()) {
         drawActionBlock(p, bar.completeKey, bar.completeLabel, left, capY, height, scale);
@@ -893,6 +946,12 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     if (bar.showMore && !bar.moreKey.empty()) {
         x -= blockWidth(bar.moreKey, bar.moreLabel);
         drawActionBlock(p, bar.moreKey, bar.moreLabel, x, capY, height, scale);
+        x -= 12.0f * scale;
+    }
+    // Copy-only hint between the primary action and Actions (Clipboard).
+    if (!bar.shiftEnterKey.empty()) {
+        x -= blockWidth(bar.shiftEnterKey, bar.shiftEnterLabel);
+        drawActionBlock(p, bar.shiftEnterKey, bar.shiftEnterLabel, x, capY, height, scale);
         x -= 12.0f * scale;
     }
     if (!bar.primaryKey.empty()) {
@@ -907,7 +966,9 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     if (!status.empty()) {
         const float available = x - 12.0f * scale - left;
         if (available > 0.0f) {
-            drawSegment(p, tapir::util::TextFormatId::label, p.statusText.Get(), status,
+            const std::wstring shown = fitToWidth(
+                p, tapir::util::TextFormatId::label, status, available, height);
+            drawSegment(p, tapir::util::TextFormatId::label, p.statusText.Get(), shown,
                          left, y, available, height);
         }
     }
@@ -956,6 +1017,13 @@ std::optional<Painter> Painter::create(ComPtr<ID2D1RenderTarget> target,
     if (!recreateBrushes(*impl) || !createFormats(*impl)) return std::nullopt;
 
     return Painter(std::move(impl));
+}
+
+int Painter::modePillAt(float xDip, float yDip) const {
+    if (!impl_) return -1;
+    return popup::modePillAt(xDip, yDip, impl_->modePillTopDip, impl_->modePillHeightDip,
+                             std::span<const popup::ModePillHit>(
+                                 impl_->modePills.data(), impl_->modePillCount));
 }
 
 void Painter::setTarget(ComPtr<ID2D1RenderTarget> target) {

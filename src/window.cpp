@@ -650,6 +650,21 @@ void draw(AppState& app) {
         !app.moreMenuOpen && !view.showEmptyState && app.resultCount > 0 &&
         popup::selectionOffscreen(app.selected, app.scrollOffset,
                                   app::visibleRowCount(app), app.resultCount);
+    const std::wstring_view selectedName = [&]() -> std::wstring_view {
+        if (app.selected >= app.resultCount) return {};
+        if (app.appsMode) {
+            const index::App* found = app::appAtResult(app, app.selected);
+            return found != nullptr ? std::wstring_view(found->name) : std::wstring_view{};
+        }
+        if (app.clipboard != nullptr && app.selected < app.results.size()) {
+            return app.clipboard->PreviewAt(app.results[app.selected].index);
+        }
+        return {};
+    }();
+    const std::wstring offscreenLabel =
+        selectionOffscreen
+            ? status::offscreenPrimaryLabel(app.appsMode ? L"Open" : L"Paste", selectedName)
+            : std::wstring{};
     // While the menu is open the command bar stays below the card and the
     // primary hint becomes the way out (Esc closes the menu). In the empty
     // state the primary slot carries the recovery key instead: Esc clears
@@ -661,8 +676,7 @@ void draw(AppState& app) {
             ? (app.text.value().empty() ? L" Close" : L" Clear search")
             : (app.moreMenuOpen ? L" Close"
                                 : (selectionOffscreen
-                                       ? (app.appsMode ? L" Open (offscreen)"
-                                                       : L" Paste (offscreen)")
+                                       ? std::wstring_view(offscreenLabel)
                                        : (app.appsMode ? L" Open" : L" Paste")));
     view.commands.moreKey = (view.showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+K";
     view.commands.moreLabel = (view.showEmptyState || app.moreMenuOpen) ? L"" : L" Actions";
@@ -673,6 +687,32 @@ void draw(AppState& app) {
     view.commands.deleteLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L" Delete";
     view.commands.pinKey = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
     view.commands.pinLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L" Pin";
+    // Shift+Enter copies without pasting in Clipboard mode; in Apps it has
+    // no action (only the explanatory sentence), so no cap there. The undo
+    // cap lives exactly as long as its snapshot does — including the empty
+    // state right after a clear-all.
+    // Suppressed while the named offscreen primary label is shown: at
+    // 680 DIP the triple state (left Del/Pin/Undo caps + named primary +
+    // this cap + Actions) would overdraw and squeeze the status sentence
+    // out. The named label takes precedence.
+    view.commands.shiftEnterKey =
+        (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
+            ? L"Shift+Enter"
+            : L"";
+    view.commands.shiftEnterLabel =
+        (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
+            ? L" Copy"
+            : L"";
+    view.commands.undoKey =
+        (!app.appsMode && !app.moreMenuOpen && app.clipboard != nullptr &&
+         app.clipboard->HasUndoSnapshot())
+            ? L"Ctrl+Z"
+            : L"";
+    view.commands.undoLabel =
+        (!app.appsMode && !app.moreMenuOpen && app.clipboard != nullptr &&
+         app.clipboard->HasUndoSnapshot())
+            ? L" Undo"
+            : L"";
     // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
     // is always empty and this hint never appears there.
     const bool ghostOnScreen =
@@ -694,8 +734,13 @@ void draw(AppState& app) {
 // is the sentence the command bar shows. One line at a time: a new failure
 // replaces the old one instead of stacking.
 void setStatus(AppState& app, std::wstring_view text) {
-    if (text.empty() || app.statusText == text) return;
-    app.statusText.assign(text);
+    if (text.empty()) return;
+    // A repeated identical sentence is not a no-op: it stays on screen
+    // until a typed character, mode switch or hide clears it, so dropping
+    // the repeat would leave that keypress with no fresh repaint and no
+    // accessibility re-announcement. Only the store is skipped when the
+    // text is unchanged; the notify + draw below still run.
+    if (app.statusText != text) app.statusText.assign(text);
     if (app.popup == nullptr || !app.visible) return;
     // MSAA clients read the sentence as the client object's description; the
     // event is what tells an assistive client to read it again.
@@ -2990,6 +3035,17 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
         return;
     }
     const index::App* selected = app.appsMode ? app::appAtResult(app, app.selected) : nullptr;
+    // The menu opens even with no row selected (Ctrl+K in the empty state);
+    // invoking an action then says so once here instead of silently doing
+    // nothing in whichever branch happens to guard on a null selection.
+    const bool noSelection =
+        app.appsMode ? selected == nullptr
+                     : app.selected >= app.resultCount || app.clipboard == nullptr ||
+                           app.clipboard->EntryAt(app.results[app.selected].index) == nullptr;
+    if (noSelection) {
+        setStatus(app, status::nothingSelected());
+        return;
+    }
     switch (action) {
     case popup::MoreAction::Open:
         openSelected(app);
@@ -3048,6 +3104,17 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
         deleteSelected(app);
         break;
     }
+}
+
+// Mode switch shared by Tab and mode-pill clicks: closes the menu, clears
+// the status sentence and the query, then flips the mode. No-op when the
+// requested mode is already active (active-pill clicks).
+void switchMode(AppState& app, bool toApps) {
+    if (app.appsMode == toApps) return;
+    closeMoreMenu(app, /*notifyFocus=*/false);
+    clearStatus(app);
+    app.appsMode = toApps;
+    app.text.clear();
 }
 
 bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
@@ -3214,8 +3281,15 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         break;
     case 'X':
         if (ctrl) {
-            copyToClipboard(hwnd, app.text.selectedText());
-            app.text.replace(L"");
+            const std::wstring text = app.text.selectedText();
+            if (copyToClipboard(hwnd, text)) {
+                // A cut removes search-field text only: it never enters the
+                // clipboard-history undo snapshot, so no Ctrl+Z hint is owed.
+                app.text.replace(L"");
+                if (!text.empty()) setStatus(app, status::cutText(text));
+            } else {
+                setStatus(app, status::copyFailure());
+            }
         } else return false;
         break;
     case 'V':
@@ -3223,10 +3297,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         else return false;
         break;
     case VK_TAB:
-        closeMoreMenu(app, /*notifyFocus=*/false);
-        clearStatus(app);
-        app.appsMode = !app.appsMode;
-        app.text.clear();
+        switchMode(app, !app.appsMode);
         // dispatchEditing emits NAMECHANGE + FOCUS after draw.
         break;
     case VK_RETURN:
@@ -3367,6 +3438,18 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float scale = static_cast<float>(app->dpi) / 96.0f;
             const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
             const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
+            // Inactive mode pill click switches mode (mirrors Tab); the
+            // active pill is a no-op and falls through to focus handling.
+            if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
+                const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
+                if (pillMode >= 0 && (pillMode == 0) != app->appsMode) {
+                    switchMode(*app, pillMode == 0);
+                    onContentChanged(*app);
+                    notifyAccessibleEvent(*app, EVENT_OBJECT_NAMECHANGE, kRootChildSearch);
+                    notifyAccessibleFocus(*app);
+                    return 0;
+                }
+            }
             if (app->moreMenuOpen) {
                 const details_layout::Widths widths = popupWidths(*app);
                 const int menuRow = popup::moreMenuRowAtPoint(

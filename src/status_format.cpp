@@ -5,16 +5,16 @@ namespace tapir::status {
 std::wstring_view pasteFailure(paste::Failure failure) noexcept {
     switch (failure) {
     case paste::Failure::InvalidTarget:
-        return L"Could not paste: the previous window went away";
+        return L"Could not paste: the previous window went away \u2014 reopen it and try again";
     case paste::Failure::RestoreFailed:
-        return L"Could not paste: Windows did not give focus back to that window";
+        return L"Could not paste: Windows did not give focus back to that window \u2014 try again";
     case paste::Failure::TimeoutBeforeWrite:
     case paste::Failure::TimeoutBeforeKeys:
-        return L"Could not paste: that window did not take focus";
+        return L"Could not paste: that window did not take focus \u2014 try again";
     case paste::Failure::WriteFailed:
-        return L"Could not paste: another app is holding the clipboard";
+        return L"Could not paste: another app is holding the clipboard \u2014 close it and try again";
     case paste::Failure::KeysFailed:
-        return L"Could not paste: the keypress could not be sent";
+        return L"Could not paste: the keypress could not be sent \u2014 try again";
     case paste::Failure::None:
         break;
     }
@@ -22,19 +22,18 @@ std::wstring_view pasteFailure(paste::Failure failure) noexcept {
 }
 
 std::wstring_view launchFailure() noexcept {
-    return L"Could not open the app: Windows refused the launch";
+    return L"Could not open the app: Windows refused the launch \u2014 try again";
 }
 
 namespace {
 
 // One short line: the status text is stored, so a long entry must not be
 // copied into it whole. The bar clips with an ellipsis beyond this too.
-std::wstring quotedPreview(std::wstring_view preview) {
-    constexpr std::size_t kMaxPreviewChars = 40;
+std::wstring quotedPreview(std::wstring_view preview, std::size_t maxChars = 40) {
     std::wstring_view shown = preview;
     bool truncated = false;
-    if (preview.size() > kMaxPreviewChars) {
-        shown = preview.substr(0, kMaxPreviewChars - 1);
+    if (preview.size() > maxChars) {
+        shown = preview.substr(0, maxChars - 1);
         truncated = true;
     }
     std::wstring text = L"\"";
@@ -84,16 +83,32 @@ std::wstring unpinnedEntry(std::wstring_view preview) {
     return L"Unpinned " + quotedPreview(preview);
 }
 
+std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view name) {
+    constexpr std::size_t kMaxNameChars = 24;
+    std::wstring label = L" ";
+    label.append(verb);
+    if (!name.empty()) {
+        label.push_back(L' ');
+        label.append(quotedPreview(name, kMaxNameChars));
+    }
+    label.append(L" (offscreen)");
+    return label;
+}
+
 std::wstring_view shiftEnterUnavailableOnApps() noexcept {
     return L"Shift+Enter is unavailable in Apps";
 }
 
 std::wstring_view pinSizeLimitReached() noexcept {
-    return L"Could not pin: pinned size limit reached";
+    return L"Could not pin: pinned size limit reached \u2014 unpin an entry first";
 }
 
 std::wstring_view copyFailure() noexcept {
-    return L"Could not copy: another app is holding the clipboard";
+    return L"Could not copy: another app is holding the clipboard \u2014 try again";
+}
+
+std::wstring_view nothingSelected() noexcept {
+    return L"Nothing selected";
 }
 
 std::wstring_view nothingToUndo() noexcept {
@@ -113,6 +128,11 @@ std::wstring copiedPath(std::wstring_view path) {
 std::wstring copiedText(std::wstring_view text) {
     if (text.empty()) return L"Copied text";
     return L"Copied " + quotedPreview(text);
+}
+
+std::wstring cutText(std::wstring_view text) {
+    if (text.empty()) return L"Cut text";
+    return L"Cut " + quotedPreview(text);
 }
 
 }  // namespace tapir::status
