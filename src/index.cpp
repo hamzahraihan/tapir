@@ -724,11 +724,11 @@ Index::LaunchResult Index::Launch(const App& app, HWND owner) {
     HRESULT hr = ::CoCreateInstance(
         CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER,
         IID_PPV_ARGS(manager.GetAddressOf()));
-    if (FAILED(hr)) return {false, L"activation manager unavailable: " + reasonText(static_cast<DWORD>(hr))};
+    if (FAILED(hr)) return {false, L"activation manager unavailable: " + reasonText(static_cast<DWORD>(hr)), static_cast<std::uint32_t>(hr)};
     DWORD processId = 0;
     hr = manager->ActivateApplication(
         app.aumid.c_str(), app.arguments.c_str(), AO_NONE, &processId);
-    if (FAILED(hr)) return {false, L"activation refused: " + reasonText(static_cast<DWORD>(hr))};
+    if (FAILED(hr)) return {false, L"activation refused: " + reasonText(static_cast<DWORD>(hr)), static_cast<std::uint32_t>(hr)};
     return {true, {}};
   }
 
@@ -741,7 +741,10 @@ Index::LaunchResult Index::Launch(const App& app, HWND owner) {
   info.lpDirectory =
       app.workingDirectory.empty() ? nullptr : app.workingDirectory.c_str();
   info.nShow = SW_SHOWNORMAL;
-  if (::ShellExecuteExW(&info) == FALSE) return {false, reasonText(::GetLastError())};
+  if (::ShellExecuteExW(&info) == FALSE) {
+    const DWORD code = ::GetLastError();
+    return {false, reasonText(code), code};
+  }
   return {true, {}};
 }
 

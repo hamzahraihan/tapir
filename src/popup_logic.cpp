@@ -9,7 +9,8 @@
 
 namespace tapir::popup {
 
-std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp) noexcept {
+std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
+                                         bool hasSelection) noexcept {
   static constexpr MoreItem kApps[]{
       {MoreAction::Open, L"Open"},
       {MoreAction::RunAsAdmin, L"Run as administrator"},
@@ -29,15 +30,25 @@ std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp) noexcept 
       {MoreAction::ClearAllUnpinned, L"Delete all unpinned"},
       {MoreAction::ToggleDetails, L"Toggle details"},
   };
-  if (!appsMode) return kClipboard;
+  // Context actions act on the history/pane, not on a selected row, so
+  // they remain with no selection; every apps action is row-dependent.
+  static constexpr MoreItem kClipboardContext[]{
+      {MoreAction::ClearAllUnpinned, L"Delete all unpinned"},
+      {MoreAction::ToggleDetails, L"Toggle details"},
+  };
+  if (!appsMode) {
+    if (hasSelection) return kClipboard;
+    return kClipboardContext;
+  }
+  if (!hasSelection) return std::span<const MoreItem>{};
   if (packagedApp) return kPackagedApps;
   return kApps;
 }
 
-std::size_t filterMoreActions(bool appsMode, bool packagedApp,
+std::size_t filterMoreActions(bool appsMode, bool packagedApp, bool hasSelection,
                               std::wstring_view query,
                               std::span<MoreItem> out) noexcept {
-  const auto items = moreActions(appsMode, packagedApp);
+  const auto items = moreActions(appsMode, packagedApp, hasSelection);
   std::size_t written = 0;
   for (const MoreItem& item : items) {
     if (written == out.size()) break;
@@ -72,8 +83,47 @@ int pageClampedIndex(int current, int delta, std::size_t count) noexcept {
     return static_cast<int>(next);
 }
 
+bool selectionAnnounceable(std::size_t selected, std::size_t scrollOffset,
+                           std::size_t visibleCount) noexcept {
+    return selected >= scrollOffset && selected - scrollOffset < visibleCount;
+}
+
+bool menuNamesItem(bool menuOpen, bool hasSelection) noexcept {
+    return menuOpen && hasSelection;
+}
+
+int detailsEntryIndex(std::size_t selected, std::size_t totalCount) noexcept {
+    return selected < totalCount ? static_cast<int>(selected) : -1;
+}
+
+bool queryChangedByEdit(std::wstring_view before, std::wstring_view now) noexcept {
+    return before != now;
+}
+
+int slideVisibleRow(std::size_t selected, std::size_t scrollOffset) noexcept {
+    return selected >= scrollOffset ? static_cast<int>(selected - scrollOffset) : -1;
+}
+
+namespace {
+float scaledHeightDip(float baseDip, float textScale) noexcept {
+    return std::round(baseDip * textScale);
+}
+} // namespace
+
+float searchRowHeightDip(float textScale) noexcept {
+    return scaledHeightDip(62.0f, textScale);
+}
+
+float resultRowHeightDip(float textScale) noexcept {
+    return scaledHeightDip(48.0f, textScale);
+}
+
+float commandBarHeightDip(float textScale) noexcept {
+    return scaledHeightDip(40.0f, textScale);
+}
+
 std::wstring cappedFullText(std::wstring_view text) {
-    constexpr std::size_t kMaxChars = 512;
+    constexpr std::size_t kMaxChars = 4096;
     if (text.size() <= kMaxChars) return std::wstring(text);
     std::wstring capped(text.substr(0, kMaxChars));
     capped.push_back(L'\u2026');
@@ -154,8 +204,57 @@ bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
   return !resultRowInViewport(selected, scrollOffset, visibleRows);
 }
 
-bool showUndoHint(bool hasSnapshot, bool statusPresent) noexcept {
-  return hasSnapshot && !statusPresent;
+bool showUndoHint(bool hasSnapshot) noexcept {
+  return hasSnapshot;
+}
+
+bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
+                     bool funnelLabelShown,
+                     std::span<const BarCapText> leftCaps,
+                     std::span<const BarCapText> rightCaps,
+                     std::wstring_view status) noexcept {
+  // Per-character estimates (DIP at textScale 1) for the key-cap (11pt),
+  // label (11pt) and status (12pt semibold) tiers, taken from DirectWrite
+  // measurements of the same strings in the same formats (Segoe UI):
+  // keys measured 4.96–5.38 DIP/char, labels mostly 5.0–5.3 (short
+  // wide-initial words up to 6.7), the 51-char delete sentence 5.82/char.
+  constexpr float kKeyCharDip = 5.15f;
+  constexpr float kLabelCharDip = 5.35f;
+  constexpr float kStatusCharDip = 5.82f;
+  const auto blockW = [&](const BarCapText& cap) {
+    const float keyW =
+        static_cast<float>(cap.key.size()) * kKeyCharDip * textScale + 12.0f;
+    std::wstring_view label = cap.label;
+    if (!label.empty() && label.front() == L' ') label.remove_prefix(1);
+    const float labelW = static_cast<float>(label.size()) * kLabelCharDip * textScale;
+    return keyW + 6.0f + labelW;
+  };
+  float total = 16.0f; // left margin
+  if (funnelShown) {
+    total += 24.0f;
+    if (funnelLabelShown) {
+      // The literal "filter" measured 22.1 DIP at 11pt (lowercase, narrow).
+      total += 22.1f * textScale + 8.0f;
+    }
+  }
+  for (const BarCapText& cap : leftCaps) total += blockW(cap) + 12.0f;
+  total += static_cast<float>(status.size()) * kStatusCharDip * textScale;
+  total += 12.0f; // gap before the right segment
+  for (std::size_t i = 0; i < rightCaps.size(); ++i) {
+    total += blockW(rightCaps[i]);
+    if (i + 1 < rightCaps.size()) total += 12.0f;
+  }
+  total += 16.0f; // right margin
+  if (total <= listWidthDip || status.empty()) return total > listWidthDip;
+  // Mirror the renderer's measured precedence net: with a sentence
+  // showing, Pin yields first, then Del; wrap only if still overflowing.
+  for (const int rank : {1, 2}) {
+    for (const BarCapText& cap : leftCaps) {
+      if (cap.yieldRank == rank) total -= blockW(cap) + 12.0f;
+    }
+    if (total <= listWidthDip) return false;
+  }
+  return true;
 }
 
 int modePillAt(float xDip, float yDip, float pillTopDip, float pillHeightDip,

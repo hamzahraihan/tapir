@@ -20,6 +20,10 @@ std::wstring pasteFailure(paste::Failure failure);
 // ShellExecuteEx refused, or the launch target went away between index and
 // click. Deliberately vague: the reason is in the log as the Win32 error.
 std::wstring launchFailure();
+// Per-cause launch failures (the detailed reason stays in the log):
+// the target is gone (file-not-found family) vs the shell refused it.
+std::wstring launchFailureGone();
+std::wstring launchFailureRefused();
 
 // Past-tense confirmation for a clipboard removal, shown through the same
 // status line as the failures above. `deletedEntry` names the removed entry

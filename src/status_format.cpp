@@ -41,6 +41,16 @@ std::wstring launchFailure() {
         L"Could not open the app: launch refused \u2014 try again");
 }
 
+std::wstring launchFailureGone() {
+    return failureSentence(
+        L"Could not open the app: target is gone \u2014 reinstall it");
+}
+
+std::wstring launchFailureRefused() {
+    return failureSentence(
+        L"Could not open the app: Windows refused it \u2014 try again");
+}
+
 namespace {
 
 // One short line: the status text is stored, so a long entry must not be

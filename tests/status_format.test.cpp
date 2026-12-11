@@ -17,6 +17,8 @@ using tapir::status::cutText;
 using tapir::status::deleteFailure;
 using tapir::status::deletedEntry;
 using tapir::status::launchFailure;
+using tapir::status::launchFailureGone;
+using tapir::status::launchFailureRefused;
 using tapir::status::nothingSelected;
 using tapir::status::nothingToCopy;
 using tapir::status::nothingToCut;
@@ -125,6 +127,7 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
         pasteFailure(Failure::InvalidTarget), pasteFailure(Failure::RestoreFailed),
         pasteFailure(Failure::TimeoutBeforeWrite), pasteFailure(Failure::WriteFailed),
         pasteFailure(Failure::KeysFailed),        launchFailure(),
+        launchFailureGone(),                      launchFailureRefused(),
         pinSizeLimitReached(),                    copyFailure(),
         pasteNothingSelected(),                   deleteFailure(),
         clearUnpinnedFailure(),
@@ -162,6 +165,10 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
     CHECK(pasteFailure(Failure::WriteFailed) ==
           L"\u2715 Could not paste: clipboard locked \u2014 close its app, retry");
     CHECK(launchFailure() == L"\u2715 Could not open the app: launch refused \u2014 try again");
+    CHECK(launchFailureGone() ==
+          L"\u2715 Could not open the app: target is gone \u2014 reinstall it");
+    CHECK(launchFailureRefused() ==
+          L"\u2715 Could not open the app: Windows refused it \u2014 try again");
     CHECK(nothingSelected() == L"Nothing selected");
     CHECK(nothingToCopy() == L"Nothing to copy");
     CHECK(nothingToCut() == L"Nothing to cut");

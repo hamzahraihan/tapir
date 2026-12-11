@@ -15,6 +15,14 @@ namespace {
 using tapir::input::TextBuffer;
 using tapir::popup::accessibleRootDescription;
 using tapir::popup::accessibleRowCount;
+using tapir::popup::commandBarHeightDip;
+using tapir::popup::detailsEntryIndex;
+using tapir::popup::menuNamesItem;
+using tapir::popup::queryChangedByEdit;
+using tapir::popup::resultRowHeightDip;
+using tapir::popup::searchRowHeightDip;
+using tapir::popup::selectionAnnounceable;
+using tapir::popup::slideVisibleRow;
 using tapir::popup::appKindLabel;
 using tapir::popup::cappedFullText;
 using tapir::popup::ModeQueryBuffers;
@@ -184,7 +192,7 @@ TEST_CASE("pin labels reflect the toggle state in the bar cap and the menu") {
     // "unpin" also matches "Delete all unpinned" (it contains the word);
     // the toggle still filters first, in list order.
     MoreItem out[6]{};
-    CHECK_EQ(filterMoreActions(false, false, L"unpin", out), 2U);
+    CHECK_EQ(filterMoreActions(false, false, true, L"unpin", out), 2U);
     CHECK(out[0].action == MoreAction::TogglePin);
     CHECK(out[1].action == MoreAction::ClearAllUnpinned);
     CHECK_EQ(out[1].label, L"Delete all unpinned");
@@ -201,13 +209,91 @@ TEST_CASE("pageClampedIndex pages like the list and clamps at both ends") {
 
 TEST_CASE("cappedFullText bounds the appended help text with an ellipsis") {
     CHECK_EQ(cappedFullText(L"short"), L"short");
-    const std::wstring atCap(512, L'b');
+    const std::wstring atCap(4096, L'b');
     CHECK_EQ(cappedFullText(atCap), atCap);
-    const std::wstring overCap(600, L'a');
+    const std::wstring overCap(5000, L'a');
     const std::wstring capped = cappedFullText(overCap);
-    CHECK_EQ(capped.size(), 512U + 1U);
+    CHECK_EQ(capped.size(), 4096U + 1U);
     CHECK_EQ(capped.back(), L'\u2026');
-    CHECK_EQ(capped.substr(0, 512), std::wstring(512, L'a'));
+    CHECK_EQ(capped.substr(0, 4096), std::wstring(4096, L'a'));
+}
+
+TEST_CASE("selectionAnnounceable follows the scroll window, not page one") {
+    CHECK(selectionAnnounceable(0, 0, 8));
+    CHECK(selectionAnnounceable(7, 0, 8));
+    CHECK_FALSE(selectionAnnounceable(8, 0, 8));
+    // Past page 1: absolute index beyond the window size still announces
+    // while it sits inside the scrolled viewport.
+    CHECK(selectionAnnounceable(12, 8, 8));
+    CHECK_FALSE(selectionAnnounceable(7, 8, 8));
+    CHECK_FALSE(selectionAnnounceable(16, 8, 8));
+    CHECK_FALSE(selectionAnnounceable(0, 0, 0));
+}
+
+TEST_CASE("menuNamesItem is the single band-presence predicate") {
+    CHECK(menuNamesItem(true, true));
+    CHECK_FALSE(menuNamesItem(true, false));
+    CHECK_FALSE(menuNamesItem(false, true));
+    CHECK_FALSE(menuNamesItem(false, false));
+}
+
+TEST_CASE("detailsEntryIndex resolves absolute indices regardless of viewport") {
+    // Viewport-independent: a wheel-scrolled-offscreen (or above-window)
+    // selection still resolves to its absolute index.
+    CHECK_EQ(detailsEntryIndex(0, 20), 0);
+    CHECK_EQ(detailsEntryIndex(7, 20), 7);
+    CHECK_EQ(detailsEntryIndex(12, 20), 12);
+    CHECK_EQ(detailsEntryIndex(19, 20), 19);
+    // Out of range: no valid selection.
+    CHECK_EQ(detailsEntryIndex(20, 20), -1);
+    CHECK_EQ(detailsEntryIndex(25, 20), -1);
+    CHECK_EQ(detailsEntryIndex(0, 0), -1);
+}
+
+TEST_CASE("queryChangedByEdit detects text-changing edits only") {
+    CHECK_FALSE(queryChangedByEdit(L"chr", L"chr"));
+    CHECK(queryChangedByEdit(L"chr", L"ch"));
+    CHECK(queryChangedByEdit(L"ch", L"chr"));
+    CHECK(queryChangedByEdit(L"", L"x"));
+    CHECK_FALSE(queryChangedByEdit(L"", L""));
+}
+
+TEST_CASE("slideVisibleRow underflows to -1 above the window") {
+    CHECK_EQ(slideVisibleRow(12, 8), 12 - 8);
+    CHECK_EQ(slideVisibleRow(8, 8), 0);
+    CHECK_EQ(slideVisibleRow(7, 8), -1);
+    CHECK_EQ(slideVisibleRow(0, 5), -1);
+}
+
+TEST_CASE("scaled row heights match the bases at factor 1 and round up sensibly") {
+    CHECK_EQ(searchRowHeightDip(1.0f), 62.0f);
+    CHECK_EQ(resultRowHeightDip(1.0f), 48.0f);
+    CHECK_EQ(commandBarHeightDip(1.0f), 40.0f);
+    CHECK_EQ(searchRowHeightDip(1.5f), 93.0f);
+    CHECK_EQ(resultRowHeightDip(1.5f), 72.0f);
+    CHECK_EQ(commandBarHeightDip(1.5f), 60.0f);
+    CHECK_EQ(searchRowHeightDip(2.0f), 124.0f);
+    CHECK_EQ(resultRowHeightDip(2.0f), 96.0f);
+    CHECK_EQ(commandBarHeightDip(2.0f), 80.0f);
+    CHECK_EQ(searchRowHeightDip(1.25f), 78.0f);
+}
+
+TEST_CASE("no selection withholds row-dependent actions but keeps context actions") {
+    const auto appsItems = moreActions(true, false, false);
+    CHECK_EQ(appsItems.size(), 0U);
+    const auto packagedItems = moreActions(true, true, false);
+    CHECK_EQ(packagedItems.size(), 0U);
+
+    const auto clipboardItems = moreActions(false, false, false);
+    REQUIRE_EQ(clipboardItems.size(), 2U);
+    CHECK(clipboardItems[0].action == MoreAction::ClearAllUnpinned);
+    CHECK(clipboardItems[1].action == MoreAction::ToggleDetails);
+
+    MoreItem out[6]{};
+    CHECK_EQ(filterMoreActions(false, false, false, L"", out), 2U);
+    CHECK_EQ(filterMoreActions(false, false, false, L"paste", out), 0U);
+    CHECK_EQ(filterMoreActions(false, false, false, L"details", out), 1U);
+    CHECK_EQ(filterMoreActions(true, false, false, L"", out), 0U);
 }
 
 TEST_CASE("accessible root description falls back to the empty-state label") {
@@ -242,7 +328,7 @@ TEST_CASE("retainingModeSwitch keeps each mode's query across Tab switches") {
 }
 
 TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
-    const auto items = moreActions(true, false);
+    const auto items = moreActions(true, false, true);
     REQUIRE_EQ(items.size(), 4U);
     CHECK(items[0].action == MoreAction::Open);
     CHECK_EQ(items[0].label, L"Open");
@@ -255,7 +341,7 @@ TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
 }
 
 TEST_CASE("a packaged app offers only Open, because it has no path and cannot be elevated") {
-    const auto items = moreActions(true, true);
+    const auto items = moreActions(true, true, true);
     REQUIRE_EQ(items.size(), 1U);
     CHECK(items[0].action == MoreAction::Open);
     CHECK_EQ(items[0].label, L"Open");
@@ -263,7 +349,7 @@ TEST_CASE("a packaged app offers only Open, because it has no path and cannot be
 
 TEST_CASE("moreActions in clipboard mode exposes exactly the six fixed actions in order") {
     for (const bool packagedApp : {false, true}) {
-        const auto items = moreActions(false, packagedApp);
+        const auto items = moreActions(false, packagedApp, true);
         REQUIRE_EQ(items.size(), 6U);
         CHECK(items[0].action == MoreAction::Paste);
         CHECK_EQ(items[0].label, L"Paste");
@@ -282,13 +368,13 @@ TEST_CASE("moreActions in clipboard mode exposes exactly the six fixed actions i
 
 TEST_CASE("empty query keeps every action in both modes") {
     MoreItem appsOut[6]{};
-    const auto appsCount = filterMoreActions(true, false, L"", appsOut);
+    const auto appsCount = filterMoreActions(true, false, true, L"", appsOut);
     REQUIRE_EQ(appsCount, 4U);
     CHECK_EQ(appsOut[0].label, L"Open");
     CHECK_EQ(appsOut[3].label, L"Copy path");
 
     MoreItem clipboardOut[6]{};
-    const auto clipboardCount = filterMoreActions(false, false, L"", clipboardOut);
+    const auto clipboardCount = filterMoreActions(false, false, true, L"", clipboardOut);
     REQUIRE_EQ(clipboardCount, 6U);
     CHECK_EQ(clipboardOut[0].label, L"Paste");
     CHECK_EQ(clipboardOut[3].label, L"Delete");
@@ -298,23 +384,23 @@ TEST_CASE("empty query keeps every action in both modes") {
 
 TEST_CASE("a packaged app filters to Open and a path-only query matches nothing") {
     MoreItem out[6]{};
-    CHECK_EQ(filterMoreActions(true, true, L"", out), 1U);
+    CHECK_EQ(filterMoreActions(true, true, true, L"", out), 1U);
     CHECK_EQ(out[0].action, MoreAction::Open);
 
-    CHECK_EQ(filterMoreActions(true, true, L"ra", out), 0U);
-    CHECK_EQ(filterMoreActions(true, true, L"loc", out), 0U);
-    CHECK_EQ(filterMoreActions(true, true, L"op", out), 1U);
+    CHECK_EQ(filterMoreActions(true, true, true, L"ra", out), 0U);
+    CHECK_EQ(filterMoreActions(true, true, true, L"loc", out), 0U);
+    CHECK_EQ(filterMoreActions(true, true, true, L"op", out), 1U);
 }
 
 TEST_CASE("filterMoreActions matches a query as a case-insensitive subsequence") {
     MoreItem out[4]{};
 
-    const auto lowerCount = filterMoreActions(true, false, L"ra", out);
+    const auto lowerCount = filterMoreActions(true, false, true, L"ra", out);
     REQUIRE_EQ(lowerCount, 1U);
     CHECK(out[0].action == MoreAction::RunAsAdmin);
     CHECK_EQ(out[0].label, L"Run as administrator");
 
-    const auto upperCount = filterMoreActions(true, false, L"RA", out);
+    const auto upperCount = filterMoreActions(true, false, true, L"RA", out);
     REQUIRE_EQ(upperCount, 1U);
     CHECK(out[0].action == MoreAction::RunAsAdmin);
     CHECK_EQ(out[0].label, L"Run as administrator");
@@ -322,9 +408,9 @@ TEST_CASE("filterMoreActions matches a query as a case-insensitive subsequence")
 
 TEST_CASE("non-matching query yields zero actions in both modes") {
     MoreItem out[4]{};
-    CHECK_EQ(filterMoreActions(true, false, L"zzz", out), 0U);
-    CHECK_EQ(filterMoreActions(true, true, L"zzz", out), 0U);
-    CHECK_EQ(filterMoreActions(false, false, L"zzz", out), 0U);
+    CHECK_EQ(filterMoreActions(true, false, true, L"zzz", out), 0U);
+    CHECK_EQ(filterMoreActions(true, true, true, L"zzz", out), 0U);
+    CHECK_EQ(filterMoreActions(false, false, true, L"zzz", out), 0U);
 }
 
 TEST_CASE("frequentRowCount counts the launched prefix of the visible rows") {
@@ -425,11 +511,65 @@ TEST_CASE("keyboard clamp keeps the selection visible") {
     CHECK_EQ(ensureSelectionVisible(5, 99, 8, 20), 5u);
 }
 
-TEST_CASE("undo hint yields to a present status sentence") {
-    CHECK(showUndoHint(true, false));
-    CHECK_FALSE(showUndoHint(true, true));
-    CHECK_FALSE(showUndoHint(false, false));
-    CHECK_FALSE(showUndoHint(false, true));
+TEST_CASE("undo hint shows exactly while a snapshot exists") {
+    // The cap coexists with a status sentence now (two-line wrap makes the
+    // room); it hides when there is nothing to undo.
+    CHECK(showUndoHint(true));
+    CHECK_FALSE(showUndoHint(false));
+}
+
+TEST_CASE("wrap estimator: ordinary delete fits one line at 680") {
+    using tapir::popup::BarCapText;
+    // Exact post-delete bar: Del/Pin/Undo caps, the 51-char delete
+    // sentence, Enter Paste + Ctrl+K Actions. Measured truth overflows
+    // by ~67 DIP with every cap, but the renderer's precedence drops Pin
+    // (then it fits), so the estimator must not wrap.
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 0}};
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::wstring_view sentence =
+        L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
+    REQUIRE(sentence.size() == 51);
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
+    // At 600 DIP the sentence still fits after Del also yields; at 560 it
+    // overflows even then and wraps.
+    CHECK_FALSE(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
+    CHECK(commandBarWraps(560.0f, 1.0f, false, false, left, right, sentence));
+}
+
+TEST_CASE("wrap estimator: triple state wraps at 680") {
+    using tapir::popup::BarCapText;
+    // Same delete bar, but the primary cap names the offscreen selection:
+    // after Pin and Del yield it still overflows, so it wraps.
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 0}};
+    const std::array<BarCapText, 2> right{
+        BarCapText{L"Enter", L" Paste \"abcdefghijklmnopqrstuvwx\" (offscreen)"},
+        BarCapText{L"Ctrl+K", L" Actions"}};
+    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+                          L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
+}
+
+TEST_CASE("command bar wraps only when caps plus status exceed the list width") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 2> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1}};
+    const std::array<BarCapText, 3> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Shift+Enter", L" Copy"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    // Ordinary clipboard bar at 680 DIP fits on one line.
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, L""));
+    // With the delete sentence it fits after Pin yields (renderer precedence).
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+                                L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
+    // No status and modest caps never wrap.
+    const std::array<BarCapText, 1> oneRight{BarCapText{L"Enter", L" Open"}};
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, {}, oneRight, L""));
+    // At a narrow width the same ordinary bar wraps (no sentence, no yields).
+    CHECK(commandBarWraps(320.0f, 1.0f, false, false, left, right, L""));
 }
 
 TEST_CASE("list scroll thumb shows only on overflow, sized and placed proportionally") {
@@ -515,7 +655,7 @@ TEST_CASE("result row hit-testing accounts for inline section headers") {
 
 TEST_CASE("filterMoreActions caps output at the span size") {
     MoreItem out[1]{};
-    const auto count = filterMoreActions(true, false, L"o", out);
+    const auto count = filterMoreActions(true, false, true, L"o", out);
     REQUIRE_EQ(count, 1U);
     CHECK(out[0].action == MoreAction::Open);
     CHECK_EQ(out[0].label, L"Open");

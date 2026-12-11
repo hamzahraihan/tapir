@@ -123,7 +123,11 @@ const index::App* app::appAtResult(const AppState& app, std::size_t resultIndex)
 // same message if a snapshot swap can follow.
 std::wstring_view app::ghostTitle(const AppState& app) noexcept {
     if (!app.appsMode || app.text.value().empty() || app.resultCount == 0) return {};
-    return appAtResult(app, 0)->name;
+    // The ghost completes the SELECTED result (selection follows arrows);
+    // at the top result this is the familiar best-match completion.
+    if (app.selected >= app.resultCount) return {};
+    const index::App* selected = appAtResult(app, app.selected);
+    return selected != nullptr ? selected->name : std::wstring_view{};
 }
 
 void app::moveSelection(AppState& app, int delta) {
@@ -131,6 +135,9 @@ void app::moveSelection(AppState& app, int delta) {
     const std::int64_t next = static_cast<std::int64_t>(app.selected) + delta;
     app.selected = static_cast<std::size_t>(std::clamp<std::int64_t>(
         next, 0, static_cast<std::int64_t>(app.resultCount - 1)));
+    // Keyboard/AT navigation owns the selection now: a parked mouse row
+    // must not keep a phantom hover beside it (wheel/hover set it again).
+    app.hoveredRow = -1;
     clampSelection(app);
 }
 
@@ -145,8 +152,10 @@ void app::scrollResults(AppState& app, int notches) {
     app.hoveredRow = -1;
 }
 
-bool app::launchSelected(AppState& app, std::wstring& failureReason) {
+bool app::launchSelected(AppState& app, std::wstring& failureReason,
+                         DWORD* errorCode) {
     failureReason.clear();
+    if (errorCode != nullptr) *errorCode = 0;
     if (app.demoMode) return false;
     if (!app.appsMode) return false;
     const index::App* selected = appAtResult(app, app.selected);
@@ -154,7 +163,10 @@ bool app::launchSelected(AppState& app, std::wstring& failureReason) {
     const index::Index::LaunchResult launched =
         index::Index::Launch(*selected, app.popup);
     if (launched.ok && app.appIndex != nullptr) app.appIndex->RecordLaunch(*selected);
-    if (!launched.ok) failureReason = launched.reason;
+    if (!launched.ok) {
+        failureReason = launched.reason;
+        if (errorCode != nullptr) *errorCode = launched.errorCode;
+    }
     return launched.ok;
 }
 

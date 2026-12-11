@@ -105,6 +105,9 @@ class Index {
   struct LaunchResult {
     bool ok = false;
     std::wstring reason;
+    // Win32 error / HRESULT behind a refusal (0 on success), so callers can
+    // tell a gone target from a refused launch without parsing `reason`.
+    std::uint32_t errorCode = 0;
   };
   static LaunchResult Launch(const App& app, HWND owner);
   void RecordLaunch(const App& app);

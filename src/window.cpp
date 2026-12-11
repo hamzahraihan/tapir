@@ -140,7 +140,10 @@ void notifyAccessibleSelection(AppState& app) noexcept {
         return;
     }
     const std::size_t visible = app::visibleRowCount(app);
-    if (app.selected >= app.resultCount || app.selected >= visible) return;
+    if (app.selected >= app.resultCount ||
+        !popup::selectionAnnounceable(app.selected, app.scrollOffset, visible)) {
+        return;
+    }
     notifySelectionEvent(app, Node::Row, app.selected);
 }
 
@@ -385,44 +388,74 @@ int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) {
 // reachable with no selection (Ctrl+K in the empty state); then there is no
 // item to name and the card carries no naming band.
 bool moreMenuNamesItem(const AppState& app) noexcept {
-    return app.moreMenuOpen && app.selected < app.resultCount;
+    // Single source for band presence (draw/height/hit/UIA): the popup
+    // predicate, fed the same validity test the label assembly uses.
+    return popup::menuNamesItem(app.moreMenuOpen, app.selected < app.resultCount);
 }
 
+struct CommandBarBuild {
+    render::CommandBarView view;
+    std::wstring offscreenLabel;
+    bool wrapped = false;
+};
+CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState);
+
 int desiredHeightDip(const AppState& app) noexcept {
+    // Row/bar heights follow the text-scale factor so window sizing grows
+    // with the scaled text tiers instead of clipping them.
+    const float scale = render::textScaleFactor();
+    const float searchHeight = popup::searchRowHeightDip(scale);
+    const float resultHeight = popup::resultRowHeightDip(scale);
+    const float commandBarHeight = popup::commandBarHeightDip(scale);
+    const auto barLines = [&app](bool emptyState) {
+        try {
+            return buildCommandBar(app, emptyState).wrapped ? 2.0f : 1.0f;
+        } catch (...) {
+            return 1.0f;
+        }
+    };
     if (app.moreMenuOpen) {
         const int rows = app.moreCount > 0 ? static_cast<int>(app.moreCount) : 1;
-        return static_cast<int>(render::kSearchRowHeightDip + 8.0f +
+        return static_cast<int>(searchHeight + 8.0f +
                                  (moreMenuNamesItem(app) ? render::kSectionHeaderHeightDip
                                                          : 0.0f) +
                                  static_cast<float>(rows) * render::kMoreMenuRowHeightDip +
-                                 12.0f + render::kCommandBarHeightDip);
+                                 12.0f + commandBarHeight * barLines(false));
     }
     const bool listVisible = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
-    if (!listVisible) return static_cast<int>(render::kSearchRowHeightDip);
+    if (!listVisible) return static_cast<int>(searchHeight);
     const int rows = static_cast<int>(app::visibleRowCount(app));
     const int shown = rows > 0 ? rows : 1; // the empty state still occupies one row
     // The empty state shows no section header (mirrors the sectionCount
     // suppression in draw()).
     const int headerCount = rows > 0 ? sectionHeaderCount(app) : 0;
-    return static_cast<int>(render::kSearchRowHeightDip +
+    return static_cast<int>(searchHeight +
                              static_cast<float>(headerCount) * render::kSectionHeaderHeightDip +
-                             static_cast<float>(shown) * render::kResultRowHeightDip +
-                             render::kCommandBarHeightDip);
+                             static_cast<float>(shown) * resultHeight +
+                             commandBarHeight *
+                                 barLines(popup::needsEmptyState(listVisible,
+                                                                   app.resultCount)));
 }
 
 int maxHeightDip(const AppState& app) noexcept {
+    const float scale = render::textScaleFactor();
+    const float searchHeight = popup::searchRowHeightDip(scale);
+    const float resultHeight = popup::resultRowHeightDip(scale);
+    const float commandBarHeight = popup::commandBarHeightDip(scale);
     const int rows = std::max(1, app.settings.window.maxVisibleRows);
     const int headerCount = sectionHeaderCount(app, true);
+    // Reserve two bar lines in both caps: the wrap can appear in either
+    // state after a status sentence lands.
     const int listHeight = static_cast<int>(
-        render::kSearchRowHeightDip +
+        searchHeight +
         static_cast<float>(headerCount) * render::kSectionHeaderHeightDip +
-        static_cast<float>(rows) * render::kResultRowHeightDip +
-        render::kCommandBarHeightDip);
+        static_cast<float>(rows) * resultHeight +
+        commandBarHeight * 2.0f);
     const int menuHeight = static_cast<int>(
-        render::kSearchRowHeightDip + 8.0f + render::kSectionHeaderHeightDip +
+        searchHeight + 8.0f + render::kSectionHeaderHeightDip +
         static_cast<float>(kMaxMoreActions) * render::kMoreMenuRowHeightDip + 12.0f +
-        render::kCommandBarHeightDip);
+        commandBarHeight * 2.0f);
     return std::max(listHeight, menuHeight);
 }
 
@@ -480,6 +513,137 @@ bool selectedPinned(const AppState& app) {
     return entry != nullptr && entry->pinned;
 }
 
+// Command-bar assembly shared by draw() and desiredHeightDip so the
+// two-line wrap decision (and therefore the window height) can never
+// drift from what the renderer draws. (Struct + declaration above
+// desiredHeightDip; definition here.)
+CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
+    CommandBarBuild build;
+    const std::wstring_view ghostSuffix =
+        app.moreMenuOpen ? std::wstring_view{}
+                         : popup::ghostSuffix(app::ghostTitle(app), app.text.value());
+    build.view.filterGlyph = static_cast<wchar_t>(0xE71C);
+    // Wheel scrolling is independent of the selection: when it has been
+    // scrolled out of the window, Enter still acts on it — say so in the
+    // hint instead of implying the visible rows are the target.
+    const bool selectionOffscreen =
+        !app.moreMenuOpen && !showEmptyState && app.resultCount > 0 &&
+        popup::selectionOffscreen(app.selected, app.scrollOffset,
+                                  app::visibleRowCount(app), app.resultCount);
+    const std::wstring_view selectedName = [&]() -> std::wstring_view {
+        if (app.selected >= app.resultCount) return {};
+        if (app.appsMode) {
+            const index::App* found = app::appAtResult(app, app.selected);
+            return found != nullptr ? std::wstring_view(found->name) : std::wstring_view{};
+        }
+        if (app.clipboard != nullptr && app.selected < app.results.size()) {
+            return app.clipboard->PreviewAt(app.results[app.selected].index);
+        }
+        return {};
+    }();
+    build.offscreenLabel =
+        selectionOffscreen
+            ? status::offscreenPrimaryLabel(app.appsMode ? L"Open" : L"Paste", selectedName)
+            : std::wstring{};
+    // While the menu is open the command bar stays below the card and the
+    // primary hint becomes the way out (Esc closes the menu). In the empty
+    // state the primary slot carries the recovery key instead: Esc clears
+    // the query, or closes the popup when there is nothing to clear.
+    // While the menu is open the primary slot keeps its Enter verb (Enter
+    // executes the highlighted action) and Esc Close takes the Actions slot.
+    // While the menu is open Enter executes the highlighted action, so the
+    // primary label names it (and hides entirely when no action matches).
+    build.view.primaryKey =
+        showEmptyState ? L"Esc"
+                            : ((app.moreMenuOpen && app.moreCount == 0) ? L"" : L"Enter");
+    build.view.primaryLabel =
+        showEmptyState
+            ? (app.text.value().empty() ? L" Close" : L" Clear search")
+            : (app.moreMenuOpen
+                   ? (app.moreCount > 0 && app.moreSelected < app.moreCount
+                          ? std::wstring_view(app.moreItems[app.moreSelected].label)
+                          : std::wstring_view{})
+                   : (selectionOffscreen
+                          ? std::wstring_view(build.offscreenLabel)
+                          : (app.appsMode ? L" Open" : L" Paste")));
+    build.view.moreKey =
+        showEmptyState ? L"" : (app.moreMenuOpen ? L"Esc" : L"Ctrl+K");
+    build.view.moreLabel =
+        showEmptyState ? L"" : (app.moreMenuOpen ? L" Close" : L" Actions");
+    build.view.showMore = !showEmptyState;
+    build.view.showFilter =
+        !app.moreMenuOpen && !app.text.value().empty() && !showEmptyState;
+    build.view.deleteKey = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L"Del";
+    build.view.deleteLabel = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L" Delete";
+    build.view.pinKey = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
+    build.view.pinLabel = (app.appsMode || showEmptyState || app.moreMenuOpen)
+                                 ? L""
+                                 : popup::pinCapLabel(selectedPinned(app));
+    // Shift+Enter copies without pasting in Clipboard mode; in Apps it has
+    // no action (only the explanatory sentence), so no cap there. The undo
+    // cap lives exactly as long as its snapshot does — including the empty
+    // state right after a clear-all.
+    // Suppressed while the named offscreen primary label is shown (triple
+    // state at 680 DIP), and while any status sentence shows (the sentence
+    // keeps its full width before this cap does — same precedence as the
+    // undo cap below). The named label / sentence takes precedence.
+    build.view.shiftEnterKey =
+        (!app.appsMode && !showEmptyState && !app.moreMenuOpen && !selectionOffscreen &&
+         app.statusText.empty())
+            ? L"Shift+Enter"
+            : L"";
+    build.view.shiftEnterLabel =
+        (!app.appsMode && !showEmptyState && !app.moreMenuOpen && !selectionOffscreen &&
+         app.statusText.empty())
+            ? L" Copy"
+            : L"";
+    // The undo cap shows for exactly as long as its snapshot does (the
+    // two-line wrap below makes the room; the sentence keeps its tail).
+    // Delete/clear sentences also carry "(Ctrl+Z to undo)" textually.
+    const bool hasUndoSnapshot = !app.appsMode && !app.moreMenuOpen &&
+                                 app.clipboard != nullptr &&
+                                 app.clipboard->HasUndoSnapshot();
+    build.view.undoKey = popup::showUndoHint(hasUndoSnapshot) ? L"Ctrl+Z" : L"";
+    build.view.undoLabel = popup::showUndoHint(hasUndoSnapshot) ? L" Undo" : L"";
+    // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
+    // is always empty and this hint never appears there.
+    const bool ghostOnScreen =
+        popup::ghostVisible(ghostSuffix, app.text.value(), app.text.caret(),
+                            app.text.selection().first == app.text.selection().second);
+    build.view.completeKey = (ghostOnScreen && !showEmptyState) ? L"\u2192" : L"";
+    build.view.completeLabel = (ghostOnScreen && !showEmptyState) ? L" Complete" : L"";
+    {
+        const float listW = static_cast<float>(popupWidths(app).listDip);
+        const float factor = render::textScaleFactor();
+        std::array<popup::BarCapText, 4> leftCaps{};
+        std::size_t leftCount = 0;
+        const auto addLeft = [&](std::wstring_view key, std::wstring_view label,
+                                 int yieldRank) {
+            if (!key.empty()) leftCaps[leftCount++] = {key, label, yieldRank};
+        };
+        // Yield ranks mirror the renderer's precedence: Pin first, Del second.
+        addLeft(build.view.deleteKey, build.view.deleteLabel, 2);
+        addLeft(build.view.pinKey, build.view.pinLabel, 1);
+        addLeft(build.view.undoKey, build.view.undoLabel, 0);
+        addLeft(build.view.completeKey, build.view.completeLabel, 0);
+        std::array<popup::BarCapText, 3> rightCaps{};
+        std::size_t rightCount = 0;
+        const auto addRight = [&](std::wstring_view key, std::wstring_view label) {
+            if (!key.empty()) rightCaps[rightCount++] = {key, label};
+        };
+        addRight(build.view.primaryKey, build.view.primaryLabel);
+        addRight(build.view.shiftEnterKey, build.view.shiftEnterLabel);
+        addRight(build.view.moreKey, build.view.moreLabel);
+        build.wrapped = popup::commandBarWraps(
+            listW, factor, build.view.showFilter, listW >= 560.0f,
+            std::span<const popup::BarCapText>(leftCaps.data(), leftCount),
+            std::span<const popup::BarCapText>(rightCaps.data(), rightCount),
+            app.statusText);
+        build.view.wrapped = build.wrapped;
+    }
+    return build;
+}
+
 void draw(AppState& app) {
     if (app.gfx == nullptr) return;
     // Buffers were shrunk to 1x1 on hide; restore real size before painting
@@ -507,9 +671,9 @@ void draw(AppState& app) {
                                            : (app.appsMode ? static_cast<wchar_t>(0xE721)
                                                            : static_cast<wchar_t>(0xE77F));
     render::PaletteView view;
-    view.search.text = app.moreMenuOpen ? app.moreFilter : app.text.value();
+    view.search.text = app.moreMenuOpen ? app.moreFilter.value() : app.text.value();
     view.search.placeholder = placeholder;
-    view.search.caret = app.moreMenuOpen ? app.moreFilter.size() : app.text.caret();
+    view.search.caret = app.moreMenuOpen ? app.moreFilter.caret() : app.text.caret();
     view.search.selection = app.moreMenuOpen
         ? std::pair<std::size_t, std::size_t>{0, 0} : app.text.selection();
     view.search.focused = app.focused;
@@ -535,7 +699,7 @@ void draw(AppState& app) {
     }
     const details_layout::Widths widths = popupWidths(app);
     view.search.widthDip = static_cast<float>(widths.listDip);
-    view.search.heightDip = render::kSearchRowHeightDip;
+    view.search.heightDip = popup::searchRowHeightDip(render::textScaleFactor());
     view.firstVisibleRow = app.scrollOffset;
     view.totalRowCount = app.resultCount;
     view.selectedRow = app.selected;
@@ -544,8 +708,15 @@ void draw(AppState& app) {
 
     view.details.show = widths.paneDip > 0;
     if (view.details.show) {
-        const clipboard::Entry* entry = app::clipboardEntryAtRow(
-            app, static_cast<int>(app.selected - app.scrollOffset));
+        // Absolute-index resolution (mirrors selectedPinned): the pane
+        // shows the selected entry even when wheel scrolling has taken it
+        // out of the viewport — never "(empty)" for a valid selection.
+        const int detailsIndex = popup::detailsEntryIndex(app.selected, app.resultCount);
+        const clipboard::Entry* entry = nullptr;
+        if (!app.appsMode && app.clipboard != nullptr && detailsIndex >= 0 &&
+            static_cast<std::size_t>(detailsIndex) < app.results.size()) {
+            entry = app.clipboard->EntryAt(app.results[detailsIndex].index);
+        }
         if (entry != app.detailsEntry) {
             app.detailsEntry = entry;
             app.detailsScrollDip = 0;
@@ -612,6 +783,11 @@ void draw(AppState& app) {
                     menuItemLabel.append(preview.substr(0, kMaxMenuItemChars));
                 }
             }
+            // Guarantee: whenever the band predicate holds, the drawn label
+            // is non-empty, so the renderer's itemLabel.empty() draw gate
+            // and every predicate-keyed height/hit offset agree by
+            // construction (an all-whitespace preview names nothing).
+            if (menuItemLabel.empty()) menuItemLabel = L"For selected item";
             view.menu.itemLabel = menuItemLabel;
         }
     }
@@ -650,7 +826,7 @@ void draw(AppState& app) {
             const float span = static_cast<float>(app.selectionFromRow) -
                                static_cast<float>(app.selectionToRow);
             rows[i].pillOffsetDip =
-                span * render::kResultRowHeightDip * (1.0f - app.selectionAnimation.progress(nowMs));
+                span * popup::resultRowHeightDip(render::textScaleFactor()) * (1.0f - app.selectionAnimation.progress(nowMs));
         }
     }
     view.rows = rows.data();
@@ -667,98 +843,8 @@ void draw(AppState& app) {
     // renderer derives the empty list height from sectionCount, and
     // desiredHeightDip mirrors this.
     if (view.showEmptyState) view.sectionCount = 0;
-    view.commands.filterGlyph = static_cast<wchar_t>(0xE71C);
-    // Wheel scrolling is independent of the selection: when it has been
-    // scrolled out of the window, Enter still acts on it — say so in the
-    // hint instead of implying the visible rows are the target.
-    const bool selectionOffscreen =
-        !app.moreMenuOpen && !view.showEmptyState && app.resultCount > 0 &&
-        popup::selectionOffscreen(app.selected, app.scrollOffset,
-                                  app::visibleRowCount(app), app.resultCount);
-    const std::wstring_view selectedName = [&]() -> std::wstring_view {
-        if (app.selected >= app.resultCount) return {};
-        if (app.appsMode) {
-            const index::App* found = app::appAtResult(app, app.selected);
-            return found != nullptr ? std::wstring_view(found->name) : std::wstring_view{};
-        }
-        if (app.clipboard != nullptr && app.selected < app.results.size()) {
-            return app.clipboard->PreviewAt(app.results[app.selected].index);
-        }
-        return {};
-    }();
-    const std::wstring offscreenLabel =
-        selectionOffscreen
-            ? status::offscreenPrimaryLabel(app.appsMode ? L"Open" : L"Paste", selectedName)
-            : std::wstring{};
-    // While the menu is open the command bar stays below the card and the
-    // primary hint becomes the way out (Esc closes the menu). In the empty
-    // state the primary slot carries the recovery key instead: Esc clears
-    // the query, or closes the popup when there is nothing to clear.
-    // While the menu is open the primary slot keeps its Enter verb (Enter
-    // executes the highlighted action) and Esc Close takes the Actions slot.
-    // While the menu is open Enter executes the highlighted action, so the
-    // primary label names it (and hides entirely when no action matches).
-    view.commands.primaryKey =
-        view.showEmptyState ? L"Esc"
-                            : ((app.moreMenuOpen && app.moreCount == 0) ? L"" : L"Enter");
-    view.commands.primaryLabel =
-        view.showEmptyState
-            ? (app.text.value().empty() ? L" Close" : L" Clear search")
-            : (app.moreMenuOpen
-                   ? (app.moreCount > 0 && app.moreSelected < app.moreCount
-                          ? std::wstring_view(app.moreItems[app.moreSelected].label)
-                          : std::wstring_view{})
-                   : (selectionOffscreen
-                          ? std::wstring_view(offscreenLabel)
-                          : (app.appsMode ? L" Open" : L" Paste")));
-    view.commands.moreKey =
-        view.showEmptyState ? L"" : (app.moreMenuOpen ? L"Esc" : L"Ctrl+K");
-    view.commands.moreLabel =
-        view.showEmptyState ? L"" : (app.moreMenuOpen ? L" Close" : L" Actions");
-    view.commands.showMore = !view.showEmptyState;
-    view.commands.showFilter =
-        !app.moreMenuOpen && !app.text.value().empty() && !view.showEmptyState;
-    view.commands.deleteKey = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L"Del";
-    view.commands.deleteLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L" Delete";
-    view.commands.pinKey = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
-    view.commands.pinLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen)
-                                 ? L""
-                                 : popup::pinCapLabel(selectedPinned(app));
-    // Shift+Enter copies without pasting in Clipboard mode; in Apps it has
-    // no action (only the explanatory sentence), so no cap there. The undo
-    // cap lives exactly as long as its snapshot does — including the empty
-    // state right after a clear-all.
-    // Suppressed while the named offscreen primary label is shown (triple
-    // state at 680 DIP), and while any status sentence shows (the sentence
-    // keeps its full width before this cap does — same precedence as the
-    // undo cap below). The named label / sentence takes precedence.
-    view.commands.shiftEnterKey =
-        (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen &&
-         app.statusText.empty())
-            ? L"Shift+Enter"
-            : L"";
-    view.commands.shiftEnterLabel =
-        (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen &&
-         app.statusText.empty())
-            ? L" Copy"
-            : L"";
-    // Status precedence: while a sentence is showing, the undo cap yields
-    // to it (delete/clear sentences already carry "(Ctrl+Z to undo)";
-    // undo itself keeps working either way).
-    const bool hasUndoSnapshot = !app.appsMode && !app.moreMenuOpen &&
-                                 app.clipboard != nullptr &&
-                                 app.clipboard->HasUndoSnapshot();
-    view.commands.undoKey =
-        popup::showUndoHint(hasUndoSnapshot, !app.statusText.empty()) ? L"Ctrl+Z" : L"";
-    view.commands.undoLabel =
-        popup::showUndoHint(hasUndoSnapshot, !app.statusText.empty()) ? L" Undo" : L"";
-    // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
-    // is always empty and this hint never appears there.
-    const bool ghostOnScreen =
-        popup::ghostVisible(view.search.ghost, app.text.value(), app.text.caret(),
-                            app.text.selection().first == app.text.selection().second);
-    view.commands.completeKey = (ghostOnScreen && !view.showEmptyState) ? L"\u2192" : L"";
-    view.commands.completeLabel = (ghostOnScreen && !view.showEmptyState) ? L" Complete" : L"";
+    auto barBuild = buildCommandBar(app, view.showEmptyState);
+    view.commands = barBuild.view;
     view.status = app.statusText;
     // Only animation frames wait for the compositor. An input frame is drawn in
     // response to a keystroke and must reach the screen now, not one vblank
@@ -880,14 +966,19 @@ void tickSelection(AppState& app) {
 }
 
 void moveSelectionWithSlide(AppState& app, int delta) {
-    const std::size_t before = app.selected - app.scrollOffset;
+    const int before = popup::slideVisibleRow(app.selected, app.scrollOffset);
     const std::size_t beforeSelected = app.selected;
     const std::size_t beforeScroll = app.scrollOffset;
     app::moveSelection(app, delta);
-    const std::size_t after = app.selected - app.scrollOffset;
+    const int after = popup::slideVisibleRow(app.selected, app.scrollOffset);
     if (app.scrollOffset != beforeScroll) notifyStructureChanged(app);
     if (app.selected != beforeSelected) notifyAccessibleSelection(app);
-    beginSelectionSlide(app, before, after);
+    // Sliding needs both endpoints on screen; an offscreen endpoint (after
+    // a wheel scroll) would underflow the row math — skip the slide.
+    if (before >= 0 && after >= 0) {
+        beginSelectionSlide(app, static_cast<std::size_t>(before),
+                            static_cast<std::size_t>(after));
+    }
 }
 
 int currentHeightDip(const AppState& app) noexcept {
@@ -994,7 +1085,8 @@ void scheduleAppsFolderRebuild(AppState& app) {
 void refreshMoreMenu(AppState& app) {
     if (!app.moreMenuOpen) return;
     app.moreCount = popup::filterMoreActions(app.appsMode, moreTargetIsPackaged(app),
-                                             app.moreFilter, app.moreItems);
+                                             app.selected < app.resultCount,
+                                             app.moreFilter.value(), app.moreItems);
     // Display labels name the action that will happen; filtering above
     // already matched against the static "Pin / Unpin" label, so both
     // spellings keep finding the item.
@@ -1126,8 +1218,8 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
     return popup::resultRowAtY(
         yDip, rowCount,
         std::span<const std::size_t>(headerRows.data(), headerCount),
-        render::kSearchRowHeightDip, render::kSectionHeaderHeightDip,
-        render::kResultRowHeightDip);
+        popup::searchRowHeightDip(render::textScaleFactor()), render::kSectionHeaderHeightDip,
+        popup::resultRowHeightDip(render::textScaleFactor()));
 }
 
 constexpr UINT_PTR kShowTimerId = 1;
@@ -1549,15 +1641,26 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
 void openSelected(AppState& app) {
     if (app.demoMode) return;
     std::wstring reason;
-    if (app::launchSelected(app, reason)) {
+    DWORD errorCode = 0;
+    if (app::launchSelected(app, reason, &errorCode)) {
         hide(app);
         return;
     }
-    if (reason.empty()) reason = L"the target went away";
+    const bool noTarget = reason.empty();
+    if (noTarget) reason = L"the target went away";
     const std::wstring line = L"tapir: launch failed - " + reason + L"\n";
     OutputDebugStringW(line.c_str());
     diagnostics::append(util::config::logPath(), util::wideToUtf8(line));
-    setStatus(app, status::launchFailure());
+    // Per-cause sentence (the detailed reason stays in the log above):
+    // file-not-found family means gone, everything else was refused.
+    if (noTarget) {
+        setStatus(app, status::launchFailure());
+    } else if (errorCode == ERROR_FILE_NOT_FOUND || errorCode == ERROR_PATH_NOT_FOUND ||
+               errorCode == 0x80070002u || errorCode == 0x80070003u) {
+        setStatus(app, status::launchFailureGone());
+    } else {
+        setStatus(app, status::launchFailureRefused());
+    }
 }
 
 void activateSelected(AppState& app, bool copyOnly) {
@@ -1643,10 +1746,10 @@ bool rowScreenRect(const AppState& app, std::size_t resultIndex, RECT* out) {
     if (out == nullptr || !rowVisibleInViewport(app, resultIndex)) return false;
     const float scale = static_cast<float>(app.dpi) / 96.0f;
     const float topDip =
-        render::kSearchRowHeightDip +
+        popup::searchRowHeightDip(render::textScaleFactor()) +
         static_cast<float>(sectionHeadersAbove(app, resultIndex)) *
             render::kSectionHeaderHeightDip +
-        static_cast<float>(resultIndex - app.scrollOffset) * render::kResultRowHeightDip;
+        static_cast<float>(resultIndex - app.scrollOffset) * popup::resultRowHeightDip(render::textScaleFactor());
     const float rightDip = static_cast<float>(popupWidths(app).listDip);
     POINT origin{0, 0};
     if (app.popup == nullptr || !ClientToScreen(app.popup, &origin)) return false;
@@ -1654,7 +1757,7 @@ bool rowScreenRect(const AppState& app, std::size_t resultIndex, RECT* out) {
     out->top = origin.y + static_cast<LONG>(std::lround(topDip * scale));
     out->right = origin.x + static_cast<LONG>(std::lround(rightDip * scale));
     out->bottom =
-        origin.y + static_cast<LONG>(std::lround((topDip + render::kResultRowHeightDip) * scale));
+        origin.y + static_cast<LONG>(std::lround((topDip + popup::resultRowHeightDip(render::textScaleFactor())) * scale));
     return true;
 }
 
@@ -2076,7 +2179,7 @@ public:
         const float xDip = static_cast<float>(point.x) / scale;
         const float yDip = static_cast<float>(point.y) / scale;
         if (kind_ == Node::Root) {
-            if (yDip <= render::kSearchRowHeightDip &&
+            if (yDip <= popup::searchRowHeightDip(render::textScaleFactor()) &&
                 xDip <= static_cast<float>(popupWidths(app_).listDip)) {
                 pvarChild->lVal = kRootChildSearch;
             } else if (secondSlotVisible()) {
@@ -2105,7 +2208,7 @@ public:
             const details_layout::Widths widths = popupWidths(app_);
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
-                render::kSearchRowHeightDip, render::kMoreMenuRowHeightDip,
+                popup::searchRowHeightDip(render::textScaleFactor()), render::kMoreMenuRowHeightDip,
                 moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip : 0.0f);
             pvarChild->lVal = item >= 0 ? item + 1 : CHILDID_SELF;
             return S_OK;
@@ -2437,7 +2540,7 @@ public:
         // Mutate, then draw (onContentChanged refreshes and repaints), then
         // notify — a SetValue from Inspect must not be a lie.
         const std::wstring value = val;
-        if (app_.moreMenuOpen) app_.moreFilter = value;
+        if (app_.moreMenuOpen) app_.moreFilter.assign(value);
         else app_.text.replace(value);
         onContentChanged(app_);
         notifyAccessibleEvent(app_, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
@@ -2728,7 +2831,7 @@ private:
     std::wstring_view valueText() const noexcept {
         if (kind_ != Node::Search) return {};
         // While the menu is open the same row filters the actions.
-        return app_.moreMenuOpen ? app_.moreFilter : app_.text.value();
+        return app_.moreMenuOpen ? app_.moreFilter.value() : app_.text.value();
     }
 
     std::wstring_view placeholderText() const noexcept {
@@ -2910,18 +3013,18 @@ private:
             *pxLeft = origin.x;
             *pyTop = origin.y;
             *pcxWidth = static_cast<long>(std::lround(listW * scale));
-            *pcyHeight = static_cast<long>(std::lround(render::kSearchRowHeightDip * scale));
+            *pcyHeight = static_cast<long>(std::lround(popup::searchRowHeightDip(render::textScaleFactor()) * scale));
             return true;
         case Node::Results: {
             const int shown = std::max(1, static_cast<int>(app::visibleRowCount(app_)));
             const int headers = sectionHeaderCount(app_);
-            const float topDip = render::kSearchRowHeightDip +
+            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) +
                                  static_cast<float>(headers) * render::kSectionHeaderHeightDip;
             *pxLeft = origin.x;
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth = static_cast<long>(std::lround(listW * scale));
             *pcyHeight = static_cast<long>(std::lround(
-                static_cast<float>(shown) * render::kResultRowHeightDip * scale));
+                static_cast<float>(shown) * popup::resultRowHeightDip(render::textScaleFactor()) * scale));
             return true;
         }
         case Node::Row: {
@@ -2935,7 +3038,7 @@ private:
         }
         case Node::Menu: {
             const int rows = app_.moreCount > 0 ? static_cast<int>(app_.moreCount) : 1;
-            const float topDip = render::kSearchRowHeightDip + 8.0f;
+            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) + 8.0f;
             *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth =
@@ -2948,7 +3051,7 @@ private:
         }
         case Node::MenuItem: {
             if (index_ >= app_.moreCount) return false;
-            const float topDip = render::kSearchRowHeightDip + 8.0f +
+            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) + 8.0f +
                                  (moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip
                                                           : 0.0f) +
                                  6.0f +
@@ -3317,7 +3420,7 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         return true;
     }
     case VK_BACK:
-        if (!app.moreFilter.empty()) app.moreFilter.pop_back();
+        app.moreFilter.backspace();
         return true;
     case VK_RETURN:
         if (app.moreCount > 0) {
@@ -3326,15 +3429,68 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
             setStatus(app, status::nothingSelected());
         }
         return true;
+    // Editing keys act on the filter text through the same TextBuffer ops
+    // as the main query (dispatchEditing refreshes/notifies afterwards).
     case VK_DELETE:
+        app.moreFilter.deleteForward();
+        return true;
     case VK_LEFT:
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            app.moreFilter.moveWordLeft(GetKeyState(VK_SHIFT) & 0x8000);
+        } else {
+            app.moreFilter.moveLeft(GetKeyState(VK_SHIFT) & 0x8000);
+        }
+        return true;
     case VK_RIGHT:
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            app.moreFilter.moveWordRight(GetKeyState(VK_SHIFT) & 0x8000);
+        } else {
+            app.moreFilter.moveRight(GetKeyState(VK_SHIFT) & 0x8000);
+        }
+        return true;
     case VK_HOME:
+        app.moreFilter.moveHome(GetKeyState(VK_SHIFT) & 0x8000);
+        return true;
     case VK_END:
+        app.moreFilter.moveEnd(GetKeyState(VK_SHIFT) & 0x8000);
+        return true;
     case 'A':
+        if (GetKeyState(VK_CONTROL) & 0x8000) app.moreFilter.selectAll();
+        return true;
     case 'C':
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            const std::wstring text = app.moreFilter.selectedText();
+            if (copyToClipboard(hwnd, text)) {
+                if (!text.empty()) {
+                    setStatus(app, status::copiedText(text));
+                } else {
+                    setStatus(app, status::nothingToCopy());
+                }
+            } else {
+                setStatus(app, status::copyFailure());
+            }
+        }
+        return true;
     case 'X':
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            const std::wstring text = app.moreFilter.selectedText();
+            if (copyToClipboard(hwnd, text)) {
+                app.moreFilter.replace(L"");
+                if (!text.empty()) {
+                    setStatus(app, status::cutText(text));
+                } else {
+                    setStatus(app, status::nothingToCut());
+                }
+            } else {
+                setStatus(app, status::copyFailure());
+            }
+        }
+        return true;
     case 'V':
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            app.moreFilter.replace(pasteFromClipboard(hwnd));
+        }
+        return true;
     case 'P':
         return true;
     default:
@@ -3345,7 +3501,7 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
 bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam);
 
 std::wstring queryValue(const AppState& app) {
-    if (app.moreMenuOpen) return app.moreFilter;
+    if (app.moreMenuOpen) return std::wstring(app.moreFilter.value());
     return std::wstring(app.text.value());
 }
 
@@ -3353,8 +3509,18 @@ std::wstring queryValue(const AppState& app) {
 // change on the Search node (uia-search-menu.md §6: mutate -> draw -> notify).
 bool dispatchEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
     const std::wstring before = queryValue(app);
+    const std::wstring beforeStatus = app.statusText;
     const bool appsModeBefore = app.appsMode;
     if (!handleEditingRaw(hwnd, app, message, wParam)) return false;
+    // Any edit that changes the query text — typing (already cleared in
+    // the WM_CHAR branch), Backspace/Delete repairs, ghost accept — ends
+    // the previous sentence's context. Navigation keys that leave the
+    // text alone keep it. A sentence the handler itself just set (Ctrl+X
+    // cut confirmation replaces the text it names) survives its own edit.
+    if (popup::queryChangedByEdit(before, queryValue(app)) &&
+        app.statusText == beforeStatus) {
+        clearStatus(app);
+    }
     onContentChanged(app);
     if (queryValue(app) != before) {
         notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
@@ -3374,7 +3540,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             // true. Enter and Tab are handled below this branch, so the keystroke
             // that *causes* a failure never clears the message it produces.
             clearStatus(app);
-            if (app.moreMenuOpen) app.moreFilter.push_back(ch);
+            if (app.moreMenuOpen) app.moreFilter.insert(std::wstring_view(&ch, 1));
             else app.text.insert(std::wstring_view(&ch, 1));
             // dispatchEditing emits EVENT_OBJECT_VALUECHANGE after draw.
         }
@@ -3526,6 +3692,70 @@ void primeVisibleRowIcons(AppState& app) {
     app.gfx->iconLoader->PrimeKeys(std::move(keys), app.dpi);
 }
 
+// Command-bar cap clicks route through the same handlers the keys call:
+// 1 primary (Enter/Esc slot), 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo,
+// 6 Shift+Enter (copy only), 7 ghost Complete. Mouse-only paths refresh
+// explicitly (the keyboard paths rely on dispatchEditing's after-refresh).
+void activateCap(HWND hwnd, AppState& app, int cap) {
+    switch (cap) {
+    case 1:
+        if (app.moreMenuOpen) {
+            if (app.moreCount > 0 && app.moreSelected < app.moreCount) {
+                executeMoreAction(hwnd, app, app.moreItems[app.moreSelected].action);
+            }
+        } else if (popup::needsEmptyState(
+                       popup::listVisible(app.settings.window.compact, app.appsMode,
+                                          app.text.value()),
+                       app.resultCount)) {
+            // Empty-state primary slot is Esc: clear or hide. Clearing the
+            // query strands any status sentence about it, as on the Esc key.
+            if (!app.text.value().empty()) {
+                app.text.clear();
+                clearStatus(app);
+                onContentChanged(app);
+                notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+            } else {
+                hide(app);
+            }
+        } else if (app.appsMode) {
+            openSelected(app);
+        } else {
+            activateSelected(app, false);
+        }
+        break;
+    case 2:
+        if (app.moreMenuOpen) {
+            closeMoreMenu(app);
+            onContentChanged(app);
+        } else {
+            openMoreMenu(app);
+        }
+        break;
+    case 3:
+        deleteSelected(app);
+        onContentChanged(app);
+        break;
+    case 4:
+        togglePinSelected(app);
+        onContentChanged(app);
+        break;
+    case 5:
+        if (undoLastDelete(app)) onContentChanged(app);
+        break;
+    case 6:
+        activateSelected(app, true);
+        break;
+    case 7:
+        if (popup::tryAcceptGhost(app.text, app::ghostTitle(app))) {
+            onContentChanged(app);
+            notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     AppState* app = stateFromHwnd(hwnd);
 
@@ -3627,7 +3857,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float yDip = static_cast<float>(pt.y) / scale;
             bool hand = false;
             if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
-                hand = app->gfx->painter->modePillAt(xDip, yDip) >= 0;
+                // Hand only over the inactive pill: clicking the active one
+                // changes nothing, so it keeps the arrow.
+                const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
+                hand = pillMode >= 0 && pillMode != (app->appsMode ? 0 : 1);
             }
             if (!hand && app->gfx != nullptr && app->gfx->painter) {
                 hand = app->gfx->painter->capAt(xDip, yDip) >= 0;
@@ -3636,7 +3869,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const details_layout::Widths widths = popupWidths(*app);
                 hand = popup::moreMenuRowAtPoint(
                            xDip, yDip, static_cast<float>(widths.listDip),
-                           app->moreCount, render::kSearchRowHeightDip,
+                           app->moreCount, popup::searchRowHeightDip(render::textScaleFactor()),
                            render::kMoreMenuRowHeightDip,
                            moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip
                                                    : 0.0f) >= 0;
@@ -3657,7 +3890,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const details_layout::Widths widths = popupWidths(*app);
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                render::kSearchRowHeightDip, render::kMoreMenuRowHeightDip,
+                popup::searchRowHeightDip(render::textScaleFactor()), render::kMoreMenuRowHeightDip,
                 moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip : 0.0f);
             if (item >= 0 && static_cast<std::size_t>(item) != app->moreSelected) {
                 app->moreSelected = static_cast<std::size_t>(item);
@@ -3712,44 +3945,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     return 0;
                 }
             }
-            // Clickable primary/Actions caps (mirrors Enter / Ctrl+K / Esc;
-            // other caps stay draw-only).
+            // Clickable caps (glyph+label rects from the last draw).
             if (app->gfx != nullptr && app->gfx->painter) {
                 const int cap = app->gfx->painter->capAt(xDip, yDip);
-                if (cap == 1) {
-                    if (app->moreMenuOpen) {
-                        if (app->moreCount > 0 &&
-                            app->moreSelected < app->moreCount) {
-                            executeMoreAction(hwnd, *app,
-                                              app->moreItems[app->moreSelected].action);
-                        }
-                    } else if (popup::needsEmptyState(
-                                   popup::listVisible(app->settings.window.compact,
-                                                      app->appsMode, app->text.value()),
-                                   app->resultCount)) {
-                        // Empty-state primary slot is Esc: clear or hide.
-                        if (!app->text.value().empty()) {
-                            app->text.clear();
-                            onContentChanged(*app);
-                            notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE,
-                                                  kRootChildSearch);
-                        } else {
-                            hide(*app);
-                        }
-                    } else if (app->appsMode) {
-                        openSelected(*app);
-                    } else {
-                        activateSelected(*app, false);
-                    }
-                    return 0;
-                }
-                if (cap == 2) {
-                    if (app->moreMenuOpen) {
-                        closeMoreMenu(*app);
-                        onContentChanged(*app);
-                    } else {
-                        openMoreMenu(*app);
-                    }
+                if (cap >= 0) {
+                    activateCap(hwnd, *app, cap);
                     return 0;
                 }
             }
@@ -3757,7 +3957,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const details_layout::Widths widths = popupWidths(*app);
                 const int menuRow = popup::moreMenuRowAtPoint(
                     xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                    render::kSearchRowHeightDip, render::kMoreMenuRowHeightDip,
+                    popup::searchRowHeightDip(render::textScaleFactor()), render::kMoreMenuRowHeightDip,
                     moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip : 0.0f);
                 if (menuRow >= 0) {
                     app->moreSelected = static_cast<std::size_t>(menuRow);
@@ -3768,12 +3968,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             if (row >= 0) {
-                const std::size_t before = app->selected - app->scrollOffset;
+                const int before = popup::slideVisibleRow(app->selected, app->scrollOffset);
                 const std::size_t beforeSelected = app->selected;
                 app->selected = app->scrollOffset + static_cast<std::size_t>(row);
                 draw(*app);
                 if (app->selected != beforeSelected) notifyAccessibleSelection(*app);
-                beginSelectionSlide(*app, before, static_cast<std::size_t>(row));
+                if (before >= 0) {
+                    beginSelectionSlide(*app, static_cast<std::size_t>(before),
+                                        static_cast<std::size_t>(row));
+                }
                 activateSelected(*app, false);
             } else {
                 SetFocus(hwnd);

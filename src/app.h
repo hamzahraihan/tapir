@@ -122,7 +122,7 @@ struct AppState {
     // nothing has failed; replaced, never stacked; cleared on the next
     // keystroke, mode switch or hide.
     std::wstring statusText;
-    std::wstring moreFilter;
+    input::TextBuffer moreFilter;
     std::size_t moreSelected = 0;
     std::size_t moreCount = 0;
     std::array<popup::MoreItem, kMaxMoreActions> moreItems{};
@@ -146,7 +146,10 @@ const index::App* appAtResult(const AppState& app, std::size_t resultIndex);
 std::wstring_view ghostTitle(const AppState& app) noexcept;
 void moveSelection(AppState& app, int delta);
 void scrollResults(AppState& app, int notches);
-bool launchSelected(AppState& app, std::wstring& failureReason);
+// On failure, `failureReason` carries the detailed log text and
+// `errorCode` (when given) the Win32/HRESULT code behind it.
+bool launchSelected(AppState& app, std::wstring& failureReason,
+                    DWORD* errorCode = nullptr);
 
 } // namespace app
 } // namespace tapir

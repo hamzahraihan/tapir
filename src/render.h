@@ -21,6 +21,11 @@ namespace tapir::render {
 // is active. Palette colors switch to system colors while this is on.
 bool highContrastActive() noexcept;
 
+// Windows text-size factor (Settings > Accessibility > Text size), clamped
+// to [1, 2]; 1.0 when the query fails. Window sizing scales row/bar
+// heights by it (popup_logic scaled-height helpers) to match the tiers.
+float textScaleFactor() noexcept;
+
 inline constexpr float kSearchRowHeightDip = 62.0f;
 inline constexpr float kSectionHeaderHeightDip = 28.0f;
 inline constexpr float kResultRowHeightDip = 48.0f;
@@ -113,6 +118,9 @@ struct CommandBarView {
     bool showMore = true;
     bool showFilter = false;
     wchar_t filterGlyph = 0;
+    // True when the bar needs a second line (caps + status overflow);
+    // assembly and window height share this one builder-computed flag.
+    bool wrapped = false;
 };
 
 struct DetailsView {
@@ -175,9 +183,9 @@ public:
     // Mode (0=Apps, 1=Clipboard) whose search-row pill contains the DIP
     // point, or -1. Rects are those of the most recent draw.
     int modePillAt(float xDip, float yDip) const;
-    // Command-bar cap at the DIP point: 1 = primary (Enter/Esc slot),
-    // 2 = Actions/Esc slot, -1 = none. Rects are those of the most recent
-    // draw; only the primary and Actions caps are clickable.
+    // Command-bar cap at the DIP point, or -1: 1 primary (Enter/Esc slot),
+    // 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete.
+    // Rects cover glyph+label and are those of the most recent draw.
     int capAt(float xDip, float yDip) const;
     void setTarget(Microsoft::WRL::ComPtr<ID2D1RenderTarget> target);
     void applySettings(const Settings& settings);

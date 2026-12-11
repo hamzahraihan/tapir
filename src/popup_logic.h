@@ -28,9 +28,12 @@ struct MoreItem {
 // Apps launched through an AppsFolder AUMID (packaged and UWP apps) have no
 // file path and cannot be elevated by ShellExecuteEx, so their menu collapses
 // to Open: an action that can only fail is not offered. Clipboard mode ignores
-// the flag.
-std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp) noexcept;
-std::size_t filterMoreActions(bool appsMode, bool packagedApp,
+// the flag. With no valid selection (`hasSelection` false) every
+// row-dependent action is withheld — only context actions that do not act
+// on a row remain (clipboard: clear-all and details toggle; apps: none).
+std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
+                                         bool hasSelection) noexcept;
+std::size_t filterMoreActions(bool appsMode, bool packagedApp, bool hasSelection,
                               std::wstring_view query,
                               std::span<MoreItem> out) noexcept;
 
@@ -44,10 +47,39 @@ std::wstring_view pinMenuLabel(bool pinned) noexcept;
 // Menu PageUp/PageDown target: `current + delta` clamped into the item
 // range (0 when there are no items), mirroring list paging.
 int pageClampedIndex(int current, int delta, std::size_t count) noexcept;
-// Bounds text appended to an accessibility HelpText: at most 512
-// characters kept, plus a single ellipsis when longer. The full entry
-// remains reachable in the details pane; this only caps the announcement.
+// Bounds text appended to an accessibility HelpText: at most 4096
+// characters kept, plus a single ellipsis when longer. The cap exists so a
+// 1 MB entry cannot flood an announcement; 4096 keeps the pasted content
+// itself reachable for screen-reader users (the visual preview is one
+// line, and the details pane has no AT node).
 std::wstring cappedFullText(std::wstring_view text);
+// True when the selection sits inside the scrolled viewport
+// [scrollOffset, scrollOffset+visibleCount) — the guard for raising
+// selection announcements (an absolute index compared against the window
+// size alone would silence every selection past page 1).
+bool selectionAnnounceable(std::size_t selected, std::size_t scrollOffset,
+                           std::size_t visibleCount) noexcept;
+// Single source for menu naming-band presence: the band is drawn (and the
+// window sized, and hit-testing offset) exactly when the menu is open and
+// has a valid selection to name.
+bool menuNamesItem(bool menuOpen, bool hasSelection) noexcept;
+// Absolute entry index for the details pane, or -1 when there is no valid
+// selection in range. Viewport-independent: a wheel-scrolled-offscreen
+// selection still resolves (mirrors selectedPinned's absolute resolution).
+int detailsEntryIndex(std::size_t selected, std::size_t totalCount) noexcept;
+// True when an edit changed the query text — status sentences clear on
+// query-changing edits (typing, Backspace/Delete repairs), not on
+// navigation keys that leave the text alone.
+bool queryChangedByEdit(std::wstring_view before, std::wstring_view now) noexcept;
+// Visible-row position of the selection for the slide animation, or -1
+// when it sits above the window (guards the size_t subtraction underflow).
+int slideVisibleRow(std::size_t selected, std::size_t scrollOffset) noexcept;
+// Row/bar heights at a text-scale factor (bases 62/48/40 DIP, rounded;
+// identical to the bases at factor 1.0). Window sizing uses these so the
+// popup geometry follows the scaled text tiers.
+float searchRowHeightDip(float textScale) noexcept;
+float resultRowHeightDip(float textScale) noexcept;
+float commandBarHeightDip(float textScale) noexcept;
 // Root accessibility description: a present status sentence wins; in the
 // empty state the painted empty label is the description, so assistive
 // tech announces it instead of silence.
@@ -88,9 +120,33 @@ bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
 // (selection independence is deliberate; callers cue it instead of acting).
 bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
                         std::size_t visibleRows, std::size_t totalRows) noexcept;
-// Undo-cap precedence: a present status sentence always wins the bar's
-// middle space over the (transient) undo hint cap.
-bool showUndoHint(bool hasSnapshot, bool statusPresent) noexcept;
+// Undo-cap visibility: shown exactly while a deletion snapshot exists
+// (the two-line wrap, not suppression, now makes the room for it).
+bool showUndoHint(bool hasSnapshot) noexcept;
+
+// One command-bar cap block's texts for the wrap estimator below.
+// `yieldRank` mirrors the renderer's measured precedence net: when a
+// status sentence is present and the bar overflows, the Pin cap yields
+// first (rank 1), then Del (rank 2); rank 0 caps never yield.
+struct BarCapText {
+    std::wstring_view key;
+    std::wstring_view label;
+    int yieldRank = 0;
+};
+// Whether the command bar needs a second line at `listWidthDip`: estimated
+// total of margins, funnel extent, cap blocks and the status sentence
+// (per-char estimates for the 11pt key/label tiers and the 12pt semibold
+// status tier, all scaled by `textScale`) exceeds the list width — after
+// the renderer's precedence yields above, so ordinary deletes stay on one
+// line (Pin drops) and only a still-overflowing bar wraps. Constants are
+// DirectWrite-measured averages for the same formats; the renderer keeps
+// the final measured say (cap drops, then ellipsization). The renderer
+// and desiredHeightDip share this one estimate.
+bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
+                     bool funnelLabelShown,
+                     std::span<const BarCapText> leftCaps,
+                     std::span<const BarCapText> rightCaps,
+                     std::wstring_view status) noexcept;
 // One mode pill's hit rect (DIPs, search-row band) and the mode it selects
 // (0 = Apps, 1 = Clipboard).
 struct ModePillHit {

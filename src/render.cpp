@@ -132,16 +132,18 @@ struct Painter::Impl {
     std::size_t modePillCount = 0;
     float modePillTopDip = 0.0f;
     float modePillHeightDip = 0.0f;
-    // Clickable command-bar cap rects (DIP) from the most recent draw.
-    struct CapRect {
+    // Clickable command-bar cap rects (DIP, glyph+label) from the most
+    // recent draw. Kinds: 1 primary, 2 Actions/Esc slot, 3 Del, 4 Pin,
+    // 5 Undo, 6 Shift+Enter, 7 ghost Complete.
+    struct CapHit {
         float left = 0.0f;
         float top = 0.0f;
         float width = 0.0f;
         float height = 0.0f;
-        bool valid = false;
+        int kind = -1;
     };
-    CapRect primaryCap;
-    CapRect moreCap;
+    std::array<CapHit, 7> caps{};
+    std::size_t capCount = 0;
 };
 
 namespace {
@@ -297,22 +299,6 @@ bool recreateBrushes(Impl& p) {
     ok = makeBrush(c.muted, separatorAlpha, p.separator) && ok;
     ok = makeBrush(keyColor, 1.0f, p.key) && ok;
     return ok;
-}
-
-// Windows text-size factor (Settings > Accessibility > Text size), clamped
-// to a sane range; 1.0 when the query fails. Applied at format creation so
-// every tier scales together; the target DPI still handles display scaling.
-#ifndef SPI_GETTEXTSCALEFACTOR
-#define SPI_GETTEXTSCALEFACTOR 0x0094
-#endif
-float textScaleFactor() noexcept {
-    float value = 1.0f;
-    if (SystemParametersInfoW(SPI_GETTEXTSCALEFACTOR, 0, &value, 0) && value > 0.0f) {
-        if (value < 1.0f) return 1.0f;
-        if (value > 2.0f) return 2.0f;
-        return value;
-    }
-    return 1.0f;
 }
 
 bool createFormats(Impl& p) {
@@ -761,7 +747,7 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
 float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
     const float rowHeight = kMoreMenuRowHeightDip * scale;
     const float menuWidth = width - 32.0f * scale;
-    const float y = kSearchRowHeightDip * scale + 8.0f * scale;
+    const float y = popup::searchRowHeightDip(textScaleFactor()) * scale + 8.0f * scale;
     if (menuWidth <= 0.0f) return y;
     if (menu.rowCount == 0 && menu.rows == nullptr) return y;
 
@@ -970,22 +956,31 @@ std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view te
 void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status,
                     float y, float width, float height, float scale) {
     p.target->FillRectangle(D2D1::RectF(0.0f, y, width, y + scale), p.surface.Get());
-    p.primaryCap = {};
-    p.moreCap = {};
-    const float capY = y + (height - 22.0f * scale) * 0.5f;
+    p.capCount = 0;
+    const auto storeCap = [&](float x, float y, float w, int kind) {
+        if (p.capCount < p.caps.size()) {
+            p.caps[p.capCount++] = {x / scale, y / scale, w / scale, 22.0f, kind};
+        }
+    };
+    // Two-line layout when wrapped: left caps + status on line 1, the
+    // right segment on line 2. `height` is the full (possibly doubled) bar.
+    const float singleH = bar.wrapped ? height * 0.5f : height;
+    const float capY = y + (singleH - 22.0f * scale) * 0.5f;
+    const float capY2 = y + singleH + (singleH - 22.0f * scale) * 0.5f;
+    const float rightCapY = bar.wrapped ? capY2 : capY;
     float left = 16.0f * scale;
     if (bar.showFilter && bar.filterGlyph != 0) {
         drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(),
                      std::wstring_view(&bar.filterGlyph, 1), left, y,
-                     20.0f * scale, height);
+                     20.0f * scale, singleH);
         left += 24.0f * scale;
         // Spell the glyph out when the bar has room for it (the glyph alone
         // is the cue at narrow widths).
         if (width >= 560.0f * scale) {
             const float labelW = textWidth(p, tapir::util::TextFormatId::label,
-                                            L"filter", 100.0f * scale, height);
+                                            L"filter", 100.0f * scale, singleH);
             drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), L"filter",
-                         left, y, labelW + scale, height);
+                         left, y, labelW + scale, singleH);
             left += labelW + 8.0f * scale;
         }
     }
@@ -999,10 +994,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
 
     // Status precedence (safety net): for the bounded delete-family
     // sentences the full text (remedy tail included) is kept by yielding
-    // lower-priority caps first — assembly already suppresses the Undo cap
-    // while a sentence shows, and here Pin, then Del, drop out (measured)
-    // when the sentence still would not fit. Longer failure sentences can
-    // still ellipsize beyond that. The keys themselves keep working.
+    // lower-priority caps first — here Pin, then Del, drop out (measured)
+    // when the sentence still would not fit; the two-line wrap (above)
+    // usually makes the room first, and the Undo cap now coexists with
+    // the sentence. Longer failure sentences can still ellipsize beyond
+    // that. The keys themselves keep working.
     const bool hasStatus = !status.empty();
     const float statusW =
         hasStatus ? textWidthCustom(p, p.statusFormat.Get(), status,
@@ -1025,7 +1021,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     bool showDel = !bar.deleteKey.empty();
     bool showPin = !bar.pinKey.empty();
     const auto statusAvailable = [&]() {
-        return width - 16.0f * scale - rightExtent - 12.0f * scale - leftExtent;
+        // Wrapped: the right segment is on line 2 and does not compete
+        // with the sentence on line 1.
+        return width - 16.0f * scale - (bar.wrapped ? 0.0f : rightExtent) -
+               12.0f * scale - leftExtent;
     };
     if (hasStatus && showPin && statusAvailable() < statusW) {
         showPin = false;
@@ -1039,47 +1038,41 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // Clipboard-mode hints in the free left segment, same cap+label blocks as
     // the right side. The status sentence draws after them and clips before
     // the right-hand blocks, so the three never collide at sane widths.
-    if (showDel) {
-        drawActionBlock(p, bar.deleteKey, bar.deleteLabel, left, capY, height, scale);
-        left += blockWidth(bar.deleteKey, bar.deleteLabel) + 12.0f * scale;
-    }
-    if (showPin) {
-        drawActionBlock(p, bar.pinKey, bar.pinLabel, left, capY, height, scale);
-        left += blockWidth(bar.pinKey, bar.pinLabel) + 12.0f * scale;
-    }
+    const auto drawLeftBlock = [&](std::wstring_view key, std::wstring_view label,
+                                   int kind) {
+        const float bw = blockWidth(key, label);
+        storeCap(left, capY, bw, kind);
+        drawActionBlock(p, key, label, left, capY, height, scale);
+        left += bw + 12.0f * scale;
+    };
+    if (showDel) drawLeftBlock(bar.deleteKey, bar.deleteLabel, 3);
+    if (showPin) drawLeftBlock(bar.pinKey, bar.pinLabel, 4);
     // Undo hint, present only while a deletion snapshot exists.
-    if (!bar.undoKey.empty()) {
-        drawActionBlock(p, bar.undoKey, bar.undoLabel, left, capY, height, scale);
-        left += blockWidth(bar.undoKey, bar.undoLabel) + 12.0f * scale;
-    }
+    if (!bar.undoKey.empty()) drawLeftBlock(bar.undoKey, bar.undoLabel, 5);
     // Ghost-completion hint, only present while the ghost itself is on screen.
-    if (!bar.completeKey.empty()) {
-        drawActionBlock(p, bar.completeKey, bar.completeLabel, left, capY, height, scale);
-        left += blockWidth(bar.completeKey, bar.completeLabel) + 12.0f * scale;
-    }
+    if (!bar.completeKey.empty()) drawLeftBlock(bar.completeKey, bar.completeLabel, 7);
 
     float x = width - 16.0f * scale;
-    const auto capWOf = [&](std::wstring_view key) {
-        return textWidth(p, tapir::util::TextFormatId::key, key, 160.0f * scale,
-                         22.0f * scale) +
-               12.0f * scale;
-    };
     if (bar.showMore && !bar.moreKey.empty()) {
-        x -= blockWidth(bar.moreKey, bar.moreLabel);
-        p.moreCap = {x / scale, capY / scale, capWOf(bar.moreKey) / scale, 22.0f, true};
-        drawActionBlock(p, bar.moreKey, bar.moreLabel, x, capY, height, scale);
+        const float bw = blockWidth(bar.moreKey, bar.moreLabel);
+        x -= bw;
+        storeCap(x, rightCapY, bw, 2);
+        drawActionBlock(p, bar.moreKey, bar.moreLabel, x, rightCapY, singleH, scale);
         x -= 12.0f * scale;
     }
     // Copy-only hint between the primary action and Actions (Clipboard).
     if (!bar.shiftEnterKey.empty()) {
-        x -= blockWidth(bar.shiftEnterKey, bar.shiftEnterLabel);
-        drawActionBlock(p, bar.shiftEnterKey, bar.shiftEnterLabel, x, capY, height, scale);
+        const float bw = blockWidth(bar.shiftEnterKey, bar.shiftEnterLabel);
+        x -= bw;
+        storeCap(x, rightCapY, bw, 6);
+        drawActionBlock(p, bar.shiftEnterKey, bar.shiftEnterLabel, x, rightCapY, singleH, scale);
         x -= 12.0f * scale;
     }
     if (!bar.primaryKey.empty()) {
-        x -= blockWidth(bar.primaryKey, bar.primaryLabel);
-        p.primaryCap = {x / scale, capY / scale, capWOf(bar.primaryKey) / scale, 22.0f, true};
-        drawActionBlock(p, bar.primaryKey, bar.primaryLabel, x, capY, height, scale);
+        const float bw = blockWidth(bar.primaryKey, bar.primaryLabel);
+        x -= bw;
+        storeCap(x, rightCapY, bw, 1);
+        drawActionBlock(p, bar.primaryKey, bar.primaryLabel, x, rightCapY, singleH, scale);
     }
 
     // A failure sentence shares the bar with the hints instead of adding a row,
@@ -1087,7 +1080,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // message. The action hints stay right-aligned; the sentence grows left to
     // right and is clipped with an ellipsis before it can reach them.
     if (!status.empty()) {
-        const float available = x - 12.0f * scale - left;
+        // Wrapped: the right segment sits on line 2, so line 1's sentence
+        // may use the full width past the left caps (matching the
+        // precedence fit above).
+        const float available = bar.wrapped ? (width - 16.0f * scale - left)
+                                            : (x - 12.0f * scale - left);
         if (available > 0.0f) {
             const std::wstring shown = fitToWidth(
                 p, p.statusFormat.Get(), status, available, height);
@@ -1096,7 +1093,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 (!shown.empty() && shown.front() == L'\u2715') ? p.failureText.Get()
                                                                : p.statusText.Get();
             drawSegmentCustom(p, p.statusFormat.Get(), statusBrush, shown,
-                              left, y, available, height);
+                              left, y, available, singleH);
         }
     }
 }
@@ -1114,6 +1111,23 @@ bool highContrastActive() noexcept {
     return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(highContrast), &highContrast, 0) !=
                FALSE &&
            (highContrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
+// Windows text-size factor (Settings > Accessibility > Text size), clamped
+// to a sane range; 1.0 when the query fails. Applied at format creation so
+// every tier scales together; the target DPI still handles display scaling.
+// Declared in render.h so window sizing can scale row/bar heights with it.
+#ifndef SPI_GETTEXTSCALEFACTOR
+#define SPI_GETTEXTSCALEFACTOR 0x0094
+#endif
+float textScaleFactor() noexcept {
+    float value = 1.0f;
+    if (SystemParametersInfoW(SPI_GETTEXTSCALEFACTOR, 0, &value, 0) && value > 0.0f) {
+        if (value < 1.0f) return 1.0f;
+        if (value > 2.0f) return 2.0f;
+        return value;
+    }
+    return 1.0f;
 }
 
 PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast) noexcept {
@@ -1155,12 +1169,13 @@ int Painter::modePillAt(float xDip, float yDip) const {
 
 int Painter::capAt(float xDip, float yDip) const {
     if (!impl_) return -1;
-    const auto contains = [&](const Impl::CapRect& r) {
-        return r.valid && xDip >= r.left && xDip < r.left + r.width && yDip >= r.top &&
-               yDip < r.top + r.height;
-    };
-    if (contains(impl_->primaryCap)) return 1;
-    if (contains(impl_->moreCap)) return 2;
+    for (std::size_t i = 0; i < impl_->capCount; ++i) {
+        const Impl::CapHit& r = impl_->caps[i];
+        if (xDip >= r.left && xDip < r.left + r.width && yDip >= r.top &&
+            yDip < r.top + r.height) {
+            return r.kind;
+        }
+    }
     return -1;
 }
 
@@ -1194,15 +1209,25 @@ void Painter::draw(const PaletteView& view) {
     // dpi/96 factor is 1.0 here. Do not reintroduce it — that would
     // double-scale layout while glyphs stayed small.
     const float scale = 1.0f;
+    p.capCount = 0;
+    // If the text-size factor moved without an applySettings recreation
+    // (e.g. a settings broadcast that skipped it), recreate formats and
+    // drop cached layouts here so no frame mixes old/new text metrics.
+    if (textScaleFactor() != p.textScale) {
+        p.layoutCache.clear();
+        if (!createFormats(p)) return;
+    }
+    const float textFactor = p.textScale;
     const float listWidth = view.search.widthDip * scale;
     const bool showDetails = view.details.show && view.details.widthDip > 0.0f &&
                               view.details.heightDip > 0.0f;
     const float paneWidth = showDetails ? view.details.widthDip * scale : 0.0f;
     const float width = listWidth + paneWidth;
     const float searchHeight = view.search.heightDip * scale;
-    const float rowHeight = kResultRowHeightDip * scale;
+    const float rowHeight = popup::resultRowHeightDip(textFactor) * scale;
     const float headerHeight = kSectionHeaderHeightDip * scale;
-    const float barHeight = kCommandBarHeightDip * scale;
+    const float barHeight = popup::commandBarHeightDip(textFactor) * scale *
+                            (view.commands.wrapped ? 2.0f : 1.0f);
     const bool listVisible = view.listVisible;
     const float shownRows = view.rowCount > 0 ? static_cast<float>(view.rowCount)
                                                : (view.showEmptyState ? 1.0f : 0.0f);
@@ -1280,23 +1305,34 @@ void Painter::draw(const PaletteView& view) {
             }
 
             // Offscreen-selection cue: when wheel scrolling has taken the
-            // selected row out of the window, a short chevron at the left
-            // inset of the nearest edge row points toward it (apex up when
-            // the selection is above, down when below). Short and inset so
-            // it cannot read as a separator rule or as the selection itself.
-            if (!anySelectedVisible && view.rowCount > 0 && view.totalRowCount > 0) {
+            // selected row out of the window, a short chevron in the right
+            // gutter of the nearest edge row points toward it (apex up when
+            // the selection is above, down when below). The gutter spot
+            // (centered 14 DIP from the edge, arms ±6) stays clear of the
+            // icon tile, the right-inset timestamp zone and the 3 DIP thumb
+            // track at -6..-3; the chevron hugs the row's edge band, clear
+            // of the title/subtitle lines, and is clipped to the edge row's
+            // rect so it can never paint into a neighbouring row.
+            if (!anySelectedVisible && view.rowCount > 0 && view.totalRowCount > 0 &&
+                view.selectedRow < view.totalRowCount) {
                 const bool above = view.selectedRow < view.firstVisibleRow;
-                const float cx = 24.0f * scale;
-                const float apexY = above ? firstRowTop + 1.0f * scale
-                                          : y - 1.0f * scale;
-                const float armY = above ? firstRowTop + 5.0f * scale
-                                         : y - 5.0f * scale;
-                p.target->DrawLine(D2D1::Point2F(cx - 10.0f * scale, armY),
+                const float edgeTop = above ? firstRowTop : y - rowHeight;
+                const float cx = listWidth - 14.0f * scale;
+                const float apexY = above ? edgeTop + 2.0f * scale
+                                          : y - 2.0f * scale;
+                const float armY = above ? edgeTop + 7.0f * scale
+                                         : y - 7.0f * scale;
+                p.target->PushAxisAlignedClip(
+                    D2D1::RectF(8.0f * scale, edgeTop + 2.0f * scale,
+                                listWidth - 8.0f * scale, edgeTop + rowHeight - 2.0f * scale),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                p.target->DrawLine(D2D1::Point2F(cx - 6.0f * scale, armY),
                                    D2D1::Point2F(cx, apexY), p.muted.Get(),
-                                   2.0f * scale);
+                                   2.5f * scale);
                 p.target->DrawLine(D2D1::Point2F(cx, apexY),
-                                   D2D1::Point2F(cx + 10.0f * scale, armY),
-                                   p.muted.Get(), 2.0f * scale);
+                                   D2D1::Point2F(cx + 6.0f * scale, armY),
+                                   p.muted.Get(), 2.5f * scale);
+                p.target->PopAxisAlignedClip();
             }
 
             // Scroll-position indicator, mirroring the details pane: a 3 DIP
