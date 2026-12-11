@@ -526,6 +526,28 @@ TEST_CASE("high contrast muted also clears the button-face surface") {
     }
 }
 
+TEST_CASE("high contrast accent is corrected against the button-face surface") {
+    // The accent (letter-tile glyph) draws on COLOR_BTNFACE in HC. A
+    // highlight that reads on the window (5.93:1) can fail on a differing
+    // button face (1.33:1); the accent must clear both at 4.5:1.
+    SystemPalette system = highContrastWhite();
+    system.highlight = rgb(100, 100, 100);
+    system.buttonFace = rgb(0x77, 0x77, 0x77);
+    REQUIRE(contrastRatio(system.highlight, system.window) >= kMinimumTextContrastRatio);
+    REQUIRE(contrastRatio(system.highlight, system.buttonFace) < kMinimumTextContrastRatio);
+
+    const PaletteColors palette = effectivePalette(Settings::Theme{}, true, system);
+    CHECK(palette.accent != system.highlight);
+    checkReadable(palette.accent, palette.background, "HC accent on window");
+    checkReadable(palette.accent, palette.surface, "HC accent on button face");
+
+    // Stock palettes (button face == window) keep the highlight verbatim.
+    for (const SystemPalette& stock : {highContrastBlack(), highContrastWhite()}) {
+        const PaletteColors p = effectivePalette(Settings::Theme{}, true, stock);
+        CHECK(p.accent == stock.highlight);
+    }
+}
+
 TEST_CASE("high contrast maps the Windows system palette") {
     const SystemPalette system = highContrastBlack();
     const PaletteColors palette = effectivePalette(Settings::Theme{}, true, system);

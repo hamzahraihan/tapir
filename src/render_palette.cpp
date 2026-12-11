@@ -299,8 +299,12 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
     const Rgb foregroundSurfaces[]{palette.background, palette.surface};
     palette.foreground = readableOnSurfaces(foregroundSurfaces, system.windowText,
                                             contrastingBlackWhite(palette.background));
-    palette.accent =
-        readableOn(palette.background, system.highlight, palette.foreground);
+    // Accent text/glyphs draw on the button-face surface too (letter-tile
+    // glyph in HC), so the highlight must clear both grounds. The
+    // menu-selected ground stays excluded by design: there the accent is
+    // a 3-DIP graphic bar, not text.
+    palette.accent = readableOnSurfaces(foregroundSurfaces, system.highlight,
+                                        palette.foreground);
     // Muted text also renders on the button-face surface (details pane,
     // tiles), which need not match the window color — derive muted against
     // both, not the background alone.

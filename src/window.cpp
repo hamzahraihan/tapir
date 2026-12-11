@@ -407,6 +407,7 @@ int desiredHeightDip(const AppState& app) noexcept {
     const float searchHeight = popup::searchRowHeightDip(scale);
     const float resultHeight = popup::resultRowHeightDip(scale);
     const float commandBarHeight = popup::commandBarHeightDip(scale);
+    const float headerBand = popup::sectionHeaderHeightDip(scale);
     const auto barLines = [&app](bool emptyState) {
         try {
             return buildCommandBar(app, emptyState).wrapped ? 2.0f : 1.0f;
@@ -416,11 +417,11 @@ int desiredHeightDip(const AppState& app) noexcept {
     };
     if (app.moreMenuOpen) {
         const int rows = app.moreCount > 0 ? static_cast<int>(app.moreCount) : 1;
-        return static_cast<int>(searchHeight + 8.0f +
-                                 (moreMenuNamesItem(app) ? render::kSectionHeaderHeightDip
-                                                         : 0.0f) +
-                                 static_cast<float>(rows) * render::kMoreMenuRowHeightDip +
-                                 12.0f + commandBarHeight * barLines(false));
+        return static_cast<int>(searchHeight + popup::menuTopGapDip(scale) +
+                                 (moreMenuNamesItem(app) ? headerBand : 0.0f) +
+                                 static_cast<float>(rows) * popup::menuRowHeightDip(scale) +
+                                 popup::menuCardPaddingDip(scale) +
+                                 commandBarHeight * barLines(false));
     }
     const bool listVisible = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
@@ -431,7 +432,7 @@ int desiredHeightDip(const AppState& app) noexcept {
     // suppression in draw()).
     const int headerCount = rows > 0 ? sectionHeaderCount(app) : 0;
     return static_cast<int>(searchHeight +
-                             static_cast<float>(headerCount) * render::kSectionHeaderHeightDip +
+                             static_cast<float>(headerCount) * headerBand +
                              static_cast<float>(shown) * resultHeight +
                              commandBarHeight *
                                  barLines(popup::needsEmptyState(listVisible,
@@ -449,13 +450,13 @@ int maxHeightDip(const AppState& app) noexcept {
     // state after a status sentence lands.
     const int listHeight = static_cast<int>(
         searchHeight +
-        static_cast<float>(headerCount) * render::kSectionHeaderHeightDip +
+        static_cast<float>(headerCount) * popup::sectionHeaderHeightDip(scale) +
         static_cast<float>(rows) * resultHeight +
         commandBarHeight * 2.0f);
     const int menuHeight = static_cast<int>(
-        searchHeight + 8.0f + render::kSectionHeaderHeightDip +
-        static_cast<float>(kMaxMoreActions) * render::kMoreMenuRowHeightDip + 12.0f +
-        commandBarHeight * 2.0f);
+        searchHeight + popup::menuTopGapDip(scale) + popup::sectionHeaderHeightDip(scale) +
+        static_cast<float>(kMaxMoreActions) * popup::menuRowHeightDip(scale) +
+        popup::menuCardPaddingDip(scale) + commandBarHeight * 2.0f);
     return std::max(listHeight, menuHeight);
 }
 
@@ -634,14 +635,94 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         addRight(build.view.primaryKey, build.view.primaryLabel);
         addRight(build.view.shiftEnterKey, build.view.shiftEnterLabel);
         addRight(build.view.moreKey, build.view.moreLabel);
+        // The funnel word always draws beside the glyph (U8), at any width.
         build.wrapped = popup::commandBarWraps(
-            listW, factor, build.view.showFilter, listW >= 560.0f,
+            listW, factor, build.view.showFilter, true,
             std::span<const popup::BarCapText>(leftCaps.data(), leftCount),
             std::span<const popup::BarCapText>(rightCaps.data(), rightCount),
             app.statusText);
         build.view.wrapped = build.wrapped;
     }
     return build;
+}
+
+// Command-bar hints folded into the Search node's HelpText (U2): the same
+// assembled caps sighted users see, spoken as "Key Verb." units. Empty
+// when no bar is drawn (compact-collapsed list), so AT hears only what is
+// on screen. The status sentence itself already reaches AT as the Root
+// description (accessibleRootDescription) and is not repeated here.
+std::wstring barHintText(const AppState& app) {
+    const bool listVisibleNow = popup::listVisible(
+        app.settings.window.compact, app.appsMode, app.text.value());
+    if (!app.moreMenuOpen && !listVisibleNow) return {};
+    const bool showEmpty = popup::needsEmptyState(listVisibleNow, app.resultCount);
+    const CommandBarBuild build = buildCommandBar(app, showEmpty);
+    const render::CommandBarView& bar = build.view;
+    std::wstring out;
+    const auto add = [&](std::wstring_view key, std::wstring_view label) {
+        if (key.empty()) return;
+        if (!out.empty()) out += L" ";
+        out += key;
+        std::wstring_view verb = label;
+        if (!verb.empty() && verb.front() == L' ') verb.remove_prefix(1);
+        if (!verb.empty()) {
+            out += L" ";
+            out += verb;
+        }
+        out += L".";
+    };
+    add(bar.completeKey, bar.completeLabel);
+    add(bar.deleteKey, bar.deleteLabel);
+    add(bar.pinKey, bar.pinLabel);
+    add(bar.undoKey, bar.undoLabel);
+    add(bar.primaryKey, bar.primaryLabel);
+    add(bar.shiftEnterKey, bar.shiftEnterLabel);
+    if (bar.showMore) add(bar.moreKey, bar.moreLabel);
+    return out;
+}
+
+// Details-pane summary folded into the Search node's HelpText (U2): the
+// pane footer line (kind, absolute time, size) for the selected entry,
+// resolved absolutely so an offscreen selection still summarizes. Empty
+// when the pane is closed or nothing is selected.
+std::wstring detailsSummaryText(const AppState& app) {
+    if (app.appsMode || app.clipboard == nullptr) return {};
+    if (popupWidths(app).paneDip <= 0) return {};
+    const int index = popup::detailsEntryIndex(app.selected, app.resultCount);
+    if (index < 0 || static_cast<std::size_t>(index) >= app.results.size()) return {};
+    const clipboard::Entry* entry =
+        app.clipboard->EntryAt(app.results[index].index);
+    if (entry == nullptr) return {};
+    std::wstring_view kind = L"Text";
+    switch (entry->kind) {
+    case clipboard::ClipboardKind::Link:
+        kind = L"Link";
+        break;
+    case clipboard::ClipboardKind::Code:
+        kind = L"Code";
+        break;
+    case clipboard::ClipboardKind::Path:
+        kind = L"Path";
+        break;
+    case clipboard::ClipboardKind::Image:
+        kind = L"Image";
+        break;
+    default:
+        break;
+    }
+    FILETIME nowFiletime{};
+    GetSystemTimeAsFileTime(&nowFiletime);
+    const std::uint64_t nowTicks =
+        (static_cast<std::uint64_t>(nowFiletime.dwHighDateTime) << 32) |
+        static_cast<std::uint64_t>(nowFiletime.dwLowDateTime);
+    std::wstring out = L"Details: ";
+    out += kind;
+    out += L", ";
+    out += clipboard::AbsoluteTime(entry->filetime, nowTicks);
+    out += L", ";
+    out += std::to_wstring(entry->text.size());
+    out += L" chars.";
+    return out;
 }
 
 void draw(AppState& app) {
@@ -663,7 +744,13 @@ void draw(AppState& app) {
     std::wstring footerCopied;
     std::array<std::wstring, kMaxResults> timestamps{};
 
+    // Compact cold-open (U7): the collapsed search row is all a first-run
+    // user sees, so its placeholder teaches the one verb beyond typing.
+    const bool collapsedColdOpen = !app.moreMenuOpen && app.appsMode &&
+        app.text.value().empty() &&
+        !popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value());
     const std::wstring_view placeholder = app.moreMenuOpen ? L"Filter actions..."
+        : collapsedColdOpen ? L"Search apps... \u00B7 Tab: clipboard"
         : app.appsMode ? L"Search apps..." : L"Search clipboard...";
     // Leading glyph: mode glyph normally; the Fluent hamburger while the
     // menu is open (the Actions pill already names the context).
@@ -767,27 +854,20 @@ void draw(AppState& app) {
         view.menu.rows = menuRows.data();
         view.menu.rowCount = app.moreCount;
         if (moreMenuNamesItem(app)) {
-            // The same title/preview the selected row shows; bounded copy —
-            // the renderer ellipsizes to the card width anyway.
-            constexpr std::size_t kMaxMenuItemChars = 80;
+            // The same title/preview the selected row shows, through the
+            // trim-then-fallback helper: whenever the band predicate holds
+            // the drawn label is non-empty, so the renderer's
+            // itemLabel.empty() draw gate and every predicate-keyed
+            // height/hit offset agree by construction.
+            std::wstring_view name;
             if (app.appsMode) {
                 if (const index::App* target = app::appAtResult(app, app.selected)) {
-                    menuItemLabel = L"For ";
-                    menuItemLabel.append(target->name.substr(0, kMaxMenuItemChars));
+                    name = target->name;
                 }
             } else if (app.clipboard != nullptr && app.selected < app.results.size()) {
-                const std::wstring_view preview =
-                    app.clipboard->PreviewAt(app.results[app.selected].index);
-                if (!preview.empty()) {
-                    menuItemLabel = L"For ";
-                    menuItemLabel.append(preview.substr(0, kMaxMenuItemChars));
-                }
+                name = app.clipboard->PreviewAt(app.results[app.selected].index);
             }
-            // Guarantee: whenever the band predicate holds, the drawn label
-            // is non-empty, so the renderer's itemLabel.empty() draw gate
-            // and every predicate-keyed height/hit offset agree by
-            // construction (an all-whitespace preview names nothing).
-            if (menuItemLabel.empty()) menuItemLabel = L"For selected item";
+            menuItemLabel = popup::forSelectedItemLabel(name);
             view.menu.itemLabel = menuItemLabel;
         }
     }
@@ -1218,7 +1298,7 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
     return popup::resultRowAtY(
         yDip, rowCount,
         std::span<const std::size_t>(headerRows.data(), headerCount),
-        popup::searchRowHeightDip(render::textScaleFactor()), render::kSectionHeaderHeightDip,
+        popup::searchRowHeightDip(render::textScaleFactor()), popup::sectionHeaderHeightDip(render::textScaleFactor()),
         popup::resultRowHeightDip(render::textScaleFactor()));
 }
 
@@ -1716,7 +1796,7 @@ std::wstring resultSubtitle(const AppState& app, std::size_t resultIndex) {
             app.clipboard->PreviewAt(app.results[resultIndex].index);
         if (entry->text != preview) {
             subtitle += L" \u00b7 ";
-            // Bounded append (512 chars + ellipsis): an entry can be up to
+            // Bounded append (4096 chars + ellipsis): an entry can be up to
             // the 1 MB per-entry cap, far beyond an announcement.
             subtitle += popup::cappedFullText(entry->text);
         }
@@ -1748,7 +1828,7 @@ bool rowScreenRect(const AppState& app, std::size_t resultIndex, RECT* out) {
     const float topDip =
         popup::searchRowHeightDip(render::textScaleFactor()) +
         static_cast<float>(sectionHeadersAbove(app, resultIndex)) *
-            render::kSectionHeaderHeightDip +
+            popup::sectionHeaderHeightDip(render::textScaleFactor()) +
         static_cast<float>(resultIndex - app.scrollOffset) * popup::resultRowHeightDip(render::textScaleFactor());
     const float rightDip = static_cast<float>(popupWidths(app).listDip);
     POINT origin{0, 0};
@@ -2208,8 +2288,8 @@ public:
             const details_layout::Widths widths = popupWidths(app_);
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
-                popup::searchRowHeightDip(render::textScaleFactor()), render::kMoreMenuRowHeightDip,
-                moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip : 0.0f);
+                popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
+                moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()));
             pvarChild->lVal = item >= 0 ? item + 1 : CHILDID_SELF;
             return S_OK;
         }
@@ -2835,9 +2915,16 @@ private:
     }
 
     std::wstring_view placeholderText() const noexcept {
+        // Mirrors the drawn placeholder, including the compact cold-open
+        // teaching hint (U7).
+        const bool collapsedColdOpen = !app_.moreMenuOpen && app_.appsMode &&
+            app_.text.value().empty() &&
+            !popup::listVisible(app_.settings.window.compact, app_.appsMode,
+                                app_.text.value());
         return app_.moreMenuOpen ? std::wstring_view(L"Filter actions...")
-                                 : app_.appsMode ? std::wstring_view(L"Search apps...")
-                                                 : std::wstring_view(L"Search clipboard...");
+            : collapsedColdOpen ? std::wstring_view(L"Search apps... \u00B7 Tab: clipboard")
+            : app_.appsMode ? std::wstring_view(L"Search apps...")
+                            : std::wstring_view(L"Search clipboard...");
     }
 
     std::wstring_view rowName() const noexcept {
@@ -2903,9 +2990,25 @@ private:
 
     std::wstring helpText() const {
         switch (kind_) {
-        case Node::Search:
-            // Edit spec: while the field is empty the cue banner is the HelpText.
-            return std::wstring(valueText().empty() ? placeholderText() : std::wstring_view{});
+        case Node::Search: {
+            // Edit spec: while the field is empty the cue banner is the
+            // HelpText. U2 folds the drawn command-bar hints (and the
+            // details-pane summary when open) in after it, so AT users get
+            // the same affordances sighted users see in the bar.
+            std::wstring out =
+                valueText().empty() ? std::wstring(placeholderText()) : std::wstring{};
+            const std::wstring hints = barHintText(app_);
+            if (!hints.empty()) {
+                if (!out.empty()) out += L" ";
+                out += hints;
+            }
+            const std::wstring summary = detailsSummaryText(app_);
+            if (!summary.empty()) {
+                if (!out.empty()) out += L" ";
+                out += summary;
+            }
+            return out;
+        }
         case Node::Row:
             return resultSubtitle(app_, index_);
         default:
@@ -3019,7 +3122,7 @@ private:
             const int shown = std::max(1, static_cast<int>(app::visibleRowCount(app_)));
             const int headers = sectionHeaderCount(app_);
             const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) +
-                                 static_cast<float>(headers) * render::kSectionHeaderHeightDip;
+                                 static_cast<float>(headers) * popup::sectionHeaderHeightDip(render::textScaleFactor());
             *pxLeft = origin.x;
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth = static_cast<long>(std::lround(listW * scale));
@@ -3038,24 +3141,27 @@ private:
         }
         case Node::Menu: {
             const int rows = app_.moreCount > 0 ? static_cast<int>(app_.moreCount) : 1;
-            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) + 8.0f;
+            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) +
+                                 popup::menuTopGapDip(render::textScaleFactor());
             *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth =
                 static_cast<long>(std::lround((listW - 32.0f) * scale));
             *pcyHeight = static_cast<long>(std::lround(
-                ((moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip : 0.0f) +
-                 static_cast<float>(rows) * render::kMoreMenuRowHeightDip + 12.0f) *
+                ((moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f) +
+                 static_cast<float>(rows) * popup::menuRowHeightDip(render::textScaleFactor()) +
+                 popup::menuCardPaddingDip(render::textScaleFactor())) *
                 scale));
             return true;
         }
         case Node::MenuItem: {
             if (index_ >= app_.moreCount) return false;
-            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) + 8.0f +
-                                 (moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip
+            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) +
+                                 popup::menuTopGapDip(render::textScaleFactor()) +
+                                 (moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor())
                                                           : 0.0f) +
-                                 6.0f +
-                                 static_cast<float>(index_) * render::kMoreMenuRowHeightDip;
+                                 popup::menuRowPaddingDip(render::textScaleFactor()) +
+                                 static_cast<float>(index_) * popup::menuRowHeightDip(render::textScaleFactor());
             // Same rect hit-testing uses (popup::moreMenuRowAtPoint): card
             // left inset by the 4-DIP row inset, width minus both insets.
             *pxLeft = origin.x + static_cast<long>(std::lround(20.0f * scale));
@@ -3063,7 +3169,7 @@ private:
             *pcxWidth =
                 static_cast<long>(std::lround(((listW - 32.0f) - 8.0f) * scale));
             *pcyHeight =
-                static_cast<long>(std::lround(render::kMoreMenuRowHeightDip * scale));
+                static_cast<long>(std::lround(popup::menuRowHeightDip(render::textScaleFactor()) * scale));
             return true;
         }
         }
@@ -3426,7 +3532,7 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         if (app.moreCount > 0) {
             executeMoreAction(hwnd, app, app.moreItems[app.moreSelected].action);
         } else {
-            setStatus(app, status::nothingSelected());
+            setStatus(app, status::noActionMatchesFilter());
         }
         return true;
     // Editing keys act on the filter text through the same TextBuffer ops
@@ -3492,7 +3598,13 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         }
         return true;
     case 'P':
-        return true;
+        // Ctrl+P is dead in the menu (say so); plain P is filter text and
+        // falls through to the WM_CHAR insertion like every other letter.
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            setStatus(app, status::pinUnavailableInMenu());
+            return true;
+        }
+        return false;
     default:
         return false;
     }
@@ -3600,7 +3712,15 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         togglePinSelected(app);
         break;
     case 'Z':
-        if (!ctrl || app.appsMode || app.moreMenuOpen) return false;
+        if (!ctrl) return false;
+        if (app.moreMenuOpen) {
+            setStatus(app, status::ctrlZUnavailableInMenu());
+            break;
+        }
+        if (app.appsMode) {
+            setStatus(app, status::ctrlZUnavailableOnApps());
+            break;
+        }
         return undoLastDelete(app);
     case 'C':
         if (ctrl) {
@@ -3870,9 +3990,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 hand = popup::moreMenuRowAtPoint(
                            xDip, yDip, static_cast<float>(widths.listDip),
                            app->moreCount, popup::searchRowHeightDip(render::textScaleFactor()),
-                           render::kMoreMenuRowHeightDip,
-                           moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip
-                                                   : 0.0f) >= 0;
+                           popup::menuRowHeightDip(render::textScaleFactor()),
+                           moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor())
+                                                   : 0.0f,
+                           popup::menuTopGapDip(render::textScaleFactor()),
+                           popup::menuRowPaddingDip(render::textScaleFactor())) >= 0;
             }
             if (!hand) {
                 hand = rowAtPoint(*app, pt.x, pt.y) >= 0;
@@ -3890,8 +4012,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const details_layout::Widths widths = popupWidths(*app);
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                popup::searchRowHeightDip(render::textScaleFactor()), render::kMoreMenuRowHeightDip,
-                moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip : 0.0f);
+                popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
+                moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()));
             if (item >= 0 && static_cast<std::size_t>(item) != app->moreSelected) {
                 app->moreSelected = static_cast<std::size_t>(item);
                 draw(*app);
@@ -3902,11 +4024,19 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app) {
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             // Hover moves the selection (details pane follows); click then
-            // activates. rowAtPoint is -1 while the menu is open, where
-            // hover only tracks the pointer for the cursor.
+            // activates. Once the user has wheel-scrolled the selection out
+            // of the viewport, hover only inspects: it moves the hover
+            // highlight/fill, never the selection (click still selects +
+            // activates). Keyboard navigation clears hover (T8).
+            // rowAtPoint is -1 while the menu is open, where hover only
+            // tracks the pointer for the cursor.
             const std::size_t absolute =
                 row >= 0 ? app->scrollOffset + static_cast<std::size_t>(row) : app->selected;
-            const bool selectionChanged = row >= 0 && absolute != app->selected;
+            const bool selectedVisible =
+                app->selected >= app->scrollOffset &&
+                app->selected - app->scrollOffset < app::visibleRowCount(*app);
+            const bool selectionChanged =
+                row >= 0 && absolute != app->selected && selectedVisible;
             if (row != app->hoveredRow || selectionChanged) {
                 const std::size_t beforeSelected = app->selected;
                 app->hoveredRow = row;
@@ -3957,8 +4087,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const details_layout::Widths widths = popupWidths(*app);
                 const int menuRow = popup::moreMenuRowAtPoint(
                     xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                    popup::searchRowHeightDip(render::textScaleFactor()), render::kMoreMenuRowHeightDip,
-                    moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip : 0.0f);
+                    popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
+                    moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()));
                 if (menuRow >= 0) {
                     app->moreSelected = static_cast<std::size_t>(menuRow);
                     draw(*app);

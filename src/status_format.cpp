@@ -125,8 +125,8 @@ std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view nam
     return label;
 }
 
-std::wstring_view shiftEnterUnavailableOnApps() noexcept {
-    return L"Shift+Enter is unavailable in Apps";
+std::wstring shiftEnterUnavailableOnApps() {
+    return failureSentence(L"Shift+Enter is unavailable in Apps");
 }
 
 std::wstring pinSizeLimitReached() {
@@ -139,24 +139,40 @@ std::wstring copyFailure() {
         L"Could not copy: clipboard held by another app \u2014 try again");
 }
 
-std::wstring_view nothingSelected() noexcept {
-    return L"Nothing selected";
+std::wstring nothingSelected() {
+    return failureSentence(L"Nothing selected");
 }
 
-std::wstring_view nothingToUndo() noexcept {
-    return L"Nothing to undo";
+std::wstring nothingToUndo() {
+    return failureSentence(L"Nothing to undo");
 }
 
-std::wstring_view nothingToCopy() noexcept {
-    return L"Nothing to copy";
+std::wstring nothingToCopy() {
+    return failureSentence(L"Nothing to copy");
 }
 
-std::wstring_view nothingToCut() noexcept {
-    return L"Nothing to cut";
+std::wstring nothingToCut() {
+    return failureSentence(L"Nothing to cut");
 }
 
-std::wstring_view pinUnavailableOnApps() noexcept {
-    return L"Ctrl+P is unavailable in Apps";
+std::wstring pinUnavailableOnApps() {
+    return failureSentence(L"Ctrl+P is unavailable in Apps");
+}
+
+std::wstring pinUnavailableInMenu() {
+    return failureSentence(L"Ctrl+P is unavailable in menu");
+}
+
+std::wstring ctrlZUnavailableOnApps() {
+    return failureSentence(L"Ctrl+Z is unavailable in Apps");
+}
+
+std::wstring ctrlZUnavailableInMenu() {
+    return failureSentence(L"Ctrl+Z is unavailable in menu");
+}
+
+std::wstring noActionMatchesFilter() {
+    return failureSentence(L"No action matches the filter");
 }
 
 std::wstring pasteNothingSelected() {

@@ -80,6 +80,22 @@ int slideVisibleRow(std::size_t selected, std::size_t scrollOffset) noexcept;
 float searchRowHeightDip(float textScale) noexcept;
 float resultRowHeightDip(float textScale) noexcept;
 float commandBarHeightDip(float textScale) noexcept;
+// Remaining fixed bands that must follow the same factor (bases in DIP,
+// identical at factor 1.0): section header, menu row, menu gaps (top gap,
+// row padding, card padding), keycap, mode pill, pin glyph, empty label.
+float sectionHeaderHeightDip(float textScale) noexcept;
+float menuRowHeightDip(float textScale) noexcept;
+float menuTopGapDip(float textScale) noexcept;
+float menuRowPaddingDip(float textScale) noexcept;
+float menuCardPaddingDip(float textScale) noexcept;
+float keycapHeightDip(float textScale) noexcept;
+float pillHeightDip(float textScale) noexcept;
+float pinGlyphHeightDip(float textScale) noexcept;
+float emptyLabelHeightDip(float textScale) noexcept;
+// Menu naming-band label for a selected row: "For <name>", trimmed, with
+// a plain fallback when the name/preview is empty or whitespace-only (so
+// the band never renders as a bare "For ").
+std::wstring forSelectedItemLabel(std::wstring_view nameOrPreview);
 // Root accessibility description: a present status sentence wins; in the
 // empty state the painted empty label is the description, so assistive
 // tech announces it instead of silence.
@@ -147,6 +163,12 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                      std::span<const BarCapText> leftCaps,
                      std::span<const BarCapText> rightCaps,
                      std::wstring_view status) noexcept;
+// Wrapped-bar line assignment: the primary cap (first right cap) stays
+// anchored on line 1; every later right cap wraps to line 2. Returns the
+// index where line 2 begins (rightCaps.size() when nothing wraps).
+std::size_t wrappedRightLine2Begin(std::span<const BarCapText> rightCaps) noexcept;
+bool rightCapWrapsToLine2(std::span<const BarCapText> rightCaps,
+                          std::size_t index) noexcept;
 // One mode pill's hit rect (DIPs, search-row band) and the mode it selects
 // (0 = Apps, 1 = Clipboard).
 struct ModePillHit {
@@ -181,9 +203,13 @@ std::size_t ensureSelectionVisible(std::size_t selected, std::size_t scrollOffse
                                    std::size_t totalRows) noexcept;
 // `headerHeightDip` is the item-naming header band at the top of the menu
 // card (0 when the menu names no item); points inside it hit no action row.
+// `topGapDip`/`rowPaddingDip` are the menuTopGapDip/menuRowPaddingDip
+// scaled bands (defaults = factor-1.0 bases) so hit-testing tracks the
+// scaled draw at textScale > 1.
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip,
-                       float headerHeightDip = 0.0f) noexcept;
+                       float headerHeightDip = 0.0f, float topGapDip = 8.0f,
+                       float rowPaddingDip = 6.0f) noexcept;
 // Length of the leading run of rows that were launched before. Empty-query
 // ranking puts launched apps first, so the Frequent group - ranked by launch
 // count, not by any timestamp - is always a prefix of the rows in display order.

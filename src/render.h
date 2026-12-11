@@ -26,11 +26,9 @@ bool highContrastActive() noexcept;
 // heights by it (popup_logic scaled-height helpers) to match the tiers.
 float textScaleFactor() noexcept;
 
-inline constexpr float kSearchRowHeightDip = 62.0f;
-inline constexpr float kSectionHeaderHeightDip = 28.0f;
-inline constexpr float kResultRowHeightDip = 48.0f;
-inline constexpr float kCommandBarHeightDip = 40.0f;
-inline constexpr float kMoreMenuRowHeightDip = 36.0f;
+// Fixed row/bar heights live in popup_logic's scaled-height helpers
+// (searchRowHeightDip and friends, factor 1.0 = the old bases); callers
+// pass render::textScaleFactor() so sizing and drawing share one value.
 inline constexpr float kDetailsPaneWidthDip =
     static_cast<float>(details_layout::kWidthDip);
 
@@ -48,7 +46,7 @@ struct SearchRowView {
     bool focused = false;
     wchar_t glyph = 0;
     float widthDip = 680.0f;
-    float heightDip = kSearchRowHeightDip;
+    float heightDip = 62.0f; // base; draw() always sets the scaled value
     unsigned dpi = 96;
 };
 

@@ -59,14 +59,23 @@ std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view nam
 // states the cause and appends the next action after an em dash, kept
 // within the one line the command bar can show. `nothingSelected` covers a
 // menu action invoked with no row selected.
-std::wstring_view shiftEnterUnavailableOnApps() noexcept;
+std::wstring shiftEnterUnavailableOnApps();
 std::wstring pinSizeLimitReached();
 std::wstring copyFailure();
-std::wstring_view nothingToUndo() noexcept;
-std::wstring_view nothingSelected() noexcept;
-std::wstring_view nothingToCopy() noexcept;
-std::wstring_view nothingToCut() noexcept;
-std::wstring_view pinUnavailableOnApps() noexcept;
+// Did-nothing sentences: the "Nothing…" family plus the mode-unavailable
+// notices. All carry the ✕ failure marking (via `failureSentence`) so the
+// accent failure color selected by the ✕ prefix at draw covers them too.
+std::wstring nothingToUndo();
+std::wstring nothingSelected();
+std::wstring nothingToCopy();
+std::wstring nothingToCut();
+std::wstring pinUnavailableOnApps();
+std::wstring pinUnavailableInMenu();
+std::wstring ctrlZUnavailableOnApps();
+std::wstring ctrlZUnavailableInMenu();
+// Menu Enter with a filter that matched no actions (the selection exists;
+// the filter is what came up empty).
+std::wstring noActionMatchesFilter();
 // Failure sentences for the remaining silent paths, same cause +
 // prescription shape as the eight above: a paste with no item selected, a
 // refused removal, and a clear-all with nothing unpinned to remove.

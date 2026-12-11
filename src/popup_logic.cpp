@@ -122,6 +122,61 @@ float commandBarHeightDip(float textScale) noexcept {
     return scaledHeightDip(40.0f, textScale);
 }
 
+float sectionHeaderHeightDip(float textScale) noexcept {
+    return scaledHeightDip(28.0f, textScale);
+}
+
+float menuRowHeightDip(float textScale) noexcept {
+    return scaledHeightDip(36.0f, textScale);
+}
+
+float menuTopGapDip(float textScale) noexcept {
+    return scaledHeightDip(8.0f, textScale);
+}
+
+float menuRowPaddingDip(float textScale) noexcept {
+    return scaledHeightDip(6.0f, textScale);
+}
+
+float menuCardPaddingDip(float textScale) noexcept {
+    return scaledHeightDip(12.0f, textScale);
+}
+
+float keycapHeightDip(float textScale) noexcept {
+    return scaledHeightDip(22.0f, textScale);
+}
+
+float pillHeightDip(float textScale) noexcept {
+    return scaledHeightDip(24.0f, textScale);
+}
+
+float pinGlyphHeightDip(float textScale) noexcept {
+    return scaledHeightDip(20.0f, textScale);
+}
+
+float emptyLabelHeightDip(float textScale) noexcept {
+    return scaledHeightDip(20.0f, textScale);
+}
+
+std::wstring forSelectedItemLabel(std::wstring_view nameOrPreview) {
+    constexpr std::size_t kMaxNameChars = 80;
+    while (!nameOrPreview.empty() &&
+           (nameOrPreview.front() == L' ' || nameOrPreview.front() == L'\t' ||
+            nameOrPreview.front() == L'\r' || nameOrPreview.front() == L'\n')) {
+        nameOrPreview.remove_prefix(1);
+    }
+    while (!nameOrPreview.empty() &&
+           (nameOrPreview.back() == L' ' || nameOrPreview.back() == L'\t' ||
+            nameOrPreview.back() == L'\r' || nameOrPreview.back() == L'\n')) {
+        nameOrPreview.remove_suffix(1);
+    }
+    if (nameOrPreview.empty()) return L"For selected item";
+    if (nameOrPreview.size() > kMaxNameChars) {
+        nameOrPreview = nameOrPreview.substr(0, kMaxNameChars);
+    }
+    return L"For " + std::wstring(nameOrPreview);
+}
+
 std::wstring cappedFullText(std::wstring_view text) {
     constexpr std::size_t kMaxChars = 4096;
     if (text.size() <= kMaxChars) return std::wstring(text);
@@ -246,15 +301,35 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
   }
   total += 16.0f; // right margin
   if (total <= listWidthDip || status.empty()) return total > listWidthDip;
+  // Safety margin against the estimator's documented error band: key
+  // chars measured 4.96-5.38 DIP (est. 5.15) and wide-initial label chars
+  // up to 6.7 (est. 5.35), worth roughly 10 DIP of underestimate on a
+  // full bar. Err toward wrapping: a false wrap costs one bar line, a
+  // false fit can ellipsize the status sentence away entirely. The
+  // margin is sized so the ordinary-delete bar at 680 DIP (post-yield
+  // estimate 669.5 DIP) still fits on one line.
+  constexpr float kWrapSafetyMarginDip = 10.0f;
+  const float limit = listWidthDip - kWrapSafetyMarginDip;
+  if (total <= limit) return false;
   // Mirror the renderer's measured precedence net: with a sentence
   // showing, Pin yields first, then Del; wrap only if still overflowing.
   for (const int rank : {1, 2}) {
     for (const BarCapText& cap : leftCaps) {
       if (cap.yieldRank == rank) total -= blockW(cap) + 12.0f;
     }
-    if (total <= listWidthDip) return false;
+    if (total <= limit) return false;
   }
   return true;
+}
+
+std::size_t wrappedRightLine2Begin(std::span<const BarCapText> rightCaps) noexcept {
+  return rightCaps.empty() ? 0 : 1;
+}
+
+bool rightCapWrapsToLine2(std::span<const BarCapText> rightCaps,
+                          std::size_t index) noexcept {
+  return index >= wrappedRightLine2Begin(rightCaps) && index < rightCaps.size() &&
+         !rightCaps.empty();
 }
 
 int modePillAt(float xDip, float yDip, float pillTopDip, float pillHeightDip,
@@ -313,10 +388,9 @@ std::size_t ensureSelectionVisible(std::size_t selected, std::size_t scrollOffse
 
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip,
-                       float headerHeightDip) noexcept {
+                       float headerHeightDip, float topGapDip,
+                       float rowPaddingDip) noexcept {
   constexpr float kMenuLeftDip = 16.0f;
-  constexpr float kMenuTopGapDip = 8.0f;
-  constexpr float kMenuRowPaddingDip = 6.0f;
   constexpr float kMenuCardSidePaddingDip = 32.0f;
   constexpr float kMenuRowInsetDip = 4.0f;
   constexpr float kMenuRowBottomInsetDip = 2.0f;
@@ -325,7 +399,7 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   const float left = kMenuLeftDip + kMenuRowInsetDip;
   const float right = kMenuLeftDip + menuWidth - kMenuRowInsetDip;
   if (xDip < left || xDip >= right) return -1;
-  const float top = searchHeightDip + kMenuTopGapDip + headerHeightDip + kMenuRowPaddingDip;
+  const float top = searchHeightDip + topGapDip + headerHeightDip + rowPaddingDip;
   for (std::size_t i = 0; i < rowCount; ++i) {
     const float rowTop = top + static_cast<float>(i) * menuRowHeightDip;
     if (yDip >= rowTop && yDip < rowTop + menuRowHeightDip - kMenuRowBottomInsetDip) {
@@ -390,7 +464,11 @@ bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexc
 PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip) noexcept {
   constexpr float kMarkerSizeDip = 16.0f;
   constexpr float kTitleGapDip = 8.0f;
-  constexpr float kMinTitleWidthDip = 80.0f;
+  // The marker also carries the pinned state the Pin/Unpin cap names, so
+  // it yields only when the title cannot keep even a minimal run (32 DIP,
+  // a few characters before the tail-ellipsis) — not vanished at 80 DIP
+  // while the cap still says Unpin.
+  constexpr float kMinTitleWidthDip = 32.0f;
 
   const float left = listWidthDip - kResultRowRightInsetDip - kMarkerSizeDip;
   const float titleRight = left - kTitleGapDip;

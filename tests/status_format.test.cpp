@@ -13,6 +13,10 @@ using tapir::status::copiedEntry;
 using tapir::status::copiedPath;
 using tapir::status::copiedText;
 using tapir::status::copyFailure;
+using tapir::status::ctrlZUnavailableInMenu;
+using tapir::status::ctrlZUnavailableOnApps;
+using tapir::status::noActionMatchesFilter;
+using tapir::status::pinUnavailableInMenu;
 using tapir::status::cutText;
 using tapir::status::deleteFailure;
 using tapir::status::deletedEntry;
@@ -169,10 +173,15 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
           L"\u2715 Could not open the app: target is gone \u2014 reinstall it");
     CHECK(launchFailureRefused() ==
           L"\u2715 Could not open the app: Windows refused it \u2014 try again");
-    CHECK(nothingSelected() == L"Nothing selected");
-    CHECK(nothingToCopy() == L"Nothing to copy");
-    CHECK(nothingToCut() == L"Nothing to cut");
-    CHECK(pinUnavailableOnApps() == L"Ctrl+P is unavailable in Apps");
+    // Every did-nothing sentence carries the ✕ failure marking too.
+    CHECK(nothingSelected() == L"\u2715 Nothing selected");
+    CHECK(nothingToCopy() == L"\u2715 Nothing to copy");
+    CHECK(nothingToCut() == L"\u2715 Nothing to cut");
+    CHECK(pinUnavailableOnApps() == L"\u2715 Ctrl+P is unavailable in Apps");
+    CHECK(pinUnavailableInMenu() == L"\u2715 Ctrl+P is unavailable in menu");
+    CHECK(ctrlZUnavailableOnApps() == L"\u2715 Ctrl+Z is unavailable in Apps");
+    CHECK(ctrlZUnavailableInMenu() == L"\u2715 Ctrl+Z is unavailable in menu");
+    CHECK(noActionMatchesFilter() == L"\u2715 No action matches the filter");
 }
 
 TEST_CASE("a cut text is named by what was removed, truncated like the copy forms") {
@@ -201,12 +210,12 @@ TEST_CASE("the offscreen primary label names the item, capped so the bar cannot 
 }
 
 TEST_CASE("shift+enter on apps, the pin size limit, copy failure and dead undo each have a sentence") {
-    CHECK(shiftEnterUnavailableOnApps() == L"Shift+Enter is unavailable in Apps");
+    CHECK(shiftEnterUnavailableOnApps() == L"\u2715 Shift+Enter is unavailable in Apps");
     CHECK(pinSizeLimitReached() ==
           L"\u2715 Could not pin: size limit reached \u2014 unpin an entry first");
     CHECK(copyFailure() ==
           L"\u2715 Could not copy: clipboard held by another app \u2014 try again");
-    CHECK(nothingToUndo() == L"Nothing to undo");
+    CHECK(nothingToUndo() == L"\u2715 Nothing to undo");
     const std::vector<std::wstring> sentences{std::wstring(shiftEnterUnavailableOnApps()),
                                               pinSizeLimitReached(), copyFailure(),
                                               std::wstring(nothingToUndo())};

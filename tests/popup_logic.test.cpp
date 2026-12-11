@@ -14,6 +14,18 @@ namespace {
 
 using tapir::input::TextBuffer;
 using tapir::popup::accessibleRootDescription;
+using tapir::popup::emptyLabelHeightDip;
+using tapir::popup::forSelectedItemLabel;
+using tapir::popup::keycapHeightDip;
+using tapir::popup::menuCardPaddingDip;
+using tapir::popup::menuRowHeightDip;
+using tapir::popup::menuRowPaddingDip;
+using tapir::popup::menuTopGapDip;
+using tapir::popup::pillHeightDip;
+using tapir::popup::pinGlyphHeightDip;
+using tapir::popup::rightCapWrapsToLine2;
+using tapir::popup::sectionHeaderHeightDip;
+using tapir::popup::wrappedRightLine2Begin;
 using tapir::popup::accessibleRowCount;
 using tapir::popup::commandBarHeightDip;
 using tapir::popup::detailsEntryIndex;
@@ -327,6 +339,64 @@ TEST_CASE("retainingModeSwitch keeps each mode's query across Tab switches") {
     CHECK_EQ(live, L"");
 }
 
+TEST_CASE("band heights scale with the text factor and are identical at 1.0") {
+    // Identity at factor 1 must be byte-identical to today's constants.
+    CHECK_EQ(sectionHeaderHeightDip(1.0f), 28.0f);
+    CHECK_EQ(menuRowHeightDip(1.0f), 36.0f);
+    CHECK_EQ(keycapHeightDip(1.0f), 22.0f);
+    CHECK_EQ(pillHeightDip(1.0f), 24.0f);
+    CHECK_EQ(pinGlyphHeightDip(1.0f), 20.0f);
+    CHECK_EQ(emptyLabelHeightDip(1.0f), 20.0f);
+    CHECK_EQ(menuTopGapDip(1.0f), 8.0f);
+    CHECK_EQ(menuRowPaddingDip(1.0f), 6.0f);
+    CHECK_EQ(menuCardPaddingDip(1.0f), 12.0f);
+    CHECK_EQ(sectionHeaderHeightDip(1.5f), 42.0f);
+    CHECK_EQ(menuRowHeightDip(1.5f), 54.0f);
+    CHECK_EQ(keycapHeightDip(1.5f), 33.0f);
+    CHECK_EQ(pillHeightDip(2.0f), 48.0f);
+    CHECK_EQ(pinGlyphHeightDip(2.0f), 40.0f);
+    CHECK_EQ(emptyLabelHeightDip(2.0f), 40.0f);
+    CHECK_EQ(menuTopGapDip(2.0f), 16.0f);
+    CHECK_EQ(menuRowPaddingDip(2.0f), 12.0f);
+    CHECK_EQ(menuCardPaddingDip(2.0f), 24.0f);
+    // Monotonic non-decreasing across the supported range.
+    for (float f = 1.0f; f < 2.0f; f += 0.25f) {
+        CHECK(sectionHeaderHeightDip(f + 0.25f) >= sectionHeaderHeightDip(f));
+        CHECK(menuRowHeightDip(f + 0.25f) >= menuRowHeightDip(f));
+        CHECK(keycapHeightDip(f + 0.25f) >= keycapHeightDip(f));
+    }
+}
+
+TEST_CASE("wrapped bar keeps the primary cap on line 1 and wraps secondaries") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 3> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Shift+Enter", L" Copy"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    REQUIRE_EQ(tapir::popup::wrappedRightLine2Begin(right), 1U);
+    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 0));
+    CHECK(tapir::popup::rightCapWrapsToLine2(right, 1));
+    CHECK(tapir::popup::rightCapWrapsToLine2(right, 2));
+    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 3));
+    const std::array<BarCapText, 1> only{BarCapText{L"Enter", L" Open"}};
+    CHECK_EQ(tapir::popup::wrappedRightLine2Begin(only), 1U);
+    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(only, 0));
+    const std::array<BarCapText, 0> none{};
+    CHECK_EQ(tapir::popup::wrappedRightLine2Begin(none), 0U);
+    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(none, 0));
+}
+
+TEST_CASE("forSelectedItemLabel trims and falls back on whitespace-only names") {
+    CHECK_EQ(forSelectedItemLabel(L"Google Chrome"), L"For Google Chrome");
+    CHECK_EQ(forSelectedItemLabel(L"  padded  "), L"For padded");
+    CHECK_EQ(forSelectedItemLabel(L"   "), L"For selected item");
+    CHECK_EQ(forSelectedItemLabel(L""), L"For selected item");
+    CHECK_EQ(forSelectedItemLabel(L"\t \n"), L"For selected item");
+    const std::wstring longName(100, L'a');
+    const std::wstring label = forSelectedItemLabel(longName);
+    CHECK_EQ(label.size(), 4U + 80U);
+    CHECK_EQ(label.substr(0, 4), L"For ");
+}
+
 TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
     const auto items = moreActions(true, false, true);
     REQUIRE_EQ(items.size(), 4U);
@@ -487,6 +557,17 @@ TEST_CASE("more-menu hit-testing skips the item-naming header band") {
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 50.0f + header, width, 4, search, row, header), 1);
 }
 
+TEST_CASE("more-menu hit-testing tracks scaled top gap and row padding") {
+    // At textScale 2 the gaps double (16 + 12): the first row starts
+    // 28 DIP below the search row, not 14.
+    constexpr float search = 124.0f;
+    constexpr float row = 72.0f;
+    constexpr float width = 680.0f;
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 4, search, row, 0.0f, 16.0f, 12.0f), -1);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 28.0f, width, 4, search, row, 0.0f, 16.0f, 12.0f), 0);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 28.0f + row, width, 4, search, row, 0.0f, 16.0f, 12.0f), 1);
+}
+
 TEST_CASE("wheel scrolling moves the offset independently of the selection") {
     // 20 rows, 8 visible: the offset range-clamps but never snaps back to
     // keep the selection (parked at 0) in view.
@@ -533,9 +614,11 @@ TEST_CASE("wrap estimator: ordinary delete fits one line at 680") {
         L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
     REQUIRE(sentence.size() == 51);
     CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
-    // At 600 DIP the sentence still fits after Del also yields; at 560 it
-    // overflows even then and wraps.
-    CHECK_FALSE(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
+    // At 600 DIP the post-yield estimate sits 8 DIP under the width —
+    // inside the estimator's documented error band — so the safety margin
+    // intentionally wraps there (a wasted line beats a vanished sentence);
+    // at 560 it wraps outright. 680 stays one line (the pass-7 invariant).
+    CHECK(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
     CHECK(commandBarWraps(560.0f, 1.0f, false, false, left, right, sentence));
 }
 
@@ -675,9 +758,12 @@ TEST_CASE("pin marker leaves the title a gap before the marker") {
     CHECK(pin.titleRight + 8.0f == doctest::Approx(pin.left));
 }
 
-TEST_CASE("pin marker is dropped when a row cannot keep a readable title") {
-    CHECK(pinMarkerLayout(187.0f, 68.0f).width == 0.0f);
-    CHECK(pinMarkerLayout(188.0f, 68.0f).width == 16.0f);
+TEST_CASE("pin marker survives down to a minimal title, then drops") {
+    // The marker carries the pinned state the cap also names, so it only
+    // drops when the title cannot keep even a minimal run (32 DIP).
+    CHECK(pinMarkerLayout(139.0f, 68.0f).width == 0.0f);
+    CHECK(pinMarkerLayout(140.0f, 68.0f).width == 16.0f);
+    CHECK(pinMarkerLayout(200.0f, 68.0f).width == 16.0f);
 }
 
 TEST_CASE("letterTileInitial picks the app name's first letter") {
