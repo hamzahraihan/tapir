@@ -16,17 +16,17 @@ std::wstring pasteFailure(paste::Failure failure) {
     switch (failure) {
     case paste::Failure::InvalidTarget:
         return failureSentence(
-            L"Could not paste: the previous window went away \u2014 reopen it and try again");
+            L"Could not paste: target window gone \u2014 reopen it, retry");
     case paste::Failure::RestoreFailed:
         return failureSentence(
-            L"Could not paste: Windows did not give focus back to that window \u2014 try again");
+            L"Could not paste: focus restore failed \u2014 try again");
     case paste::Failure::TimeoutBeforeWrite:
     case paste::Failure::TimeoutBeforeKeys:
         return failureSentence(
             L"Could not paste: that window did not take focus \u2014 try again");
     case paste::Failure::WriteFailed:
         return failureSentence(
-            L"Could not paste: another app is holding the clipboard \u2014 close it and try again");
+            L"Could not paste: clipboard locked \u2014 close its app, retry");
     case paste::Failure::KeysFailed:
         return failureSentence(
             L"Could not paste: the keypress could not be sent \u2014 try again");
@@ -38,7 +38,7 @@ std::wstring pasteFailure(paste::Failure failure) {
 
 std::wstring launchFailure() {
     return failureSentence(
-        L"Could not open the app: Windows refused the launch \u2014 try again");
+        L"Could not open the app: launch refused \u2014 try again");
 }
 
 namespace {
@@ -121,12 +121,12 @@ std::wstring_view shiftEnterUnavailableOnApps() noexcept {
 
 std::wstring pinSizeLimitReached() {
     return failureSentence(
-        L"Could not pin: pinned size limit reached \u2014 unpin an entry first");
+        L"Could not pin: size limit reached \u2014 unpin an entry first");
 }
 
 std::wstring copyFailure() {
     return failureSentence(
-        L"Could not copy: another app is holding the clipboard \u2014 try again");
+        L"Could not copy: clipboard held by another app \u2014 try again");
 }
 
 std::wstring_view nothingSelected() noexcept {
@@ -151,7 +151,7 @@ std::wstring_view pinUnavailableOnApps() noexcept {
 
 std::wstring pasteNothingSelected() {
     return failureSentence(
-        L"Could not paste: nothing is selected \u2014 select a clipboard item first");
+        L"Could not paste: nothing selected \u2014 select an item first");
 }
 
 std::wstring deleteFailure() {
@@ -161,7 +161,7 @@ std::wstring deleteFailure() {
 
 std::wstring clearUnpinnedFailure() {
     return failureSentence(
-        L"Could not clear: no unpinned clipboard items \u2014 pinned items are kept");
+        L"Could not clear: nothing unpinned \u2014 pinned items kept");
 }
 
 std::wstring copiedEntry(std::wstring_view preview) {

@@ -501,7 +501,11 @@ void draw(AppState& app) {
 
     const std::wstring_view placeholder = app.moreMenuOpen ? L"Filter actions..."
         : app.appsMode ? L"Search apps..." : L"Search clipboard...";
-    const wchar_t glyph = app.appsMode ? static_cast<wchar_t>(0xE721) : static_cast<wchar_t>(0xE77F);
+    // Leading glyph: mode glyph normally; the Fluent hamburger while the
+    // menu is open (the Actions pill already names the context).
+    const wchar_t glyph = app.moreMenuOpen ? static_cast<wchar_t>(0xE700)
+                                           : (app.appsMode ? static_cast<wchar_t>(0xE721)
+                                                           : static_cast<wchar_t>(0xE77F));
     render::PaletteView view;
     view.search.text = app.moreMenuOpen ? app.moreFilter : app.text.value();
     view.search.placeholder = placeholder;
@@ -573,7 +577,9 @@ void draw(AppState& app) {
             }
             footerCharCount = std::to_wstring(entry->text.size()) + L" chars";
             view.details.footerCharCount = footerCharCount;
-            footerCopied = clipboard::RelativeTime(entry->filetime, nowTicks);
+            // Absolute time, unlike the row's relative timestamp beside it:
+            // the pane footer answers "when was this copied" at a glance.
+            footerCopied = clipboard::AbsoluteTime(entry->filetime, nowTicks);
             view.details.footerCopied = footerCopied;
         }
     }
@@ -722,16 +728,18 @@ void draw(AppState& app) {
     // no action (only the explanatory sentence), so no cap there. The undo
     // cap lives exactly as long as its snapshot does — including the empty
     // state right after a clear-all.
-    // Suppressed while the named offscreen primary label is shown: at
-    // 680 DIP the triple state (left Del/Pin/Undo caps + named primary +
-    // this cap + Actions) would overdraw and squeeze the status sentence
-    // out. The named label takes precedence.
+    // Suppressed while the named offscreen primary label is shown (triple
+    // state at 680 DIP), and while any status sentence shows (the sentence
+    // keeps its full width before this cap does — same precedence as the
+    // undo cap below). The named label / sentence takes precedence.
     view.commands.shiftEnterKey =
-        (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
+        (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen &&
+         app.statusText.empty())
             ? L"Shift+Enter"
             : L"";
     view.commands.shiftEnterLabel =
-        (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
+        (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen &&
+         app.statusText.empty())
             ? L" Copy"
             : L"";
     // Status precedence: while a sentence is showing, the undo cap yields
@@ -1594,6 +1602,7 @@ std::wstring resultSubtitle(const AppState& app, std::size_t resultIndex) {
     // accessibility subtitle too. Apps rows above are unaffected.
     std::wstring subtitle = std::wstring(clipboard::KindLabel(entry->kind));
     if (entry->pinned) subtitle += L" \u00b7 Pinned";
+    if (detailsShown(app) && resultIndex == app.selected) subtitle += L" \u00b7 Details shown";
     subtitle += L" \u00b7 ";
     subtitle += clipboard::RelativeTime(entry->filetime, nowTicks);
     // The row Name is the single-line preview; when the full entry text
@@ -2077,10 +2086,19 @@ public:
         }
         if (kind_ == Node::Results) {
             const int row = rowAtPoint(app_, point.x, point.y);
-            pvarChild->lVal = row >= 0
-                                  ? static_cast<long>(app_.scrollOffset +
-                                                      static_cast<std::size_t>(row) + 1)
-                                  : CHILDID_SELF;
+            if (row >= 0) {
+                pvarChild->lVal = static_cast<long>(app_.scrollOffset +
+                                                    static_cast<std::size_t>(row) + 1);
+            } else if (detailsShown(app_) &&
+                       xDip > static_cast<float>(popupWidths(app_).listDip) &&
+                       app_.selected < app_.resultCount &&
+                       rowVisibleInViewport(app_, app_.selected)) {
+                // Pane region: the pane shows the selected entry, so point
+                // at its row rather than the Results container itself.
+                pvarChild->lVal = static_cast<long>(app_.selected + 1);
+            } else {
+                pvarChild->lVal = CHILDID_SELF;
+            }
             return S_OK;
         }
         if (kind_ == Node::Menu) {
@@ -2921,7 +2939,7 @@ private:
             *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth =
-                static_cast<long>(std::lround(std::min(340.0f, listW - 32.0f) * scale));
+                static_cast<long>(std::lround((listW - 32.0f) * scale));
             *pcyHeight = static_cast<long>(std::lround(
                 ((moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip : 0.0f) +
                  static_cast<float>(rows) * render::kMoreMenuRowHeightDip + 12.0f) *
@@ -2935,10 +2953,12 @@ private:
                                                           : 0.0f) +
                                  6.0f +
                                  static_cast<float>(index_) * render::kMoreMenuRowHeightDip;
-            *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
+            // Same rect hit-testing uses (popup::moreMenuRowAtPoint): card
+            // left inset by the 4-DIP row inset, width minus both insets.
+            *pxLeft = origin.x + static_cast<long>(std::lround(20.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth =
-                static_cast<long>(std::lround(std::min(340.0f, listW - 32.0f) * scale));
+                static_cast<long>(std::lround(((listW - 32.0f) - 8.0f) * scale));
             *pcyHeight =
                 static_cast<long>(std::lround(render::kMoreMenuRowHeightDip * scale));
             return true;
@@ -3485,6 +3505,27 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
     return true;
 }
 
+// Queues shell extraction for the first screenful of ranked result icons
+// (visible rows only, never the whole index). The worker runs off the UI
+// thread; keys already queued/cached are skipped by the loader, so callers
+// may invoke this at show time and again when the index lands while hidden
+// — the second call is what removes cold-open letter tiles on first show.
+void primeVisibleRowIcons(AppState& app) {
+    if (!app.appsMode || app.gfx == nullptr || !app.gfx->iconLoader ||
+        app.snapshot == nullptr) {
+        return;
+    }
+    const std::size_t k = app::visibleRowCount(app);
+    std::vector<std::wstring> keys;
+    keys.reserve(k);
+    for (std::size_t i = 0; i < k; ++i) {
+        const index::App* found = app::appAtResult(app, i);
+        if (found == nullptr || found->iconKey.empty()) continue;
+        keys.push_back(found->iconKey);
+    }
+    app.gfx->iconLoader->PrimeKeys(std::move(keys), app.dpi);
+}
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     AppState* app = stateFromHwnd(hwnd);
 
@@ -3546,7 +3587,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app) snapActive(*app);
         // The status sentence clears on the next typed character (the
         // WM_CHAR insertion branch in handleEditingRaw), on a mode switch,
-        // or on hide -- not on navigation/editing keydowns.
+        // when Esc clears the search text (below), or on hide -- not on
+        // navigation/editing keydowns.
         if (wParam == VK_ESCAPE) {
             if (app && app->moreMenuOpen) {
                 const std::wstring before = queryValue(*app);
@@ -3557,6 +3599,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 }
             } else if (app && !app->text.value().empty()) {
                 app->text.clear();
+                // The sentence is about the cleared query; leaving it
+                // showing would strand it without its context.
+                clearStatus(*app);
                 onContentChanged(*app);
                 notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
             } else if (app) {
@@ -3584,6 +3629,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
                 hand = app->gfx->painter->modePillAt(xDip, yDip) >= 0;
             }
+            if (!hand && app->gfx != nullptr && app->gfx->painter) {
+                hand = app->gfx->painter->capAt(xDip, yDip) >= 0;
+            }
             if (!hand && app->moreMenuOpen) {
                 const details_layout::Widths widths = popupWidths(*app);
                 hand = popup::moreMenuRowAtPoint(
@@ -3602,6 +3650,22 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         break;
     }
     case WM_MOUSEMOVE: {
+        if (app && app->moreMenuOpen) {
+            const float scale = static_cast<float>(app->dpi) / 96.0f;
+            const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
+            const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
+            const details_layout::Widths widths = popupWidths(*app);
+            const int item = popup::moreMenuRowAtPoint(
+                xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
+                render::kSearchRowHeightDip, render::kMoreMenuRowHeightDip,
+                moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip : 0.0f);
+            if (item >= 0 && static_cast<std::size_t>(item) != app->moreSelected) {
+                app->moreSelected = static_cast<std::size_t>(item);
+                draw(*app);
+                notifyMenuItemSelected(*app);
+            }
+            return 0;
+        }
         if (app) {
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             // Hover moves the selection (details pane follows); click then
@@ -3645,6 +3709,47 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     onContentChanged(*app);
                     notifyAccessibleEvent(*app, EVENT_OBJECT_NAMECHANGE, kRootChildSearch);
                     notifyAccessibleFocus(*app);
+                    return 0;
+                }
+            }
+            // Clickable primary/Actions caps (mirrors Enter / Ctrl+K / Esc;
+            // other caps stay draw-only).
+            if (app->gfx != nullptr && app->gfx->painter) {
+                const int cap = app->gfx->painter->capAt(xDip, yDip);
+                if (cap == 1) {
+                    if (app->moreMenuOpen) {
+                        if (app->moreCount > 0 &&
+                            app->moreSelected < app->moreCount) {
+                            executeMoreAction(hwnd, *app,
+                                              app->moreItems[app->moreSelected].action);
+                        }
+                    } else if (popup::needsEmptyState(
+                                   popup::listVisible(app->settings.window.compact,
+                                                      app->appsMode, app->text.value()),
+                                   app->resultCount)) {
+                        // Empty-state primary slot is Esc: clear or hide.
+                        if (!app->text.value().empty()) {
+                            app->text.clear();
+                            onContentChanged(*app);
+                            notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE,
+                                                  kRootChildSearch);
+                        } else {
+                            hide(*app);
+                        }
+                    } else if (app->appsMode) {
+                        openSelected(*app);
+                    } else {
+                        activateSelected(*app, false);
+                    }
+                    return 0;
+                }
+                if (cap == 2) {
+                    if (app->moreMenuOpen) {
+                        closeMoreMenu(*app);
+                        onContentChanged(*app);
+                    } else {
+                        openMoreMenu(*app);
+                    }
                     return 0;
                 }
             }
@@ -3759,6 +3864,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case kIndexReadyMessage:
         if (app) {
             onContentChanged(*app);
+            // Warm the first screenful while still hidden, so the first
+            // show hits the cache instead of cold letter tiles. Bounded to
+            // visible-row count; already-queued keys are skipped.
+            primeVisibleRowIcons(*app);
         }
         return 0;
     case tray::kNotifyMessage:
@@ -3841,6 +3950,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 gfx::applyPalette(*app->gfx, app->popup, app->settings);
             }
             if (app->popup != nullptr) draw(*app);
+        } else if (app && app->visible && app->gfx != nullptr) {
+            // Other setting changes (notably Windows text size): the
+            // painter re-reads the factor and recreates formats only when
+            // it actually changed.
+            gfx::applySettings(*app->gfx, app->popup, app->settings);
+            draw(*app);
         }
         return 0;
     case WM_SETFOCUS:
@@ -4055,19 +4170,7 @@ void show(AppState& app) {
     // The worker runs off the UI thread; the top row gets the letter tile until
     // its HBITMAP lands via kIconReadyMessage. No per-row deadline beyond the
     // top row is enforced — rows 2..k arrive as the worker finishes them.
-    if (app.appsMode && app.gfx != nullptr && app.gfx->iconLoader &&
-        app.snapshot != nullptr) {
-        const std::size_t k = app::visibleRowCount(app);
-        std::vector<std::wstring> keys;
-        keys.reserve(k);
-        for (std::size_t i = 0; i < k; ++i) {
-            const index::App* found = app::appAtResult(app, i);
-            if (found == nullptr) continue;
-            if (found->iconKey.empty()) continue;
-            keys.push_back(found->iconKey);
-        }
-        app.gfx->iconLoader->PrimeKeys(std::move(keys), app.dpi);
-    }
+    primeVisibleRowIcons(app);
     if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
     notifyAccessibleEvent(app, EVENT_OBJECT_SHOW, CHILDID_SELF);
     notifyStructureChanged(app);

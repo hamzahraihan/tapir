@@ -1075,6 +1075,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_DPICHANGED:
         state->dpi = static_cast<unsigned>(LOWORD(wParam));
+        // Apply the system-suggested rect (the popup does the same), so the
+        // window lands at the right place and size for the new DPI; the
+        // resize arrives as WM_SIZE.
+        if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
+            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                         suggested->right - suggested->left,
+                         suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         if (state->target != nullptr) {
             state->target->SetDpi(static_cast<float>(state->dpi),
                                   static_cast<float>(state->dpi));

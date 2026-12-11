@@ -43,6 +43,11 @@ std::wstring_view KindLabel(ClipboardKind kind) noexcept;
 ClipboardKind Classify(std::wstring_view text) noexcept;
 std::wstring NormalizePreview(std::wstring_view text);
 std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime);
+// Absolute local label for a FILETIME entry timestamp: "HH:MM" when it
+// falls on the same local day as `nowFiletime`, else "DD Mon HH:MM".
+// Empty for a zero timestamp. Converts FILETIME to local time; reads no
+// clipboard state and logs nothing.
+std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime);
 
 // Privacy-relevant facts observed from a clipboard payload. CanUploadToCloudClipboard
 // is deliberately absent: it never blocks capture and is ignored by design.

@@ -509,6 +509,19 @@ TEST_CASE("clipboard: relative time labels are stable for known tick deltas") {
   CHECK(RelativeTime(now - 3 * 60 * tick, now) == L"3m ago");
   CHECK(RelativeTime(now - 2 * 60 * 60 * tick, now) == L"2h ago");
   CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * tick, now) == L"3d ago");
+  CHECK(tapir::clipboard::AbsoluteTime(0, now).empty());
+  // Same instant always formats as local HH:MM (5 chars, colon at [2]),
+  // whatever the machine timezone.
+  const std::wstring sameDay = tapir::clipboard::AbsoluteTime(now, now);
+  CHECK_EQ(sameDay.size(), 5U);
+  CHECK_EQ(sameDay[2], L':');
+  // Two days earlier always carries the short date prefix (12 chars:
+  // "DD Mon HH:MM"), whatever the timezone.
+  const std::wstring older = tapir::clipboard::AbsoluteTime(now - 2 * 24 * 60 * 60 * tick, now);
+  CHECK_EQ(older.size(), 12U);
+  CHECK_EQ(older[2], L' ');
+  CHECK_EQ(older[6], L' ');
+  CHECK_EQ(older[9], L':');
   CHECK(RelativeTime(now + tick, now) == L"just now");
 }
 

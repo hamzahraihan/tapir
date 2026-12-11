@@ -175,6 +175,10 @@ public:
     // Mode (0=Apps, 1=Clipboard) whose search-row pill contains the DIP
     // point, or -1. Rects are those of the most recent draw.
     int modePillAt(float xDip, float yDip) const;
+    // Command-bar cap at the DIP point: 1 = primary (Enter/Esc slot),
+    // 2 = Actions/Esc slot, -1 = none. Rects are those of the most recent
+    // draw; only the primary and Actions caps are clickable.
+    int capAt(float xDip, float yDip) const;
     void setTarget(Microsoft::WRL::ComPtr<ID2D1RenderTarget> target);
     void applySettings(const Settings& settings);
     void clearTextCache() noexcept;

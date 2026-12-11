@@ -314,6 +314,33 @@ std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
   return std::to_wstring(delta / ticksPerDay) + L"d ago";
 }
 
+std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
+  if (filetime == 0) return {};
+  const auto toLocal = [](std::uint64_t ticks, SYSTEMTIME& out) {
+    const FILETIME ft{static_cast<DWORD>(ticks & 0xffffffffull),
+                      static_cast<DWORD>(ticks >> 32)};
+    FILETIME local{};
+    return FileTimeToLocalFileTime(&ft, &local) != FALSE &&
+           FileTimeToSystemTime(&local, &out) != FALSE;
+  };
+  SYSTEMTIME when{};
+  SYSTEMTIME now{};
+  if (!toLocal(filetime, when) || !toLocal(nowFiletime, now)) return {};
+  wchar_t buffer[32];
+  if (when.wYear == now.wYear && when.wMonth == now.wMonth && when.wDay == now.wDay) {
+    swprintf_s(buffer, L"%02u:%02u", when.wHour, when.wMinute);
+  } else {
+    static constexpr const wchar_t* kMonths[] = {L"Jan", L"Feb", L"Mar", L"Apr",
+                                                 L"May", L"Jun", L"Jul", L"Aug",
+                                                 L"Sep", L"Oct", L"Nov", L"Dec"};
+    const wchar_t* month = (when.wMonth >= 1 && when.wMonth <= 12)
+                               ? kMonths[when.wMonth - 1]
+                               : L"???";
+    swprintf_s(buffer, L"%02u %s %02u:%02u", when.wDay, month, when.wHour, when.wMinute);
+  }
+  return buffer;
+}
+
 History::History(const Settings::History& limits)
     : maxEntries_(limits.maxEntries > 0 ? static_cast<std::size_t>(limits.maxEntries)
                                          : 0),

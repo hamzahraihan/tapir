@@ -134,21 +134,34 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
         REQUIRE_FALSE(text.empty());
         // The prescription rides on the same line (the bar clips beyond it):
         // no sentence may outgrow the line it has to share with the hints.
-        CHECK(text.size() <= 90);
+        // Budget is 62 chars (incl. the ✕ marker): the status sentence is
+        // drawn at 12pt semibold, and at 680 DIP the segment holds a
+        // sentence of this length once competing caps (undo, copy) yield
+        // while a sentence shows — longer would lose its remedy tail to
+        // ellipsization exactly when it matters most.
+        CHECK(text.size() <= 62);
         // Failures carry the ✕ marker; successes and notices do not.
         CHECK(text.rfind(L"\u2715 ", 0) == 0);
         CHECK(text.find(L" \u2014 ") != std::wstring_view::npos);
         CHECK(text.find(L'\n') == std::wstring_view::npos);
     }
     CHECK(pinSizeLimitReached() ==
-          L"\u2715 Could not pin: pinned size limit reached \u2014 unpin an entry first");
+          L"\u2715 Could not pin: size limit reached \u2014 unpin an entry first");
     CHECK(copyFailure() ==
-          L"\u2715 Could not copy: another app is holding the clipboard \u2014 try again");
+          L"\u2715 Could not copy: clipboard held by another app \u2014 try again");
     CHECK(pasteNothingSelected() ==
-          L"\u2715 Could not paste: nothing is selected \u2014 select a clipboard item first");
+          L"\u2715 Could not paste: nothing selected \u2014 select an item first");
     CHECK(deleteFailure() == L"\u2715 Could not delete: the item could not be removed \u2014 try again");
     CHECK(clearUnpinnedFailure() ==
-          L"\u2715 Could not clear: no unpinned clipboard items \u2014 pinned items are kept");
+          L"\u2715 Could not clear: nothing unpinned \u2014 pinned items kept");
+    CHECK(pasteFailure(Failure::WriteFailed).size() <= 62);
+    CHECK(pasteFailure(Failure::InvalidTarget) ==
+          L"\u2715 Could not paste: target window gone \u2014 reopen it, retry");
+    CHECK(pasteFailure(Failure::RestoreFailed) ==
+          L"\u2715 Could not paste: focus restore failed \u2014 try again");
+    CHECK(pasteFailure(Failure::WriteFailed) ==
+          L"\u2715 Could not paste: clipboard locked \u2014 close its app, retry");
+    CHECK(launchFailure() == L"\u2715 Could not open the app: launch refused \u2014 try again");
     CHECK(nothingSelected() == L"Nothing selected");
     CHECK(nothingToCopy() == L"Nothing to copy");
     CHECK(nothingToCut() == L"Nothing to cut");
@@ -183,9 +196,9 @@ TEST_CASE("the offscreen primary label names the item, capped so the bar cannot 
 TEST_CASE("shift+enter on apps, the pin size limit, copy failure and dead undo each have a sentence") {
     CHECK(shiftEnterUnavailableOnApps() == L"Shift+Enter is unavailable in Apps");
     CHECK(pinSizeLimitReached() ==
-          L"\u2715 Could not pin: pinned size limit reached \u2014 unpin an entry first");
+          L"\u2715 Could not pin: size limit reached \u2014 unpin an entry first");
     CHECK(copyFailure() ==
-          L"\u2715 Could not copy: another app is holding the clipboard \u2014 try again");
+          L"\u2715 Could not copy: clipboard held by another app \u2014 try again");
     CHECK(nothingToUndo() == L"Nothing to undo");
     const std::vector<std::wstring> sentences{std::wstring(shiftEnterUnavailableOnApps()),
                                               pinSizeLimitReached(), copyFailure(),

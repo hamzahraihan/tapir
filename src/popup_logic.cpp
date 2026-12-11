@@ -218,12 +218,11 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   constexpr float kMenuLeftDip = 16.0f;
   constexpr float kMenuTopGapDip = 8.0f;
   constexpr float kMenuRowPaddingDip = 6.0f;
-  constexpr float kMenuMaxWidthDip = 340.0f;
   constexpr float kMenuCardSidePaddingDip = 32.0f;
   constexpr float kMenuRowInsetDip = 4.0f;
   constexpr float kMenuRowBottomInsetDip = 2.0f;
   if (rowCount == 0 || rowCount > 8) return -1;
-  const float menuWidth = std::min(kMenuMaxWidthDip, listWidthDip - kMenuCardSidePaddingDip);
+  const float menuWidth = listWidthDip - kMenuCardSidePaddingDip;
   const float left = kMenuLeftDip + kMenuRowInsetDip;
   const float right = kMenuLeftDip + menuWidth - kMenuRowInsetDip;
   if (xDip < left || xDip >= right) return -1;

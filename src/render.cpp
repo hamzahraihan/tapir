@@ -120,6 +120,8 @@ struct Painter::Impl {
     ComPtr<IDWriteTextFormat> keyFormat;
     ComPtr<IDWriteTextFormat> sectionFormat;
     ComPtr<IDWriteTextFormat> modeFormat;
+    ComPtr<IDWriteTextFormat> statusFormat;
+    float textScale = 1.0f;
     ComPtr<IDWriteTextFormat> detailsFormat;
     ComPtr<IDWriteTextFormat> detailsMonoFormat;
     tapir::util::BoundedTextLayoutCache<CachedLayout> layoutCache;
@@ -130,6 +132,16 @@ struct Painter::Impl {
     std::size_t modePillCount = 0;
     float modePillTopDip = 0.0f;
     float modePillHeightDip = 0.0f;
+    // Clickable command-bar cap rects (DIP) from the most recent draw.
+    struct CapRect {
+        float left = 0.0f;
+        float top = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+        bool valid = false;
+    };
+    CapRect primaryCap;
+    CapRect moreCap;
 };
 
 namespace {
@@ -287,7 +299,25 @@ bool recreateBrushes(Impl& p) {
     return ok;
 }
 
+// Windows text-size factor (Settings > Accessibility > Text size), clamped
+// to a sane range; 1.0 when the query fails. Applied at format creation so
+// every tier scales together; the target DPI still handles display scaling.
+#ifndef SPI_GETTEXTSCALEFACTOR
+#define SPI_GETTEXTSCALEFACTOR 0x0094
+#endif
+float textScaleFactor() noexcept {
+    float value = 1.0f;
+    if (SystemParametersInfoW(SPI_GETTEXTSCALEFACTOR, 0, &value, 0) && value > 0.0f) {
+        if (value < 1.0f) return 1.0f;
+        if (value > 2.0f) return 2.0f;
+        return value;
+    }
+    return 1.0f;
+}
+
 bool createFormats(Impl& p) {
+    const float factor = textScaleFactor();
+    p.textScale = factor;
     const std::wstring textFamily =
         pickFont(p.write.Get(), p.theme.font.c_str(), L"Segoe UI");
     const std::wstring glyphFamily = pickFont(p.write.Get(), L"Segoe Fluent Icons",
@@ -299,7 +329,7 @@ bool createFormats(Impl& p) {
                                  ComPtr<IDWriteTextFormat>& out) {
         return SUCCEEDED(p.write->CreateTextFormat(
             family.c_str(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, size, L"en-US", &out));
+            DWRITE_FONT_STRETCH_NORMAL, size * factor, L"en-US", &out));
     };
 
     if (!makeFormat(textFamily, 19.0f, DWRITE_FONT_WEIGHT_NORMAL, p.textFormat) ||
@@ -315,8 +345,9 @@ bool createFormats(Impl& p) {
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.keyFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.sectionFormat) ||
         !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.modeFormat) ||
-        !makeFormat(textFamily, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsFormat) ||
-        !makeFormat(monoFamily, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsMonoFormat)) {
+        !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.statusFormat) ||
+        !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsFormat) ||
+        !makeFormat(monoFamily, 14.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsMonoFormat)) {
         return false;
     }
     configureFormat(p.textFormat.Get());
@@ -338,6 +369,7 @@ bool createFormats(Impl& p) {
     configureFormat(p.keyFormat.Get());
     configureFormat(p.sectionFormat.Get());
     configureFormat(p.modeFormat.Get());
+    configureFormat(p.statusFormat.Get());
     configureWrappedFormat(p.detailsFormat.Get());
     configureWrappedFormat(p.detailsMonoFormat.Get());
     return true;
@@ -728,7 +760,7 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
 // menu is open); the search-height top when nothing was drawn.
 float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
     const float rowHeight = kMoreMenuRowHeightDip * scale;
-    const float menuWidth = std::min(340.0f * scale, width - 32.0f * scale);
+    const float menuWidth = width - 32.0f * scale;
     const float y = kSearchRowHeightDip * scale + 8.0f * scale;
     if (menuWidth <= 0.0f) return y;
     if (menu.rowCount == 0 && menu.rows == nullptr) return y;
@@ -914,17 +946,17 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
 // format, or the text unchanged when it fits. DirectWrite trimming does
 // not engage under NO_WRAP, so the status sentence ellipsizes manually
 // instead of hard-clipping mid-word.
-std::wstring fitToWidth(Impl& p, tapir::util::TextFormatId id, std::wstring_view text,
+std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view text,
                         float maxW, float h) {
     const float wide = 10000.0f;
-    if (textWidth(p, id, text, wide, h) <= maxW) return std::wstring(text);
+    if (textWidthCustom(p, format, text, wide, h) <= maxW) return std::wstring(text);
     std::size_t lo = 0;
     std::size_t hi = text.size();
     while (lo < hi) {
         const std::size_t mid = lo + (hi - lo + 1) / 2;
         std::wstring probe(text.substr(0, mid));
         probe.push_back(L'\u2026');
-        if (textWidth(p, id, probe, wide, h) <= maxW) {
+        if (textWidthCustom(p, format, probe, wide, h) <= maxW) {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -938,6 +970,8 @@ std::wstring fitToWidth(Impl& p, tapir::util::TextFormatId id, std::wstring_view
 void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status,
                     float y, float width, float height, float scale) {
     p.target->FillRectangle(D2D1::RectF(0.0f, y, width, y + scale), p.surface.Get());
+    p.primaryCap = {};
+    p.moreCap = {};
     const float capY = y + (height - 22.0f * scale) * 0.5f;
     float left = 16.0f * scale;
     if (bar.showFilter && bar.filterGlyph != 0) {
@@ -945,6 +979,15 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                      std::wstring_view(&bar.filterGlyph, 1), left, y,
                      20.0f * scale, height);
         left += 24.0f * scale;
+        // Spell the glyph out when the bar has room for it (the glyph alone
+        // is the cue at narrow widths).
+        if (width >= 560.0f * scale) {
+            const float labelW = textWidth(p, tapir::util::TextFormatId::label,
+                                            L"filter", 100.0f * scale, height);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), L"filter",
+                         left, y, labelW + scale, height);
+            left += labelW + 8.0f * scale;
+        }
     }
     const auto blockWidth = [&](std::wstring_view key, std::wstring_view label) {
         const float capW = textWidth(p, tapir::util::TextFormatId::key, key,
@@ -962,8 +1005,8 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // still ellipsize beyond that. The keys themselves keep working.
     const bool hasStatus = !status.empty();
     const float statusW =
-        hasStatus ? textWidth(p, tapir::util::TextFormatId::label, status,
-                              10000.0f * scale, height)
+        hasStatus ? textWidthCustom(p, p.statusFormat.Get(), status,
+                                     10000.0f * scale, height)
                   : 0.0f;
     const auto segW = [&](std::wstring_view key, std::wstring_view label) {
         return key.empty() ? 0.0f : blockWidth(key, label) + 12.0f * scale;
@@ -1016,8 +1059,14 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     }
 
     float x = width - 16.0f * scale;
+    const auto capWOf = [&](std::wstring_view key) {
+        return textWidth(p, tapir::util::TextFormatId::key, key, 160.0f * scale,
+                         22.0f * scale) +
+               12.0f * scale;
+    };
     if (bar.showMore && !bar.moreKey.empty()) {
         x -= blockWidth(bar.moreKey, bar.moreLabel);
+        p.moreCap = {x / scale, capY / scale, capWOf(bar.moreKey) / scale, 22.0f, true};
         drawActionBlock(p, bar.moreKey, bar.moreLabel, x, capY, height, scale);
         x -= 12.0f * scale;
     }
@@ -1029,6 +1078,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     }
     if (!bar.primaryKey.empty()) {
         x -= blockWidth(bar.primaryKey, bar.primaryLabel);
+        p.primaryCap = {x / scale, capY / scale, capWOf(bar.primaryKey) / scale, 22.0f, true};
         drawActionBlock(p, bar.primaryKey, bar.primaryLabel, x, capY, height, scale);
     }
 
@@ -1040,13 +1090,13 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         const float available = x - 12.0f * scale - left;
         if (available > 0.0f) {
             const std::wstring shown = fitToWidth(
-                p, tapir::util::TextFormatId::label, status, available, height);
+                p, p.statusFormat.Get(), status, available, height);
             // ✕-prefixed sentences are failures: corrected accent token.
             ID2D1Brush* statusBrush =
                 (!shown.empty() && shown.front() == L'\u2715') ? p.failureText.Get()
                                                                : p.statusText.Get();
-            drawSegment(p, tapir::util::TextFormatId::label, statusBrush, shown,
-                         left, y, available, height);
+            drawSegmentCustom(p, p.statusFormat.Get(), statusBrush, shown,
+                              left, y, available, height);
         }
     }
 }
@@ -1103,6 +1153,17 @@ int Painter::modePillAt(float xDip, float yDip) const {
                                  impl_->modePills.data(), impl_->modePillCount));
 }
 
+int Painter::capAt(float xDip, float yDip) const {
+    if (!impl_) return -1;
+    const auto contains = [&](const Impl::CapRect& r) {
+        return r.valid && xDip >= r.left && xDip < r.left + r.width && yDip >= r.top &&
+               yDip < r.top + r.height;
+    };
+    if (contains(impl_->primaryCap)) return 1;
+    if (contains(impl_->moreCap)) return 2;
+    return -1;
+}
+
 void Painter::setTarget(ComPtr<ID2D1RenderTarget> target) {
     if (!impl_ || !target) return;
     impl_->target = std::move(target);
@@ -1116,7 +1177,9 @@ void Painter::applySettings(const Settings& settings) {
     impl_->highContrast = highContrastActive();
     impl_->layoutCache.clear();
     if (!recreateBrushes(*impl_)) return;
-    if (fontChanged) createFormats(*impl_);
+    // Recreate formats when the font or the Windows text-size factor moved
+    // (createFormats re-reads the factor and stores it).
+    if (fontChanged || textScaleFactor() != impl_->textScale) createFormats(*impl_);
 }
 
 void Painter::draw(const PaletteView& view) {
@@ -1217,20 +1280,26 @@ void Painter::draw(const PaletteView& view) {
             }
 
             // Offscreen-selection cue: when wheel scrolling has taken the
-            // selected row out of the window, a short thick tick at the
-            // left inset of the nearest edge row points toward it (top
-            // when above, bottom when below). Short and inset so it cannot
-            // read as a separator rule or as the selection itself.
+            // selected row out of the window, a short chevron at the left
+            // inset of the nearest edge row points toward it (apex up when
+            // the selection is above, down when below). Short and inset so
+            // it cannot read as a separator rule or as the selection itself.
             if (!anySelectedVisible && view.rowCount > 0 && view.totalRowCount > 0) {
                 const bool above = view.selectedRow < view.firstVisibleRow;
-                const float stubY = above ? firstRowTop : y - 3.0f * scale;
-                p.target->FillRectangle(
-                    D2D1::RectF(8.0f * scale, stubY, 40.0f * scale,
-                                stubY + 3.0f * scale),
-                    p.muted.Get());
+                const float cx = 24.0f * scale;
+                const float apexY = above ? firstRowTop + 1.0f * scale
+                                          : y - 1.0f * scale;
+                const float armY = above ? firstRowTop + 5.0f * scale
+                                         : y - 5.0f * scale;
+                p.target->DrawLine(D2D1::Point2F(cx - 10.0f * scale, armY),
+                                   D2D1::Point2F(cx, apexY), p.muted.Get(),
+                                   2.0f * scale);
+                p.target->DrawLine(D2D1::Point2F(cx, apexY),
+                                   D2D1::Point2F(cx + 10.0f * scale, armY),
+                                   p.muted.Get(), 2.0f * scale);
             }
 
-            // Scroll-position indicator, mirroring the details pane: a 2 DIP
+            // Scroll-position indicator, mirroring the details pane: a 3 DIP
             // separator track with an accent thumb at the list's right edge,
             // only while rows overflow. Drawn over the rows' right inset
             // margin (timestamps end 16 DIP from the edge); never a hit
@@ -1240,10 +1309,10 @@ void Painter::draw(const PaletteView& view) {
                 view.totalRowCount, view.rowCount, view.firstVisibleRow, trackHeightDip);
             if (thumb.show) {
                 const float trackX = listWidth - 6.0f * scale;
-                fillRounded(p, D2D1::RectF(trackX, searchHeight, trackX + 2.0f * scale, y),
+                fillRounded(p, D2D1::RectF(trackX, searchHeight, trackX + 3.0f * scale, y),
                             scale, p.separator.Get());
                 const float thumbTop = searchHeight + thumb.offsetDip * scale;
-                fillRounded(p, D2D1::RectF(trackX, thumbTop, trackX + 2.0f * scale,
+                fillRounded(p, D2D1::RectF(trackX, thumbTop, trackX + 3.0f * scale,
                                             thumbTop + thumb.heightDip * scale),
                             scale, p.accent.Get());
             }

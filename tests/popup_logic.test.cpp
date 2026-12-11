@@ -373,7 +373,10 @@ TEST_CASE("more-menu hit-testing maps menu geometry to action rows") {
     constexpr float width = 680.0f;
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 4, search, row), 0);
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 50.0f, width, 4, search, row), 1);
-    CHECK_EQ(moreMenuRowAtPoint(600.0f, search + 14.0f, width, 4, search, row), -1);
+    // The card spans the list width (minus 32 DIP of side padding), so a
+    // point deep in the row band still lands on row 0 at 680 DIP.
+    CHECK_EQ(moreMenuRowAtPoint(600.0f, search + 14.0f, width, 4, search, row), 0);
+    CHECK_EQ(moreMenuRowAtPoint(670.0f, search + 14.0f, width, 4, search, row), -1);
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, width, 0, search, row), -1);
 }
 

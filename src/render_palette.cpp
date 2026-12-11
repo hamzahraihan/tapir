@@ -233,8 +233,12 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         // fill over the background (selected-row title/subtitle, search
         // selection highlight) and the 0.05 hover fill (hovered row) —
         // mirror those blends too (`selectionAlpha`/`hoverAlpha` in
-        // render.cpp). Every builtin preset already clears the extended
-        // spans and stays verbatim.
+        // render.cpp). Per token across the builtin presets: the
+        // foreground returns verbatim for all ten (it already clears every
+        // span); muted is corrected in 4/10 presets and accent in 5/10 —
+        // each token only as far as clearing its spans demands, so a
+        // configured color that already reads is never touched. (Only
+        // catppuccin-dark and kanagawa-dark come back fully verbatim.)
         const Rgb mutedSurfaces[]{palette.background, palette.surface,
                                   blend(palette.surface, palette.background, 0.55),
                                   blend(palette.selection, palette.background, 0.10),
@@ -243,8 +247,8 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         // selection fill composited on the menu card's surface
         // (`blend(selection, surface, 0.10)` in render.cpp) — that span is
         // foreground-only: muted never sits there, and accent there is a
-        // 3-DIP graphic bar, not text. Every builtin preset foreground
-        // already clears it and stays verbatim.
+        // 3-DIP graphic bar, not text. All ten builtin preset foregrounds
+        // already clear it (worst 5.00:1) and stay verbatim.
         const Rgb foregroundSurfaces[]{palette.background, palette.surface,
                                        blend(palette.surface, palette.background, 0.55),
                                        blend(palette.selection, palette.background, 0.10),
@@ -253,8 +257,9 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         // Foreground is corrected first: muted and accent then walk toward
         // a foreground that itself reads everywhere they render, and
         // selection/status text (both the foreground token) inherit the
-        // guarantee. Every builtin preset foreground already clears these
-        // spans and stays verbatim.
+        // guarantee. The foreground token is verbatim on all ten builtin
+        // presets; muted/accent below are corrected per token, only when
+        // they fail their spans (see the span note above).
         palette.foreground = correctedForeground(palette.foreground, foregroundSurfaces);
         palette.selectionForeground = palette.foreground;
         palette.muted =
