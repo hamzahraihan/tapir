@@ -168,6 +168,14 @@ TEST_CASE("effective muted clears WCAG AA on background and surface for every pr
             checkCorrectedReadable(palette.muted,
                                    blendOver(palette.surface, palette.background, 0.55),
                                    "preset muted on details-pane blend");
+            // Selected/hovered row subtitles draw muted over the 0.10/0.05
+            // selection fills over the background.
+            checkCorrectedReadable(palette.muted,
+                                   blendOver(palette.selection, palette.background, 0.10),
+                                   "preset muted on selection fill");
+            checkCorrectedReadable(palette.muted,
+                                   blendOver(palette.selection, palette.background, 0.05),
+                                   "preset muted on hover fill");
             ++index;
         }
     }
@@ -203,6 +211,14 @@ TEST_CASE("effective foreground clears corrected contrast on background, surface
             checkCorrectedReadable(palette.foreground,
                                    blendOver(palette.surface, palette.background, 0.55),
                                    "preset foreground on details-pane blend");
+            // Selected-row title (and search-selection text) draw foreground
+            // over the 0.10 selection fill; hovered-row title over 0.05.
+            checkCorrectedReadable(palette.foreground,
+                                   blendOver(palette.selection, palette.background, 0.10),
+                                   "preset foreground on selection fill");
+            checkCorrectedReadable(palette.foreground,
+                                   blendOver(palette.selection, palette.background, 0.05),
+                                   "preset foreground on hover fill");
             ++index;
         }
     }
@@ -234,6 +250,103 @@ TEST_CASE("an unreadable foreground is corrected toward the pole that first clea
                            "corrected foreground on surface");
     checkCorrectedReadable(palette.foreground, detailsBlend,
                            "corrected foreground on details blend");
+}
+
+TEST_CASE("foreground is corrected against the selection-fill surfaces it draws on") {
+    // Custom theme whose foreground clears background/surface/details blend
+    // but fails on the 0.10-alpha selection fill (selected-row title,
+    // search-selection text) at 4.09:1.
+    Settings::Theme theme;
+    theme.background = rgb(55, 253, 95);
+    theme.foreground = rgb(27, 109, 12);
+    theme.accent = rgb(30, 94, 201);
+    theme.muted = rgb(72, 212, 26);
+    theme.surface = rgb(43, 255, 108);
+    theme.selection = rgb(28, 74, 201);
+    const Rgb selectionFill = blendOver(theme.selection, theme.background, 0.10);
+    const Rgb hoverFill = blendOver(theme.selection, theme.background, 0.05);
+    const Rgb detailsBlend = blendOver(theme.surface, theme.background, 0.55);
+    REQUIRE(contrastRatio(theme.foreground, theme.background) >= kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, theme.surface) >= kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, detailsBlend) >= kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, selectionFill) < kCorrectedTextContrastRatio);
+
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+    CHECK(palette.foreground != theme.foreground);
+    checkCorrectedReadable(palette.foreground, palette.background, "sel-corrected fg on background");
+    checkCorrectedReadable(palette.foreground, palette.surface, "sel-corrected fg on surface");
+    checkCorrectedReadable(palette.foreground, detailsBlend, "sel-corrected fg on details blend");
+    checkCorrectedReadable(palette.foreground, selectionFill, "sel-corrected fg on selection fill");
+    checkCorrectedReadable(palette.foreground, hoverFill, "sel-corrected fg on hover fill");
+}
+
+TEST_CASE("ghost text stays at the corrected floor on every preset, derived verbatim") {
+    // Ghost completion draws only in the search row, on the background.
+    // Every preset's derived blend (0.65 muted) already clears 4.6:1 there
+    // (worst 5.846:1), so the floor must return it unchanged.
+    int index = 0;
+    for (const auto& name : tapir::themes::builtinPresetNames()) {
+        for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+            CAPTURE(index);
+            const auto preset = tapir::themes::builtinPalette(name, mode);
+            REQUIRE(preset.has_value());
+
+            Settings::Theme theme;
+            theme.background = preset->background;
+            theme.foreground = preset->foreground;
+            theme.accent = preset->accent;
+            theme.muted = preset->muted;
+            theme.surface = preset->surface;
+            theme.selection = preset->selection;
+
+            const PaletteColors palette =
+                effectivePalette(theme, false, highContrastBlack());
+            CHECK(palette.ghostText == blendOver(palette.muted, palette.foreground, 0.65));
+            checkCorrectedReadable(palette.ghostText, palette.background,
+                                   "preset ghost on background");
+            ++index;
+        }
+    }
+}
+
+TEST_CASE("ghost text is walked toward the foreground when the derived blend fails the floor") {
+    // Custom theme: corrected muted and foreground each clear the
+    // background, but their 0.65 blend (90,187,174) lands at 4.32:1 there.
+    Settings::Theme theme;
+    theme.background = rgb(54, 72, 42);
+    theme.foreground = rgb(232, 137, 154);
+    theme.accent = rgb(132, 60, 35);
+    theme.muted = rgb(12, 204, 177);
+    theme.surface = rgb(2, 69, 0);
+    theme.selection = rgb(85, 24, 83);
+
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+    const Rgb derived = blendOver(palette.muted, palette.foreground, 0.65);
+    REQUIRE(contrastRatio(derived, palette.background) < kCorrectedTextContrastRatio);
+    CHECK(palette.ghostText != derived);
+    checkCorrectedReadable(palette.ghostText, palette.background, "floored ghost on background");
+}
+
+TEST_CASE("high contrast foreground clears the button-face surface too") {
+    // HC foreground text draws on COLOR_BTNFACE (details body, menu card,
+    // command bar), not only on COLOR_WINDOW. A windowText that reads on
+    // the window (5.93:1) can fail on a differing button face (1.33:1).
+    SystemPalette system = highContrastWhite();
+    system.windowText = rgb(100, 100, 100);
+    system.buttonFace = rgb(0x77, 0x77, 0x77);
+    REQUIRE(contrastRatio(system.windowText, system.window) >= kMinimumTextContrastRatio);
+    REQUIRE(contrastRatio(system.windowText, system.buttonFace) < kMinimumTextContrastRatio);
+
+    const PaletteColors palette = effectivePalette(Settings::Theme{}, true, system);
+    CHECK(palette.foreground != system.windowText);
+    checkReadable(palette.foreground, palette.background, "HC foreground on window");
+    checkReadable(palette.foreground, palette.surface, "HC foreground on button face");
+
+    // Stock palettes (button face == window) keep the windowText verbatim.
+    for (const SystemPalette& stock : {highContrastBlack(), highContrastWhite()}) {
+        const PaletteColors p = effectivePalette(Settings::Theme{}, true, stock);
+        CHECK(p.foreground == stock.windowText);
+    }
 }
 
 TEST_CASE("effective accent clears WCAG AA as text on every preset surface") {

@@ -7,19 +7,25 @@
 #include <vector>
 
 using tapir::paste::Failure;
+using tapir::status::clearUnpinnedFailure;
 using tapir::status::clearedUnpinned;
 using tapir::status::copiedEntry;
 using tapir::status::copiedPath;
 using tapir::status::copiedText;
 using tapir::status::copyFailure;
 using tapir::status::cutText;
+using tapir::status::deleteFailure;
 using tapir::status::deletedEntry;
 using tapir::status::launchFailure;
 using tapir::status::nothingSelected;
+using tapir::status::nothingToCopy;
+using tapir::status::nothingToCut;
 using tapir::status::nothingToUndo;
 using tapir::status::offscreenPrimaryLabel;
 using tapir::status::pasteFailure;
+using tapir::status::pasteNothingSelected;
 using tapir::status::pinSizeLimitReached;
+using tapir::status::pinUnavailableOnApps;
 using tapir::status::pinnedEntry;
 using tapir::status::restoredCleared;
 using tapir::status::restoredEntry;
@@ -35,12 +41,12 @@ TEST_CASE("every paste failure maps to a visible sentence") {
 
     std::set<std::wstring> seen;
     for (const Failure failure : failures) {
-        const std::wstring_view text = pasteFailure(failure);
+        const std::wstring text = pasteFailure(failure);
         REQUIRE_FALSE(text.empty());
         // One sentence: no newline, because the line shares the command bar
         // with the action hints.
         CHECK(text.find(L'\n') == std::wstring_view::npos);
-        CHECK(text.rfind(L"Could not paste:", 0) == 0);
+        CHECK(text.rfind(L"\u2715 Could not paste:", 0) == 0);
         seen.insert(std::wstring(text));
     }
 
@@ -54,9 +60,9 @@ TEST_CASE("every paste failure maps to a visible sentence") {
 }
 
 TEST_CASE("the launch failure is its own sentence") {
-    const std::wstring_view text = launchFailure();
+    const std::wstring text = launchFailure();
     REQUIRE_FALSE(text.empty());
-    CHECK(text.rfind(L"Could not open", 0) == 0);
+    CHECK(text.rfind(L"\u2715 Could not open", 0) == 0);
     CHECK(text.find(L'\n') == std::wstring_view::npos);
     // The launch copy must not be reused for a paste failure, so a reader can
     // tell which action failed without consulting the log.
@@ -111,11 +117,13 @@ TEST_CASE("pin and unpin confirmations name the entry like the other past-tense 
 }
 
 TEST_CASE("every failure sentence states the cause and a next action, within one clipped line") {
-    const std::vector<std::wstring_view> failures{
+    const std::vector<std::wstring> failures{
         pasteFailure(Failure::InvalidTarget), pasteFailure(Failure::RestoreFailed),
         pasteFailure(Failure::TimeoutBeforeWrite), pasteFailure(Failure::WriteFailed),
         pasteFailure(Failure::KeysFailed),        launchFailure(),
         pinSizeLimitReached(),                    copyFailure(),
+        pasteNothingSelected(),                   deleteFailure(),
+        clearUnpinnedFailure(),
     };
     for (const std::wstring_view text : failures) {
         CAPTURE(text);
@@ -123,14 +131,24 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
         // The prescription rides on the same line (the bar clips beyond it):
         // no sentence may outgrow the line it has to share with the hints.
         CHECK(text.size() <= 90);
+        // Failures carry the ✕ marker; successes and notices do not.
+        CHECK(text.rfind(L"\u2715 ", 0) == 0);
         CHECK(text.find(L" \u2014 ") != std::wstring_view::npos);
         CHECK(text.find(L'\n') == std::wstring_view::npos);
     }
     CHECK(pinSizeLimitReached() ==
-          L"Could not pin: pinned size limit reached \u2014 unpin an entry first");
+          L"\u2715 Could not pin: pinned size limit reached \u2014 unpin an entry first");
     CHECK(copyFailure() ==
-          L"Could not copy: another app is holding the clipboard \u2014 try again");
+          L"\u2715 Could not copy: another app is holding the clipboard \u2014 try again");
+    CHECK(pasteNothingSelected() ==
+          L"\u2715 Could not paste: nothing is selected \u2014 select a clipboard item first");
+    CHECK(deleteFailure() == L"\u2715 Could not delete: the item could not be removed \u2014 try again");
+    CHECK(clearUnpinnedFailure() ==
+          L"\u2715 Could not clear: no unpinned clipboard items \u2014 pinned items are kept");
     CHECK(nothingSelected() == L"Nothing selected");
+    CHECK(nothingToCopy() == L"Nothing to copy");
+    CHECK(nothingToCut() == L"Nothing to cut");
+    CHECK(pinUnavailableOnApps() == L"Ctrl+P is unavailable in Apps");
 }
 
 TEST_CASE("a cut text is named by what was removed, truncated like the copy forms") {
@@ -161,14 +179,16 @@ TEST_CASE("the offscreen primary label names the item, capped so the bar cannot 
 TEST_CASE("shift+enter on apps, the pin size limit, copy failure and dead undo each have a sentence") {
     CHECK(shiftEnterUnavailableOnApps() == L"Shift+Enter is unavailable in Apps");
     CHECK(pinSizeLimitReached() ==
-          L"Could not pin: pinned size limit reached \u2014 unpin an entry first");
+          L"\u2715 Could not pin: pinned size limit reached \u2014 unpin an entry first");
     CHECK(copyFailure() ==
-          L"Could not copy: another app is holding the clipboard \u2014 try again");
+          L"\u2715 Could not copy: another app is holding the clipboard \u2014 try again");
     CHECK(nothingToUndo() == L"Nothing to undo");
-    for (const std::wstring_view text :
-         {shiftEnterUnavailableOnApps(), pinSizeLimitReached(), copyFailure(), nothingToUndo()}) {
+    const std::vector<std::wstring> sentences{std::wstring(shiftEnterUnavailableOnApps()),
+                                              pinSizeLimitReached(), copyFailure(),
+                                              std::wstring(nothingToUndo())};
+    for (const std::wstring& text : sentences) {
         CHECK_FALSE(text.empty());
-        CHECK(text.find(L'\n') == std::wstring_view::npos);
+        CHECK(text.find(L'\n') == std::wstring::npos);
     }
 }
 

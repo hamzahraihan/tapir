@@ -37,6 +37,7 @@ using tapir::popup::resultRowAtY;
 using tapir::popup::resultRowHitTestAllowed;
 using tapir::popup::resultRowInViewport;
 using tapir::popup::selectionOffscreen;
+using tapir::popup::showUndoHint;
 using tapir::popup::modePillAt;
 using tapir::popup::wheelScrollOffset;
 using tapir::popup::tryAcceptGhost;
@@ -336,6 +337,13 @@ TEST_CASE("keyboard clamp keeps the selection visible") {
     // Already visible: offset unchanged (but still range-clamped).
     CHECK_EQ(ensureSelectionVisible(5, 0, 8, 20), 0u);
     CHECK_EQ(ensureSelectionVisible(5, 99, 8, 20), 5u);
+}
+
+TEST_CASE("undo hint yields to a present status sentence") {
+    CHECK(showUndoHint(true, false));
+    CHECK_FALSE(showUndoHint(true, true));
+    CHECK_FALSE(showUndoHint(false, false));
+    CHECK_FALSE(showUndoHint(false, true));
 }
 
 TEST_CASE("list scroll thumb shows only on overflow, sized and placed proportionally") {

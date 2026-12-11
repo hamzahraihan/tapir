@@ -141,6 +141,8 @@ struct PaletteView {
     std::size_t firstVisibleRow = 0;
     // Total result rows behind the visible window (scroll thumb sizing).
     std::size_t totalRowCount = 0;
+    // Absolute selected result index (offscreen-selection edge cue).
+    std::size_t selectedRow = 0;
     bool highContrast = false;
     // Transient failure sentence in the command bar (#77): one short line, empty
     // unless a launch or paste just failed. Cleared on the next typed character,

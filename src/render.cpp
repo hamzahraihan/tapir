@@ -1119,6 +1119,8 @@ void Painter::draw(const PaletteView& view) {
             y += rowHeight;
         } else {
             std::size_t nextSection = 0;
+            bool anySelectedVisible = false;
+            float firstRowTop = searchHeight;
             for (std::size_t i = 0; i < view.rowCount; ++i) {
                 const std::size_t absoluteRow = view.firstVisibleRow + i;
                 while (view.sections != nullptr && nextSection < headerCount &&
@@ -1130,9 +1132,24 @@ void Painter::draw(const PaletteView& view) {
                     drawHeader(view.sections[nextSection].text);
                     ++nextSection;
                 }
+                if (i == 0) firstRowTop = y;
+                anySelectedVisible = anySelectedVisible || view.rows[i].selected;
                 drawResultRow(p, view.rows[i], y, listWidth, rowHeight, scale,
                               view.highContrast);
                 y += rowHeight;
+            }
+
+            // Offscreen-selection cue: when wheel scrolling has taken the
+            // selected row out of the window, a thin muted stub on the edge
+            // toward it (top edge when above, bottom when below) marks the
+            // direction without resembling the selection fill/pill.
+            if (!anySelectedVisible && view.rowCount > 0 && view.totalRowCount > 0) {
+                const bool above = view.selectedRow < view.firstVisibleRow;
+                const float stubY = above ? firstRowTop : y - 2.0f * scale;
+                p.target->FillRectangle(
+                    D2D1::RectF(8.0f * scale, stubY, listWidth - 8.0f * scale,
+                                stubY + 2.0f * scale),
+                    p.muted.Get());
             }
 
             // Scroll-position indicator, mirroring the details pane: a 2 DIP

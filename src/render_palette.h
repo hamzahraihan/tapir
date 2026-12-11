@@ -50,15 +50,16 @@ struct SystemPalette {
 // theme is returned with only the text colors corrected when they fail
 // `kCorrectedTextContrastRatio` (4.6:1, a margin over the 4.5:1 minimum for
 // the translucent backdrop tint) on the surfaces they render on: the
-// foreground itself on background/surface and on the 0.55-alpha
-// details-pane blend of surface over background (walked toward whichever
-// of black/white first clears every span; verbatim when it already does),
-// then `muted` on the same spans and `accent` (also drawn as text)
-// additionally on the selection/hover fills over the background, walked
-// toward the (corrected) foreground hue. With highContrast=true all colors
-// come from the system palette; `muted` is a contrast-safe derivative,
-// never a faded blend, cleared against both the window color and the
-// button-face surface.
+// foreground itself on background/surface, on the 0.55-alpha details-pane
+// blend of surface over background, and on the 0.10/0.05 selection/hover
+// fills over the background (walked toward whichever of black/white first
+// clears every span; verbatim when it already does), then `muted` on the
+// same spans and `accent` (also drawn as text) on its spans, walked toward
+// the (corrected) foreground hue; ghost text is floored at the same ratio
+// on the background. With highContrast=true all colors come from the
+// system palette; `muted` is a contrast-safe derivative, never a faded
+// blend, cleared against both the window color and the button-face
+// surface (the foreground is derived against both surfaces there too).
 PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
                                const SystemPalette& system) noexcept;
 

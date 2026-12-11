@@ -11,13 +11,15 @@ namespace tapir::status {
 // The visible half of a failure. `paste::failureText` stays the log format
 // (`tapir: paste failed - <reason>`); these strings are what the command bar
 // shows: one short sentence, the action and the reason, no codes, no paths.
-// A failure is never silent: the same event writes the log line and sets the
-// status line, and the line clears on the next keystroke, mode switch or hide.
-std::wstring_view pasteFailure(paste::Failure failure) noexcept;
+// Failure sentences carry a leading ✕ marker (successes and notices do not)
+// so severity reads at a glance. A failure is never silent: the same event
+// writes the log line and sets the status line, and the line clears on the
+// next typed character, mode switch or hide.
+std::wstring pasteFailure(paste::Failure failure);
 
 // ShellExecuteEx refused, or the launch target went away between index and
 // click. Deliberately vague: the reason is in the log as the Win32 error.
-std::wstring_view launchFailure() noexcept;
+std::wstring launchFailure();
 
 // Past-tense confirmation for a clipboard removal, shown through the same
 // status line as the failures above. `deletedEntry` names the removed entry
@@ -54,10 +56,19 @@ std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view nam
 // within the one line the command bar can show. `nothingSelected` covers a
 // menu action invoked with no row selected.
 std::wstring_view shiftEnterUnavailableOnApps() noexcept;
-std::wstring_view pinSizeLimitReached() noexcept;
-std::wstring_view copyFailure() noexcept;
+std::wstring pinSizeLimitReached();
+std::wstring copyFailure();
 std::wstring_view nothingToUndo() noexcept;
 std::wstring_view nothingSelected() noexcept;
+std::wstring_view nothingToCopy() noexcept;
+std::wstring_view nothingToCut() noexcept;
+std::wstring_view pinUnavailableOnApps() noexcept;
+// Failure sentences for the remaining silent paths, same cause +
+// prescription shape as the eight above: a paste with no item selected, a
+// refused removal, and a clear-all with nothing unpinned to remove.
+std::wstring pasteNothingSelected();
+std::wstring deleteFailure();
+std::wstring clearUnpinnedFailure();
 
 // Copy confirmations (`Copied …`), naming what was copied with the same
 // quoted-preview truncation: a clipboard entry by its preview, an app by

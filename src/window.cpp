@@ -510,6 +510,7 @@ void draw(AppState& app) {
     view.search.heightDip = render::kSearchRowHeightDip;
     view.firstVisibleRow = app.scrollOffset;
     view.totalRowCount = app.resultCount;
+    view.selectedRow = app.selected;
     view.highContrast = highContrastActive() || app.demoHighContrast;
     view.dpi = app.dpi;
 
@@ -669,18 +670,22 @@ void draw(AppState& app) {
     // primary hint becomes the way out (Esc closes the menu). In the empty
     // state the primary slot carries the recovery key instead: Esc clears
     // the query, or closes the popup when there is nothing to clear.
+    // While the menu is open the primary slot keeps its Enter verb (Enter
+    // executes the highlighted action) and Esc Close takes the Actions slot.
     view.commands.primaryKey =
-        view.showEmptyState ? L"Esc" : (app.moreMenuOpen ? L"Esc" : L"Enter");
+        view.showEmptyState ? L"Esc" : L"Enter";
     view.commands.primaryLabel =
         view.showEmptyState
             ? (app.text.value().empty() ? L" Close" : L" Clear search")
-            : (app.moreMenuOpen ? L" Close"
+            : (app.moreMenuOpen ? (app.appsMode ? L" Open" : L" Paste")
                                 : (selectionOffscreen
                                        ? std::wstring_view(offscreenLabel)
                                        : (app.appsMode ? L" Open" : L" Paste")));
-    view.commands.moreKey = (view.showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+K";
-    view.commands.moreLabel = (view.showEmptyState || app.moreMenuOpen) ? L"" : L" Actions";
-    view.commands.showMore = !view.showEmptyState && !app.moreMenuOpen;
+    view.commands.moreKey =
+        view.showEmptyState ? L"" : (app.moreMenuOpen ? L"Esc" : L"Ctrl+K");
+    view.commands.moreLabel =
+        view.showEmptyState ? L"" : (app.moreMenuOpen ? L" Close" : L" Actions");
+    view.commands.showMore = !view.showEmptyState;
     view.commands.showFilter =
         !app.moreMenuOpen && !app.text.value().empty() && !view.showEmptyState;
     view.commands.deleteKey = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L"Del";
@@ -703,16 +708,16 @@ void draw(AppState& app) {
         (!app.appsMode && !view.showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
             ? L" Copy"
             : L"";
+    // Status precedence: while a sentence is showing, the undo cap yields
+    // to it (delete/clear sentences already carry "(Ctrl+Z to undo)";
+    // undo itself keeps working either way).
+    const bool hasUndoSnapshot = !app.appsMode && !app.moreMenuOpen &&
+                                 app.clipboard != nullptr &&
+                                 app.clipboard->HasUndoSnapshot();
     view.commands.undoKey =
-        (!app.appsMode && !app.moreMenuOpen && app.clipboard != nullptr &&
-         app.clipboard->HasUndoSnapshot())
-            ? L"Ctrl+Z"
-            : L"";
+        popup::showUndoHint(hasUndoSnapshot, !app.statusText.empty()) ? L"Ctrl+Z" : L"";
     view.commands.undoLabel =
-        (!app.appsMode && !app.moreMenuOpen && app.clipboard != nullptr &&
-         app.clipboard->HasUndoSnapshot())
-            ? L" Undo"
-            : L"";
+        popup::showUndoHint(hasUndoSnapshot, !app.statusText.empty()) ? L" Undo" : L"";
     // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
     // is always empty and this hint never appears there.
     const bool ghostOnScreen =
@@ -1376,7 +1381,7 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
         OutputDebugStringA("tapir: paste failed - no selected clipboard item\n");
         diagnostics::append(util::config::logPath(),
                             "tapir: paste failed - no selected clipboard item\n");
-        setStatus(app, L"Could not paste: nothing is selected");
+        setStatus(app, status::pasteNothingSelected());
         return;
     }
 
@@ -1531,6 +1536,17 @@ std::wstring resultSubtitle(const AppState& app, std::size_t resultIndex) {
     if (entry->pinned) subtitle += L" \u00b7 Pinned";
     subtitle += L" \u00b7 ";
     subtitle += clipboard::RelativeTime(entry->filetime, nowTicks);
+    // The row Name is the single-line preview; when the full entry text
+    // differs from it (multi-line or collapsed whitespace), append it so
+    // the pasted content is reachable without the details pane.
+    if (app.clipboard != nullptr) {
+        const std::wstring_view preview =
+            app.clipboard->PreviewAt(app.results[resultIndex].index);
+        if (entry->text != preview) {
+            subtitle += L" \u00b7 ";
+            subtitle += entry->text;
+        }
+    }
     return subtitle;
 }
 
@@ -2187,9 +2203,18 @@ public:
             return S_OK;
         }
         case UIA_IsPasswordPropertyId:
-        case UIA_IsOffscreenPropertyId:
             pRetVal->vt = VT_BOOL;
             pRetVal->boolVal = kind_ == Node::Search && !app_.visible ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        case UIA_IsOffscreenPropertyId:
+            pRetVal->vt = VT_BOOL;
+            // Search mirrors the old combined case; Rows report their
+            // viewport state (mirrors MSAA INVISIBLE|OFFSCREEN in nodeState).
+            pRetVal->boolVal =
+                (kind_ == Node::Search && !app_.visible) ||
+                        (kind_ == Node::Row && !rowVisibleInViewport(app_, index_))
+                    ? VARIANT_TRUE
+                    : VARIANT_FALSE;
             return S_OK;
         case UIA_IsValuePatternAvailablePropertyId:
             pRetVal->vt = VT_BOOL;
@@ -2955,10 +2980,16 @@ LRESULT accessibilityRawObject(AppState& app, HWND hwnd, WPARAM wParam, LPARAM l
 void togglePinSelected(AppState& app) {
     // Demo mode owns an in-memory history, so pinning there is safe and lets the
     // demo surface show the pin marker; nothing is written to disk.
-    if (app.clipboard == nullptr || app.selected >= app.resultCount) return;
+    if (app.clipboard == nullptr || app.selected >= app.resultCount) {
+        setStatus(app, status::nothingSelected());
+        return;
+    }
     const std::size_t index = app.results[app.selected].index;
     const clipboard::Entry* entry = app.clipboard->EntryAt(index);
-    if (entry == nullptr) return;
+    if (entry == nullptr) {
+        setStatus(app, status::nothingSelected());
+        return;
+    }
     const bool pinning = !entry->pinned;
     const std::wstring_view preview = app.clipboard->PreviewAt(index);
     if (app.clipboard->SetPinned(index, pinning)) {
@@ -2974,13 +3005,18 @@ void togglePinSelected(AppState& app) {
 
 void deleteSelected(AppState& app) {
     if (app.demoMode) return;
-    if (app.clipboard == nullptr || app.selected >= app.resultCount) return;
+    if (app.clipboard == nullptr || app.selected >= app.resultCount) {
+        setStatus(app, status::nothingSelected());
+        return;
+    }
     const std::size_t index = app.results[app.selected].index;
     // Form the sentence before removing: the preview view dies with the entry.
     const std::wstring sentence = status::deletedEntry(app.clipboard->PreviewAt(index));
     if (app.clipboard->Remove(index)) {
         markHistoryChanged(app);
         setStatus(app, sentence);
+    } else {
+        setStatus(app, status::deleteFailure());
     }
 }
 
@@ -3152,6 +3188,8 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
     case VK_RETURN:
         if (app.moreCount > 0) {
             executeMoreAction(hwnd, app, app.moreItems[app.moreSelected].action);
+        } else {
+            setStatus(app, status::nothingSelected());
         }
         return true;
     case VK_DELETE:
@@ -3229,6 +3267,10 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
                 if (app.clipboard->ClearUnpinned()) {
                     markHistoryChanged(app);
                     setStatus(app, status::clearedUnpinned(unpinned));
+                } else {
+                    // Refused only when there is nothing unpinned to remove
+                    // (empty history, or every entry pinned).
+                    setStatus(app, status::clearUnpinnedFailure());
                 }
             }
         } else {
@@ -3263,7 +3305,11 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         }
         break;
     case 'P':
-        if (!ctrl || app.appsMode) return false;
+        if (!ctrl) return false;
+        if (app.appsMode) {
+            setStatus(app, status::pinUnavailableOnApps());
+            break;
+        }
         togglePinSelected(app);
         break;
     case 'Z':
@@ -3274,6 +3320,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             const std::wstring text = app.text.selectedText();
             if (copyToClipboard(hwnd, text)) {
                 if (!text.empty()) setStatus(app, status::copiedText(text));
+                else setStatus(app, status::nothingToCopy());
             } else {
                 setStatus(app, status::copyFailure());
             }
@@ -3287,6 +3334,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
                 // clipboard-history undo snapshot, so no Ctrl+Z hint is owed.
                 app.text.replace(L"");
                 if (!text.empty()) setStatus(app, status::cutText(text));
+                else setStatus(app, status::nothingToCut());
             } else {
                 setStatus(app, status::copyFailure());
             }

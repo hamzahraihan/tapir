@@ -54,6 +54,9 @@ bool resultRowInViewport(std::size_t resultIndex, std::size_t scrollOffset,
 // (selection independence is deliberate; callers cue it instead of acting).
 bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
                         std::size_t visibleRows, std::size_t totalRows) noexcept;
+// Undo-cap precedence: a present status sentence always wins the bar's
+// middle space over the (transient) undo hint cap.
+bool showUndoHint(bool hasSnapshot, bool statusPresent) noexcept;
 // One mode pill's hit rect (DIPs, search-row band) and the mode it selects
 // (0 = Apps, 1 = Clipboard).
 struct ModePillHit {

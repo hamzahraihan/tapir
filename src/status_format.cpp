@@ -2,27 +2,43 @@
 
 namespace tapir::status {
 
-std::wstring_view pasteFailure(paste::Failure failure) noexcept {
+namespace {
+
+// Failure sentences carry the ✕ marker so a failure reads as failure at a
+// glance, not only word-by-word; successes and notices stay unmarked.
+std::wstring failureSentence(std::wstring_view sentence) {
+    return L"\u2715 " + std::wstring(sentence);
+}
+
+} // namespace
+
+std::wstring pasteFailure(paste::Failure failure) {
     switch (failure) {
     case paste::Failure::InvalidTarget:
-        return L"Could not paste: the previous window went away \u2014 reopen it and try again";
+        return failureSentence(
+            L"Could not paste: the previous window went away \u2014 reopen it and try again");
     case paste::Failure::RestoreFailed:
-        return L"Could not paste: Windows did not give focus back to that window \u2014 try again";
+        return failureSentence(
+            L"Could not paste: Windows did not give focus back to that window \u2014 try again");
     case paste::Failure::TimeoutBeforeWrite:
     case paste::Failure::TimeoutBeforeKeys:
-        return L"Could not paste: that window did not take focus \u2014 try again";
+        return failureSentence(
+            L"Could not paste: that window did not take focus \u2014 try again");
     case paste::Failure::WriteFailed:
-        return L"Could not paste: another app is holding the clipboard \u2014 close it and try again";
+        return failureSentence(
+            L"Could not paste: another app is holding the clipboard \u2014 close it and try again");
     case paste::Failure::KeysFailed:
-        return L"Could not paste: the keypress could not be sent \u2014 try again";
+        return failureSentence(
+            L"Could not paste: the keypress could not be sent \u2014 try again");
     case paste::Failure::None:
         break;
     }
     return {};
 }
 
-std::wstring_view launchFailure() noexcept {
-    return L"Could not open the app: Windows refused the launch \u2014 try again";
+std::wstring launchFailure() {
+    return failureSentence(
+        L"Could not open the app: Windows refused the launch \u2014 try again");
 }
 
 namespace {
@@ -99,12 +115,14 @@ std::wstring_view shiftEnterUnavailableOnApps() noexcept {
     return L"Shift+Enter is unavailable in Apps";
 }
 
-std::wstring_view pinSizeLimitReached() noexcept {
-    return L"Could not pin: pinned size limit reached \u2014 unpin an entry first";
+std::wstring pinSizeLimitReached() {
+    return failureSentence(
+        L"Could not pin: pinned size limit reached \u2014 unpin an entry first");
 }
 
-std::wstring_view copyFailure() noexcept {
-    return L"Could not copy: another app is holding the clipboard \u2014 try again";
+std::wstring copyFailure() {
+    return failureSentence(
+        L"Could not copy: another app is holding the clipboard \u2014 try again");
 }
 
 std::wstring_view nothingSelected() noexcept {
@@ -113,6 +131,33 @@ std::wstring_view nothingSelected() noexcept {
 
 std::wstring_view nothingToUndo() noexcept {
     return L"Nothing to undo";
+}
+
+std::wstring_view nothingToCopy() noexcept {
+    return L"Nothing to copy";
+}
+
+std::wstring_view nothingToCut() noexcept {
+    return L"Nothing to cut";
+}
+
+std::wstring_view pinUnavailableOnApps() noexcept {
+    return L"Ctrl+P is unavailable in Apps";
+}
+
+std::wstring pasteNothingSelected() {
+    return failureSentence(
+        L"Could not paste: nothing is selected \u2014 select a clipboard item first");
+}
+
+std::wstring deleteFailure() {
+    return failureSentence(
+        L"Could not delete: the item could not be removed \u2014 try again");
+}
+
+std::wstring clearUnpinnedFailure() {
+    return failureSentence(
+        L"Could not clear: no unpinned clipboard items \u2014 pinned items are kept");
 }
 
 std::wstring copiedEntry(std::wstring_view preview) {

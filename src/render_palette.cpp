@@ -109,6 +109,26 @@ Rgb contrastSafeMutedOnSurfaces(Rgb foreground, std::span<const Rgb> backgrounds
     return foreground;
 }
 
+// `readableOn` against several surfaces at once (high contrast reads the
+// foreground as text on both the window color and the button-face
+// surface). Preferred verbatim when it clears every surface, then the
+// fallback, then black/white and the gray scan — the same chain as
+// `contrastSafeMutedOnSurfaces`.
+Rgb readableOnSurfaces(std::span<const Rgb> backgrounds, Rgb preferred,
+                       Rgb fallback) noexcept {
+    if (passesTextContrast(preferred, backgrounds, kMinimumTextContrastRatio)) return preferred;
+    if (passesTextContrast(fallback, backgrounds, kMinimumTextContrastRatio)) return fallback;
+    if (passesTextContrast(kBlack, backgrounds, kMinimumTextContrastRatio)) return kBlack;
+    if (passesTextContrast(kWhite, backgrounds, kMinimumTextContrastRatio)) return kWhite;
+    for (int value = 0; value <= 255; ++value) {
+        const auto gray = static_cast<std::uint8_t>(value);
+        const Rgb candidate{gray, gray, gray};
+        if (passesTextContrast(candidate, backgrounds, kMinimumTextContrastRatio))
+            return candidate;
+    }
+    return contrastingBlackWhite(backgrounds[0]);
+}
+
 // Foreground text itself (rows, search text, details body): keep the
 // configured color verbatim when it already clears every surface it
 // renders on; otherwise walk it toward black and toward white in parallel
@@ -137,6 +157,28 @@ Rgb correctedForeground(Rgb foreground, std::span<const Rgb> backgrounds) noexce
             return candidate;
     }
     return contrastingBlackWhite(backgrounds[0]);
+}
+
+// Ghost completion text derives as a blend of the corrected muted toward
+// the foreground, but a blend of two passing colors can still dip below
+// the corrected floor on the background (the only ground ghost text draws
+// on — the search row). Keep the derived blend verbatim when it clears
+// the floor; otherwise walk it toward the foreground only as far as the
+// floor demands (the foreground itself clears the background, so the walk
+// always terminates there at the latest).
+Rgb flooredGhostText(Rgb muted, Rgb foreground, Rgb background) noexcept {
+    constexpr double kDerivedMutedWeight = 0.65;
+    Rgb candidate = blend(muted, foreground, kDerivedMutedWeight);
+    if (contrastRatio(candidate, background) >= kCorrectedTextContrastRatio) return candidate;
+    constexpr int kSteps = 100;
+    for (int step = 1; step <= kSteps; ++step) {
+        const double weightMuted =
+            kDerivedMutedWeight * (1.0 - static_cast<double>(step) / kSteps);
+        candidate = blend(muted, foreground, weightMuted);
+        if (contrastRatio(candidate, background) >= kCorrectedTextContrastRatio)
+            return candidate;
+    }
+    return foreground;
 }
 
 // Text colors derive from the foreground hue: keep the configured color
@@ -187,8 +229,16 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         // blend here so the correction covers the surface actually drawn.
         // (Accent never appears as text on the details pane, only as the
         // scroll thumb graphic, so its spans stay unchanged.)
+        // Foreground and muted text also draw on the 0.10-alpha selection
+        // fill over the background (selected-row title/subtitle, search
+        // selection highlight) and the 0.05 hover fill (hovered row) —
+        // mirror those blends too (`selectionAlpha`/`hoverAlpha` in
+        // render.cpp). Every builtin preset already clears the extended
+        // spans and stays verbatim.
         const Rgb mutedSurfaces[]{palette.background, palette.surface,
-                                  blend(palette.surface, palette.background, 0.55)};
+                                  blend(palette.surface, palette.background, 0.55),
+                                  blend(palette.selection, palette.background, 0.10),
+                                  blend(palette.selection, palette.background, 0.05)};
         // Foreground is corrected first, against the same surfaces: muted
         // and accent then walk toward a foreground that itself reads
         // everywhere they render, and selection/status text (both the
@@ -211,21 +261,27 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
             correctedTextColor(palette.foreground, accentSurfaces, palette.accent);
         // Ghost completion reads as a step from the corrected muted toward
         // the foreground (0.35 foreground share — clearly dimmer than typed
-        // text, still above the corrected floor on every preset); the status
+        // text), floored at the corrected ratio on the background so a
+        // custom theme's derived blend cannot dip under it; the status
         // sentence is full-strength foreground. Both derive from the
         // corrected tokens, never literals.
-        palette.ghostText = blend(palette.muted, palette.foreground, 0.65);
+        palette.ghostText =
+            flooredGhostText(palette.muted, palette.foreground, palette.background);
         palette.statusText = palette.foreground;
         return palette;
     }
 
     PaletteColors palette;
     palette.background = system.window;
-    palette.foreground =
-        readableOn(palette.background, system.windowText, contrastingBlackWhite(palette.background));
+    palette.surface = system.buttonFace;
+    // Foreground text draws on the button-face surface too (details body,
+    // menu card, command bar), which need not match the window color —
+    // derive it against both, not the window alone.
+    const Rgb foregroundSurfaces[]{palette.background, palette.surface};
+    palette.foreground = readableOnSurfaces(foregroundSurfaces, system.windowText,
+                                            contrastingBlackWhite(palette.background));
     palette.accent =
         readableOn(palette.background, system.highlight, palette.foreground);
-    palette.surface = system.buttonFace;
     // Muted text also renders on the button-face surface (details pane,
     // tiles), which need not match the window color — derive muted against
     // both, not the background alone.

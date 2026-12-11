@@ -93,6 +93,10 @@ bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
   return !resultRowInViewport(selected, scrollOffset, visibleRows);
 }
 
+bool showUndoHint(bool hasSnapshot, bool statusPresent) noexcept {
+  return hasSnapshot && !statusPresent;
+}
+
 int modePillAt(float xDip, float yDip, float pillTopDip, float pillHeightDip,
                std::span<const ModePillHit> pills) noexcept {
   if (yDip < pillTopDip || yDip >= pillTopDip + pillHeightDip) return -1;
