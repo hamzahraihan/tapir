@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include "input.h"
@@ -12,8 +13,16 @@
 namespace {
 
 using tapir::input::TextBuffer;
+using tapir::popup::accessibleRootDescription;
 using tapir::popup::accessibleRowCount;
 using tapir::popup::appKindLabel;
+using tapir::popup::cappedFullText;
+using tapir::popup::ModeQueryBuffers;
+using tapir::popup::menuTargetAnnouncement;
+using tapir::popup::pageClampedIndex;
+using tapir::popup::pinCapLabel;
+using tapir::popup::pinMenuLabel;
+using tapir::popup::retainingModeSwitch;
 using tapir::popup::EnterAction;
 using tapir::popup::enterAction;
 using tapir::popup::filterMoreActions;
@@ -164,6 +173,74 @@ TEST_CASE("Enter launches in apps mode and Shift+Enter copies only in clipboard 
     CHECK(enterAction(false, true) == EnterAction::CopyOnly);
 }
 
+TEST_CASE("pin labels reflect the toggle state in the bar cap and the menu") {
+    // Bar cap labels carry the leading space of the cap-label convention.
+    CHECK_EQ(pinCapLabel(false), L" Pin");
+    CHECK_EQ(pinCapLabel(true), L" Unpin");
+    // The menu item names the action that will happen.
+    CHECK_EQ(pinMenuLabel(false), L"Pin");
+    CHECK_EQ(pinMenuLabel(true), L"Unpin");
+    // The static filter label still matches both spellings for filtering.
+    // "unpin" also matches "Delete all unpinned" (it contains the word);
+    // the toggle still filters first, in list order.
+    MoreItem out[6]{};
+    CHECK_EQ(filterMoreActions(false, false, L"unpin", out), 2U);
+    CHECK(out[0].action == MoreAction::TogglePin);
+    CHECK(out[1].action == MoreAction::ClearAllUnpinned);
+    CHECK_EQ(out[1].label, L"Delete all unpinned");
+}
+
+TEST_CASE("pageClampedIndex pages like the list and clamps at both ends") {
+    CHECK_EQ(pageClampedIndex(0, 4, 10), 4);
+    CHECK_EQ(pageClampedIndex(8, 4, 10), 9);
+    CHECK_EQ(pageClampedIndex(1, -4, 10), 0);
+    CHECK_EQ(pageClampedIndex(5, -10, 10), 0);
+    CHECK_EQ(pageClampedIndex(0, -1, 10), 0);
+    CHECK_EQ(pageClampedIndex(3, 4, 0), 0);
+}
+
+TEST_CASE("cappedFullText bounds the appended help text with an ellipsis") {
+    CHECK_EQ(cappedFullText(L"short"), L"short");
+    const std::wstring atCap(512, L'b');
+    CHECK_EQ(cappedFullText(atCap), atCap);
+    const std::wstring overCap(600, L'a');
+    const std::wstring capped = cappedFullText(overCap);
+    CHECK_EQ(capped.size(), 512U + 1U);
+    CHECK_EQ(capped.back(), L'\u2026');
+    CHECK_EQ(capped.substr(0, 512), std::wstring(512, L'a'));
+}
+
+TEST_CASE("accessible root description falls back to the empty-state label") {
+    CHECK_EQ(accessibleRootDescription(L"Could not paste", L"Nothing copied yet", true),
+             L"Could not paste");
+    CHECK_EQ(accessibleRootDescription(L"", L"Nothing copied yet", true), L"Nothing copied yet");
+    CHECK_EQ(accessibleRootDescription(L"", L"label anyway", false), L"");
+    CHECK_EQ(accessibleRootDescription(L"", L"", true), L"");
+}
+
+TEST_CASE("menu target announcement names the item and the action count") {
+    CHECK_EQ(menuTargetAnnouncement(L"Google Chrome", 4), L"For Google Chrome, 4 actions");
+    CHECK_EQ(menuTargetAnnouncement(L"Open", 1), L"For Open, 1 action");
+    CHECK_EQ(menuTargetAnnouncement(L"", 4), L"More actions, 4 actions");
+    CHECK_EQ(menuTargetAnnouncement(L"", 0), L"More actions, 0 actions");
+}
+
+TEST_CASE("retainingModeSwitch keeps each mode's query across Tab switches") {
+    ModeQueryBuffers buffers;
+    std::wstring live = L"chr";
+    retainingModeSwitch(buffers, false, live);
+    CHECK_EQ(live, L"");
+    live = L"curl";
+    retainingModeSwitch(buffers, true, live);
+    CHECK_EQ(live, L"chr");
+    // Clearing the live query before switching away clears the retained copy.
+    live.clear();
+    retainingModeSwitch(buffers, false, live);
+    CHECK_EQ(live, L"curl");
+    retainingModeSwitch(buffers, true, live);
+    CHECK_EQ(live, L"");
+}
+
 TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
     const auto items = moreActions(true, false);
     REQUIRE_EQ(items.size(), 4U);
@@ -184,10 +261,10 @@ TEST_CASE("a packaged app offers only Open, because it has no path and cannot be
     CHECK_EQ(items[0].label, L"Open");
 }
 
-TEST_CASE("moreActions in clipboard mode exposes exactly the four fixed actions in order") {
+TEST_CASE("moreActions in clipboard mode exposes exactly the six fixed actions in order") {
     for (const bool packagedApp : {false, true}) {
         const auto items = moreActions(false, packagedApp);
-        REQUIRE_EQ(items.size(), 4U);
+        REQUIRE_EQ(items.size(), 6U);
         CHECK(items[0].action == MoreAction::Paste);
         CHECK_EQ(items[0].label, L"Paste");
         CHECK(items[1].action == MoreAction::CopyOnly);
@@ -196,25 +273,31 @@ TEST_CASE("moreActions in clipboard mode exposes exactly the four fixed actions 
         CHECK_EQ(items[2].label, L"Pin / Unpin");
         CHECK(items[3].action == MoreAction::DeleteItem);
         CHECK_EQ(items[3].label, L"Delete");
+        CHECK(items[4].action == MoreAction::ClearAllUnpinned);
+        CHECK_EQ(items[4].label, L"Delete all unpinned");
+        CHECK(items[5].action == MoreAction::ToggleDetails);
+        CHECK_EQ(items[5].label, L"Toggle details");
     }
 }
 
 TEST_CASE("empty query keeps every action in both modes") {
-    MoreItem appsOut[4]{};
+    MoreItem appsOut[6]{};
     const auto appsCount = filterMoreActions(true, false, L"", appsOut);
     REQUIRE_EQ(appsCount, 4U);
     CHECK_EQ(appsOut[0].label, L"Open");
     CHECK_EQ(appsOut[3].label, L"Copy path");
 
-    MoreItem clipboardOut[4]{};
+    MoreItem clipboardOut[6]{};
     const auto clipboardCount = filterMoreActions(false, false, L"", clipboardOut);
-    REQUIRE_EQ(clipboardCount, 4U);
+    REQUIRE_EQ(clipboardCount, 6U);
     CHECK_EQ(clipboardOut[0].label, L"Paste");
     CHECK_EQ(clipboardOut[3].label, L"Delete");
+    CHECK_EQ(clipboardOut[4].label, L"Delete all unpinned");
+    CHECK_EQ(clipboardOut[5].label, L"Toggle details");
 }
 
 TEST_CASE("a packaged app filters to Open and a path-only query matches nothing") {
-    MoreItem out[4]{};
+    MoreItem out[6]{};
     CHECK_EQ(filterMoreActions(true, true, L"", out), 1U);
     CHECK_EQ(out[0].action, MoreAction::Open);
 

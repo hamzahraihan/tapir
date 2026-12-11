@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace tapir::input {
@@ -15,7 +16,8 @@ enum class EnterAction { None, Launch, Paste, CopyOnly };
 
 enum class MoreAction {
   Open, RunAsAdmin, OpenFileLocation, CopyPath,
-  Paste, CopyOnly, TogglePin, DeleteItem
+  Paste, CopyOnly, TogglePin, DeleteItem,
+  ClearAllUnpinned, ToggleDetails
 };
 
 struct MoreItem {
@@ -33,6 +35,38 @@ std::size_t filterMoreActions(bool appsMode, bool packagedApp,
                               std::span<MoreItem> out) noexcept;
 
 EnterAction enterAction(bool appsMode, bool shift) noexcept;
+// Bar-cap and menu labels that name the pin toggle's resulting action, so
+// the state is visible before acting: the cap flips Pin/Unpin with the
+// selected entry, and the menu item names what it will do. (Filtering
+// still matches the static "Pin / Unpin" label, so both spellings find it.)
+std::wstring_view pinCapLabel(bool pinned) noexcept;
+std::wstring_view pinMenuLabel(bool pinned) noexcept;
+// Menu PageUp/PageDown target: `current + delta` clamped into the item
+// range (0 when there are no items), mirroring list paging.
+int pageClampedIndex(int current, int delta, std::size_t count) noexcept;
+// Bounds text appended to an accessibility HelpText: at most 512
+// characters kept, plus a single ellipsis when longer. The full entry
+// remains reachable in the details pane; this only caps the announcement.
+std::wstring cappedFullText(std::wstring_view text);
+// Root accessibility description: a present status sentence wins; in the
+// empty state the painted empty label is the description, so assistive
+// tech announces it instead of silence.
+std::wstring accessibleRootDescription(std::wstring_view status,
+                                       std::wstring_view emptyLabel,
+                                       bool showEmptyState);
+// Menu-open announcement for assistive tech: names the target item (when
+// the menu names one) and how many actions are offered.
+std::wstring menuTargetAnnouncement(std::wstring_view itemName,
+                                    std::size_t actionCount);
+// Per-mode query retention across Tab/pill switches: the outgoing mode's
+// live query is stored and the incoming mode's retained query becomes
+// live (caret lands at the end, as `TextBuffer::assign` leaves it).
+struct ModeQueryBuffers {
+    std::wstring apps;
+    std::wstring clipboard;
+};
+void retainingModeSwitch(ModeQueryBuffers& buffers, bool toApps,
+                         std::wstring& liveQuery);
 // Apps-row subtitle in plain words, shown only when the app differs from
 // the common desktop case: packaged (Store) apps say so, and Start Menu
 // shortcuts (no AUMID) keep their source label; every other app shows no

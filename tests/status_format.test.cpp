@@ -77,7 +77,11 @@ TEST_CASE("a deleted entry is named by its preview on one line, with the undo hi
     const std::wstring longPreview(100, L'a');
     const std::wstring text = deletedEntry(longPreview);
     const std::wstring suffix = L" (Ctrl+Z to undo)";
-    CHECK(text.size() == std::wstring(L"Deleted \"").size() + 39 + 1 + 1 + suffix.size());
+    // The undo tail must survive bar ellipsization: the preview budget for
+    // undo-hinted sentences is shrunk (24 chars) so sentence + tail stays
+    // well inside the line even in the compound (triple) state.
+    CHECK(text.size() == std::wstring(L"Deleted \"").size() + 23 + 1 + 1 + suffix.size());
+    CHECK(text.size() <= 64);
     CHECK(text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0);
     CHECK(text[text.size() - suffix.size() - 1] == L'"');
     CHECK(text[text.size() - suffix.size() - 2] == L'\u2026');

@@ -73,7 +73,11 @@ std::wstring countedSentence(const wchar_t* verb, std::size_t count, bool undoHi
 
 std::wstring deletedEntry(std::wstring_view preview) {
     if (preview.empty()) return L"Deleted clipboard item (Ctrl+Z to undo)";
-    return L"Deleted " + quotedPreview(preview) + L" (Ctrl+Z to undo)";
+    // The undo tail is the remedy and must never be the part the bar clips
+    // away, so this sentence carries a shrunk preview budget (24 chars,
+    // the same cap the offscreen primary label uses): the whole sentence
+    // stays at 51 chars, well inside one line beside the other caps.
+    return L"Deleted " + quotedPreview(preview, 24) + L" (Ctrl+Z to undo)";
 }
 
 std::wstring clearedUnpinned(std::size_t removed) {

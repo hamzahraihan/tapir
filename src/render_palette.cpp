@@ -239,12 +239,23 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
                                   blend(palette.surface, palette.background, 0.55),
                                   blend(palette.selection, palette.background, 0.10),
                                   blend(palette.selection, palette.background, 0.05)};
-        // Foreground is corrected first, against the same surfaces: muted
-        // and accent then walk toward a foreground that itself reads
-        // everywhere they render, and selection/status text (both the
-        // foreground token) inherit the guarantee. Every builtin preset
-        // foreground already clears these spans and stays verbatim.
-        palette.foreground = correctedForeground(palette.foreground, mutedSurfaces);
+        // Foreground additionally draws as menu-row labels over the
+        // selection fill composited on the menu card's surface
+        // (`blend(selection, surface, 0.10)` in render.cpp) — that span is
+        // foreground-only: muted never sits there, and accent there is a
+        // 3-DIP graphic bar, not text. Every builtin preset foreground
+        // already clears it and stays verbatim.
+        const Rgb foregroundSurfaces[]{palette.background, palette.surface,
+                                       blend(palette.surface, palette.background, 0.55),
+                                       blend(palette.selection, palette.background, 0.10),
+                                       blend(palette.selection, palette.background, 0.05),
+                                       blend(palette.selection, palette.surface, 0.10)};
+        // Foreground is corrected first: muted and accent then walk toward
+        // a foreground that itself reads everywhere they render, and
+        // selection/status text (both the foreground token) inherit the
+        // guarantee. Every builtin preset foreground already clears these
+        // spans and stays verbatim.
+        palette.foreground = correctedForeground(palette.foreground, foregroundSurfaces);
         palette.selectionForeground = palette.foreground;
         palette.muted =
             correctedTextColor(palette.foreground, mutedSurfaces, palette.muted);
@@ -268,6 +279,9 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         palette.ghostText =
             flooredGhostText(palette.muted, palette.foreground, palette.background);
         palette.statusText = palette.foreground;
+        // Failures draw in the corrected accent: distinct from the
+        // foreground confirmations without hardcoding a red anywhere.
+        palette.failureText = palette.accent;
         return palette;
     }
 
@@ -295,6 +309,7 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
     // the HC muted derivative, status text the full-strength foreground.
     palette.ghostText = palette.muted;
     palette.statusText = palette.foreground;
+    palette.failureText = palette.accent;
     return palette;
 }
 

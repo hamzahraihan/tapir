@@ -258,8 +258,7 @@ void ensureMonitors() {
 }
 
 bool detailsShown(const AppState& app) noexcept {
-    return !app.appsMode && app.settings.window.detailsPane &&
-           app.selected < app.resultCount;
+    return !app.appsMode && app.detailsOpen && app.selected < app.resultCount;
 }
 
 details_layout::Widths popupWidths(const AppState& app) noexcept {
@@ -456,6 +455,31 @@ bool highContrastActive() noexcept {
     return render::highContrastActive();
 }
 
+// The painted empty-state label for the current state (also the Root
+// accessibility description while the list is empty).
+std::wstring_view currentEmptyLabel(const AppState& app) {
+    if (app.appsMode) {
+        return (app.appIndex != nullptr && !app.appIndex->Ready())
+                   ? std::wstring_view(L"Loading apps...")
+                   : std::wstring_view(L"No results \u2014 try fewer letters");
+    }
+    return (app.clipboard != nullptr && app.clipboard->Count() > 0)
+               ? std::wstring_view(L"No results \u2014 try fewer letters")
+               : std::wstring_view(L"Nothing copied yet \u2014 copy text and it will appear here");
+}
+
+// Whether the selected clipboard entry is pinned (false in Apps mode or
+// with no valid selection) — drives the dynamic Pin/Unpin cap and menu label.
+bool selectedPinned(const AppState& app) {
+    if (app.appsMode || app.clipboard == nullptr || app.selected >= app.resultCount ||
+        app.selected >= app.results.size()) {
+        return false;
+    }
+    const clipboard::Entry* entry =
+        app.clipboard->EntryAt(app.results[app.selected].index);
+    return entry != nullptr && entry->pinned;
+}
+
 void draw(AppState& app) {
     if (app.gfx == nullptr) return;
     // Buffers were shrunk to 1x1 on hide; restore real size before painting
@@ -629,13 +653,7 @@ void draw(AppState& app) {
     const SectionPlan sections = planSections(app);
     view.sections = sections.sections.data();
     view.sectionCount = sections.count;
-    view.emptyLabel = app.appsMode
-                          ? (app.appIndex != nullptr && !app.appIndex->Ready()
-                                 ? L"Loading apps..."
-                                 : L"No results \u2014 try fewer letters")
-                          : (app.clipboard != nullptr && app.clipboard->Count() > 0
-                                 ? L"No results \u2014 try fewer letters"
-                                 : L"Nothing copied yet \u2014 copy text and it will appear here");
+    view.emptyLabel = currentEmptyLabel(app);
     view.showEmptyState = popup::needsEmptyState(view.listVisible, app.resultCount);
     // With no rows there is nothing to head or act on: no section header
     // above the empty label, and no selection-action hints in the command
@@ -672,15 +690,21 @@ void draw(AppState& app) {
     // the query, or closes the popup when there is nothing to clear.
     // While the menu is open the primary slot keeps its Enter verb (Enter
     // executes the highlighted action) and Esc Close takes the Actions slot.
+    // While the menu is open Enter executes the highlighted action, so the
+    // primary label names it (and hides entirely when no action matches).
     view.commands.primaryKey =
-        view.showEmptyState ? L"Esc" : L"Enter";
+        view.showEmptyState ? L"Esc"
+                            : ((app.moreMenuOpen && app.moreCount == 0) ? L"" : L"Enter");
     view.commands.primaryLabel =
         view.showEmptyState
             ? (app.text.value().empty() ? L" Close" : L" Clear search")
-            : (app.moreMenuOpen ? (app.appsMode ? L" Open" : L" Paste")
-                                : (selectionOffscreen
-                                       ? std::wstring_view(offscreenLabel)
-                                       : (app.appsMode ? L" Open" : L" Paste")));
+            : (app.moreMenuOpen
+                   ? (app.moreCount > 0 && app.moreSelected < app.moreCount
+                          ? std::wstring_view(app.moreItems[app.moreSelected].label)
+                          : std::wstring_view{})
+                   : (selectionOffscreen
+                          ? std::wstring_view(offscreenLabel)
+                          : (app.appsMode ? L" Open" : L" Paste")));
     view.commands.moreKey =
         view.showEmptyState ? L"" : (app.moreMenuOpen ? L"Esc" : L"Ctrl+K");
     view.commands.moreLabel =
@@ -691,7 +715,9 @@ void draw(AppState& app) {
     view.commands.deleteKey = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L"Del";
     view.commands.deleteLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L" Delete";
     view.commands.pinKey = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
-    view.commands.pinLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen) ? L"" : L" Pin";
+    view.commands.pinLabel = (app.appsMode || view.showEmptyState || app.moreMenuOpen)
+                                 ? L""
+                                 : popup::pinCapLabel(selectedPinned(app));
     // Shift+Enter copies without pasting in Clipboard mode; in Apps it has
     // no action (only the explanatory sentence), so no cap there. The undo
     // cap lives exactly as long as its snapshot does — including the empty
@@ -961,6 +987,37 @@ void refreshMoreMenu(AppState& app) {
     if (!app.moreMenuOpen) return;
     app.moreCount = popup::filterMoreActions(app.appsMode, moreTargetIsPackaged(app),
                                              app.moreFilter, app.moreItems);
+    // Display labels name the action that will happen; filtering above
+    // already matched against the static "Pin / Unpin" label, so both
+    // spellings keep finding the item.
+    for (std::size_t i = 0; i < app.moreCount; ++i) {
+        if (app.moreItems[i].action == popup::MoreAction::TogglePin) {
+            app.moreItems[i].label = popup::pinMenuLabel(selectedPinned(app));
+        }
+    }
+    // Clear-all exists only while something unpinned would be removed;
+    // its label carries the live count. Filtering already matched the
+    // static "Delete all unpinned" label above.
+    if (!app.appsMode && app.clipboard != nullptr) {
+        std::size_t unpinned = 0;
+        for (const clipboard::Entry& entry : app.clipboard->Entries()) {
+            if (!entry.pinned) ++unpinned;
+        }
+        for (std::size_t i = 0; i < app.moreCount; ++i) {
+            if (app.moreItems[i].action != popup::MoreAction::ClearAllUnpinned) continue;
+            if (unpinned == 0) {
+                for (std::size_t j = i + 1; j < app.moreCount; ++j) {
+                    app.moreItems[j - 1] = app.moreItems[j];
+                }
+                --app.moreCount;
+            } else {
+                app.moreClearLabel =
+                    L"Delete all unpinned (" + std::to_wstring(unpinned) + L")";
+                app.moreItems[i].label = app.moreClearLabel;
+            }
+            break;
+        }
+    }
     if (app.moreSelected >= app.moreCount) {
         app.moreSelected = app.moreCount > 0 ? app.moreCount - 1 : 0;
     }
@@ -1157,6 +1214,9 @@ void applySettings(AppState& app) {
         MessageBoxW(nullptr, message.c_str(), kAppName.data(), MB_OK | MB_ICONWARNING);
     }
     tapir::util::startup::applyFromSettings(app.settings.general.startWithWindows);
+    // Config wins on reload: the runtime details toggle (menu action)
+    // re-seeds from the config value here.
+    app.detailsOpen = app.settings.window.detailsPane;
     if (app.clipboard != nullptr) {
         app.clipboard->ApplyLimits(app.settings.history);
         scheduleHistorySave(app);
@@ -1544,7 +1604,9 @@ std::wstring resultSubtitle(const AppState& app, std::size_t resultIndex) {
             app.clipboard->PreviewAt(app.results[resultIndex].index);
         if (entry->text != preview) {
             subtitle += L" \u00b7 ";
-            subtitle += entry->text;
+            // Bounded append (512 chars + ellipsis): an entry can be up to
+            // the 1 MB per-entry cap, far beyond an announcement.
+            subtitle += popup::cappedFullText(entry->text);
         }
     }
     return subtitle;
@@ -2025,7 +2087,7 @@ public:
             const details_layout::Widths widths = popupWidths(app_);
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
-                render::kSearchRowHeightDip + 8.0f, render::kMoreMenuRowHeightDip,
+                render::kSearchRowHeightDip, render::kMoreMenuRowHeightDip,
                 moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip : 0.0f);
             pvarChild->lVal = item >= 0 ? item + 1 : CHILDID_SELF;
             return S_OK;
@@ -2686,8 +2748,20 @@ private:
             return app_.appsMode ? L"Search results" : L"Clipboard history";
         case Node::Row:
             return std::wstring(rowName());
-        case Node::Menu:
-            return L"More actions";
+        case Node::Menu: {
+            std::wstring_view itemName;
+            if (moreMenuNamesItem(app_)) {
+                if (app_.appsMode) {
+                    const index::App* found = app::appAtResult(app_, app_.selected);
+                    if (found != nullptr) itemName = found->name;
+                } else if (app_.clipboard != nullptr &&
+                           app_.selected < app_.results.size()) {
+                    itemName =
+                        app_.clipboard->PreviewAt(app_.results[app_.selected].index);
+                }
+            }
+            return popup::menuTargetAnnouncement(itemName, app_.moreCount);
+        }
         case Node::MenuItem:
             return std::wstring(menuItemName());
         }
@@ -2720,7 +2794,14 @@ private:
 
     std::wstring descriptionText() const {
         switch (kind_) {
-        case Node::Root: return app_.statusText;
+        case Node::Root:
+            return popup::accessibleRootDescription(
+                app_.statusText, currentEmptyLabel(app_),
+                popup::needsEmptyState(
+                    !app_.moreMenuOpen &&
+                        popup::listVisible(app_.settings.window.compact, app_.appsMode,
+                                           app_.text.value()),
+                    app_.resultCount));
         case Node::Row: return resultSubtitle(app_, index_);
         default: return {};
         }
@@ -2840,7 +2921,7 @@ private:
             *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth =
-                static_cast<long>(std::lround(std::min(260.0f, listW - 32.0f) * scale));
+                static_cast<long>(std::lround(std::min(340.0f, listW - 32.0f) * scale));
             *pcyHeight = static_cast<long>(std::lround(
                 ((moreMenuNamesItem(app_) ? render::kSectionHeaderHeightDip : 0.0f) +
                  static_cast<float>(rows) * render::kMoreMenuRowHeightDip + 12.0f) *
@@ -2857,7 +2938,7 @@ private:
             *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth =
-                static_cast<long>(std::lround(std::min(260.0f, listW - 32.0f) * scale));
+                static_cast<long>(std::lround(std::min(340.0f, listW - 32.0f) * scale));
             *pcyHeight =
                 static_cast<long>(std::lround(render::kMoreMenuRowHeightDip * scale));
             return true;
@@ -3049,6 +3130,24 @@ bool undoLastDelete(AppState& app) {
     return true;
 }
 
+// Shared clear-all path (Ctrl+Shift+Delete and the menu item): removes
+// every unpinned entry through the same snapshot/undo and sentence flow.
+void clearUnpinnedWithSentence(AppState& app) {
+    if (app.demoMode || app.clipboard == nullptr) return;
+    std::size_t unpinned = 0;
+    for (const clipboard::Entry& entry : app.clipboard->Entries()) {
+        if (!entry.pinned) ++unpinned;
+    }
+    if (app.clipboard->ClearUnpinned()) {
+        markHistoryChanged(app);
+        setStatus(app, status::clearedUnpinned(unpinned));
+    } else {
+        // Refused only when there is nothing unpinned to remove
+        // (empty history, or every entry pinned).
+        setStatus(app, status::clearUnpinnedFailure());
+    }
+}
+
 void closeMoreMenu(AppState& app, bool notifyFocus = true) {
     const bool wasOpen = app.moreMenuOpen;
     if (!wasOpen) return;
@@ -3067,6 +3166,18 @@ void closeMoreMenu(AppState& app, bool notifyFocus = true) {
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
     closeMoreMenu(app);
     if (app.demoMode) {
+        onContentChanged(app);
+        return;
+    }
+    // History/pane actions do not act on the selected row, so they run
+    // before the no-selection guard below.
+    if (action == popup::MoreAction::ClearAllUnpinned) {
+        clearUnpinnedWithSentence(app);
+        onContentChanged(app);
+        return;
+    }
+    if (action == popup::MoreAction::ToggleDetails) {
+        app.detailsOpen = !app.detailsOpen;
         onContentChanged(app);
         return;
     }
@@ -3143,14 +3254,18 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
 }
 
 // Mode switch shared by Tab and mode-pill clicks: closes the menu, clears
-// the status sentence and the query, then flips the mode. No-op when the
-// requested mode is already active (active-pill clicks).
+// the status sentence, retains each mode's query text (the outgoing
+// mode's is stored, the incoming mode's restored with the caret at the
+// end), then flips the mode. No-op when the requested mode is already
+// active (active-pill clicks).
 void switchMode(AppState& app, bool toApps) {
     if (app.appsMode == toApps) return;
     closeMoreMenu(app, /*notifyFocus=*/false);
     clearStatus(app);
+    std::wstring live(app.text.value());
+    popup::retainingModeSwitch(app.modeQueries, toApps, live);
     app.appsMode = toApps;
-    app.text.clear();
+    app.text.assign(live);
 }
 
 bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
@@ -3170,14 +3285,13 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         return true;
     case VK_PRIOR:
     case VK_NEXT: {
-        const std::int64_t delta = key == VK_PRIOR ? -4 : 4;
-        const std::int64_t next = static_cast<std::int64_t>(app.moreSelected) + delta;
-        const std::size_t chosen = app.moreCount > 0
-            ? static_cast<std::size_t>(std::clamp<std::int64_t>(
-                  next, 0, static_cast<std::int64_t>(app.moreCount) - 1))
-            : 0;
-        if (chosen != app.moreSelected) {
-            app.moreSelected = chosen;
+        // Pages by a full window of rows, like the list — not a fixed ±4.
+        const int visible = static_cast<int>(app::visibleRowCount(app));
+        const int delta = key == VK_PRIOR ? -visible : visible;
+        const int chosen =
+            popup::pageClampedIndex(static_cast<int>(app.moreSelected), delta, app.moreCount);
+        if (chosen != static_cast<int>(app.moreSelected)) {
+            app.moreSelected = static_cast<std::size_t>(chosen);
             notifyMenuItemSelected(app);
         }
         return true;
@@ -3259,20 +3373,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         if (app.appsMode) {
             app.text.deleteForward();
         } else if (ctrl && shift) {
-            if (!app.demoMode && app.clipboard != nullptr) {
-                std::size_t unpinned = 0;
-                for (const clipboard::Entry& entry : app.clipboard->Entries()) {
-                    if (!entry.pinned) ++unpinned;
-                }
-                if (app.clipboard->ClearUnpinned()) {
-                    markHistoryChanged(app);
-                    setStatus(app, status::clearedUnpinned(unpinned));
-                } else {
-                    // Refused only when there is nothing unpinned to remove
-                    // (empty history, or every entry pinned).
-                    setStatus(app, status::clearUnpinnedFailure());
-                }
-            }
+            clearUnpinnedWithSentence(app);
         } else {
             deleteSelected(app);
         }
@@ -3471,12 +3572,61 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         break;
+    case WM_SETCURSOR: {
+        if (app && app->popup == reinterpret_cast<HWND>(wParam)) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            ScreenToClient(hwnd, &pt);
+            const float scale = static_cast<float>(app->dpi) / 96.0f;
+            const float xDip = static_cast<float>(pt.x) / scale;
+            const float yDip = static_cast<float>(pt.y) / scale;
+            bool hand = false;
+            if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
+                hand = app->gfx->painter->modePillAt(xDip, yDip) >= 0;
+            }
+            if (!hand && app->moreMenuOpen) {
+                const details_layout::Widths widths = popupWidths(*app);
+                hand = popup::moreMenuRowAtPoint(
+                           xDip, yDip, static_cast<float>(widths.listDip),
+                           app->moreCount, render::kSearchRowHeightDip,
+                           render::kMoreMenuRowHeightDip,
+                           moreMenuNamesItem(*app) ? render::kSectionHeaderHeightDip
+                                                   : 0.0f) >= 0;
+            }
+            if (!hand) {
+                hand = rowAtPoint(*app, pt.x, pt.y) >= 0;
+            }
+            SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(hand ? IDC_HAND : IDC_ARROW)));
+            return TRUE;
+        }
+        break;
+    }
     case WM_MOUSEMOVE: {
         if (app) {
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
-            if (row != app->hoveredRow) {
+            // Hover moves the selection (details pane follows); click then
+            // activates. rowAtPoint is -1 while the menu is open, where
+            // hover only tracks the pointer for the cursor.
+            const std::size_t absolute =
+                row >= 0 ? app->scrollOffset + static_cast<std::size_t>(row) : app->selected;
+            const bool selectionChanged = row >= 0 && absolute != app->selected;
+            if (row != app->hoveredRow || selectionChanged) {
+                const std::size_t beforeSelected = app->selected;
                 app->hoveredRow = row;
-                draw(*app);
+                if (selectionChanged) {
+                    const bool selWasVisible =
+                        beforeSelected >= app->scrollOffset &&
+                        beforeSelected - app->scrollOffset < app::visibleRowCount(*app);
+                    app->selected = absolute;
+                    draw(*app);
+                    notifyAccessibleSelection(*app);
+                    if (selWasVisible) {
+                        beginSelectionSlide(*app, beforeSelected - app->scrollOffset,
+                                            static_cast<std::size_t>(row));
+                    }
+                } else {
+                    draw(*app);
+                }
             }
         }
         return 0;
@@ -3522,6 +3672,20 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 activateSelected(*app, false);
             } else {
                 SetFocus(hwnd);
+            }
+        }
+        return 0;
+    }
+    case WM_RBUTTONDOWN: {
+        if (app && !app->moreMenuOpen) {
+            const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            if (row >= 0) {
+                const std::size_t beforeSelected = app->selected;
+                app->selected = app->scrollOffset + static_cast<std::size_t>(row);
+                app->hoveredRow = row;
+                draw(*app);
+                if (app->selected != beforeSelected) notifyAccessibleSelection(*app);
+                openMoreMenu(*app);
             }
         }
         return 0;
@@ -3777,6 +3941,7 @@ bool create(AppState& app, unsigned dpi) {
         registered = true;
     }
 
+    app.detailsOpen = app.settings.window.detailsPane;
     refreshMonitors();
     POINT cursor{};
     GetCursorPos(&cursor);

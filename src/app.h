@@ -31,7 +31,7 @@ struct Entry;
 } // namespace clipboard
 
 inline constexpr std::size_t kMaxResults = 256;
-inline constexpr std::size_t kMaxMoreActions = 4;
+inline constexpr std::size_t kMaxMoreActions = 6;
 inline constexpr unsigned int kIndexReadyMessage = WM_APP + 1;
 inline constexpr unsigned int kSettingsChangedMessage = WM_APP + 2;
 inline constexpr unsigned int kStartMenuChangedMessage = WM_APP + 7;
@@ -56,6 +56,9 @@ struct AppState {
     std::wstring demoQuery;
     std::unique_ptr<gfx::Context> gfx;
     input::TextBuffer text;
+    // Retained per-mode query text, swapped in/out by switchMode (the live
+    // buffer above always holds the active mode's query).
+    popup::ModeQueryBuffers modeQueries;
     bool appsMode = true;
     bool focused = false;
     bool pasteActive = false;
@@ -123,6 +126,12 @@ struct AppState {
     std::size_t moreSelected = 0;
     std::size_t moreCount = 0;
     std::array<popup::MoreItem, kMaxMoreActions> moreItems{};
+    // Live label for the clear-all menu item ("Delete all unpinned (n)"),
+    // owned here because MoreItem labels are views.
+    std::wstring moreClearLabel;
+    // Runtime details-pane toggle (menu action), initialized from
+    // settings.window.detailsPane at window creation; config untouched.
+    bool detailsOpen = false;
 };
 
 namespace app {

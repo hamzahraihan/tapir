@@ -219,6 +219,11 @@ TEST_CASE("effective foreground clears corrected contrast on background, surface
             checkCorrectedReadable(palette.foreground,
                                    blendOver(palette.selection, palette.background, 0.05),
                                    "preset foreground on hover fill");
+            // Menu-selected row labels draw foreground over the selection
+            // fill composited on the menu card's surface.
+            checkCorrectedReadable(palette.foreground,
+                                   blendOver(palette.selection, palette.surface, 0.10),
+                                   "preset foreground on menu-selected ground");
             ++index;
         }
     }
@@ -346,6 +351,72 @@ TEST_CASE("high contrast foreground clears the button-face surface too") {
     for (const SystemPalette& stock : {highContrastBlack(), highContrastWhite()}) {
         const PaletteColors p = effectivePalette(Settings::Theme{}, true, stock);
         CHECK(p.foreground == stock.windowText);
+    }
+}
+
+TEST_CASE("foreground is corrected against the menu-selected ground too") {
+    // Foreground clears every modeled span but fails on
+    // blend(selection, surface, 0.10) — the ground under menu-selected row
+    // labels — at 4.40:1. Only the foreground span extends there; the
+    // accent bar on that ground stays a graphic, not text.
+    Settings::Theme theme;
+    theme.background = rgb(100, 15, 14);
+    theme.foreground = rgb(225, 173, 61);
+    theme.accent = rgb(71, 157, 146);
+    theme.muted = rgb(193, 115, 243);
+    theme.surface = rgb(128, 15, 42);
+    theme.selection = rgb(227, 186, 109);
+    const Rgb menuGround = blendOver(theme.selection, theme.surface, 0.10);
+    REQUIRE(contrastRatio(theme.foreground, theme.background) >= kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, theme.surface) >= kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, blendOver(theme.surface, theme.background, 0.55)) >=
+            kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, blendOver(theme.selection, theme.background, 0.10)) >=
+            kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, blendOver(theme.selection, theme.background, 0.05)) >=
+            kCorrectedTextContrastRatio);
+    REQUIRE(contrastRatio(theme.foreground, menuGround) < kCorrectedTextContrastRatio);
+
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+    CHECK(palette.foreground != theme.foreground);
+    checkCorrectedReadable(palette.foreground, menuGround, "menu-ground-corrected fg");
+    checkCorrectedReadable(palette.foreground, palette.background, "menu-ground fg on background");
+    checkCorrectedReadable(palette.foreground, palette.surface, "menu-ground fg on surface");
+}
+
+TEST_CASE("the failure text token tracks the corrected accent") {
+    // Nord-light values: the configured accent fails and is corrected; the
+    // failure token must follow the corrected accent, never a literal.
+    Settings::Theme theme;
+    theme.background = rgb(0xec, 0xef, 0xf4);
+    theme.foreground = rgb(0x2e, 0x34, 0x40);
+    theme.accent = rgb(0x5e, 0x81, 0xac);
+    theme.muted = rgb(0x4c, 0x56, 0x6a);
+    theme.surface = rgb(0xe5, 0xe9, 0xf0);
+    theme.selection = rgb(0xd8, 0xde, 0xe9);
+    const PaletteColors corrected = effectivePalette(theme, false, highContrastBlack());
+    CHECK(corrected.accent != theme.accent);
+    CHECK(corrected.failureText == corrected.accent);
+    checkCorrectedReadable(corrected.failureText, corrected.background,
+                           "failure text on corrected-accent theme");
+
+    // Catppuccin-dark shaped theme: accent already clears, token verbatim.
+    Settings::Theme readable;
+    readable.background = rgb(0x2b, 0x2b, 0x2b);
+    readable.foreground = rgb(0xcd, 0xd6, 0xf4);
+    readable.accent = rgb(0xcb, 0xa6, 0xf7);
+    readable.muted = rgb(0xa6, 0xad, 0xc8);
+    readable.surface = rgb(0x31, 0x32, 0x44);
+    readable.selection = rgb(0xcb, 0xa6, 0xf7);
+    const PaletteColors preserved = effectivePalette(readable, false, highContrastBlack());
+    CHECK(preserved.failureText == readable.accent);
+}
+
+TEST_CASE("the failure text token maps to the accent in high contrast") {
+    for (const SystemPalette& system : {highContrastBlack(), highContrastWhite()}) {
+        const PaletteColors palette = effectivePalette(Settings::Theme{}, true, system);
+        CHECK(palette.failureText == palette.accent);
+        checkReadable(palette.failureText, palette.background, "HC failure text on window");
     }
 }
 

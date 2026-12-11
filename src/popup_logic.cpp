@@ -26,6 +26,8 @@ std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp) noexcept 
       {MoreAction::CopyOnly, L"Copy only"},
       {MoreAction::TogglePin, L"Pin / Unpin"},
       {MoreAction::DeleteItem, L"Delete"},
+      {MoreAction::ClearAllUnpinned, L"Delete all unpinned"},
+      {MoreAction::ToggleDetails, L"Toggle details"},
   };
   if (!appsMode) return kClipboard;
   if (packagedApp) return kPackagedApps;
@@ -51,6 +53,65 @@ std::size_t filterMoreActions(bool appsMode, bool packagedApp,
 EnterAction enterAction(bool appsMode, bool shift) noexcept {
     if (appsMode) return shift ? EnterAction::None : EnterAction::Launch;
     return shift ? EnterAction::CopyOnly : EnterAction::Paste;
+}
+
+std::wstring_view pinCapLabel(bool pinned) noexcept {
+    return pinned ? L" Unpin" : L" Pin";
+}
+
+std::wstring_view pinMenuLabel(bool pinned) noexcept {
+    return pinned ? L"Unpin" : L"Pin";
+}
+
+int pageClampedIndex(int current, int delta, std::size_t count) noexcept {
+    if (count == 0) return 0;
+    const std::int64_t maxIndex = static_cast<std::int64_t>(count) - 1;
+    const std::int64_t next = static_cast<std::int64_t>(current) + delta;
+    if (next < 0) return 0;
+    if (next > maxIndex) return static_cast<int>(maxIndex);
+    return static_cast<int>(next);
+}
+
+std::wstring cappedFullText(std::wstring_view text) {
+    constexpr std::size_t kMaxChars = 512;
+    if (text.size() <= kMaxChars) return std::wstring(text);
+    std::wstring capped(text.substr(0, kMaxChars));
+    capped.push_back(L'\u2026');
+    return capped;
+}
+
+std::wstring accessibleRootDescription(std::wstring_view status,
+                                       std::wstring_view emptyLabel,
+                                       bool showEmptyState) {
+    if (!status.empty()) return std::wstring(status);
+    if (showEmptyState) return std::wstring(emptyLabel);
+    return {};
+}
+
+std::wstring menuTargetAnnouncement(std::wstring_view itemName,
+                                    std::size_t actionCount) {
+    std::wstring text;
+    if (!itemName.empty()) {
+        text.append(L"For ");
+        text.append(itemName);
+        text.append(L", ");
+    } else {
+        text.append(L"More actions, ");
+    }
+    text.append(std::to_wstring(actionCount));
+    text.append(actionCount == 1 ? L" action" : L" actions");
+    return text;
+}
+
+void retainingModeSwitch(ModeQueryBuffers& buffers, bool toApps,
+                         std::wstring& liveQuery) {
+    if (toApps) {
+        buffers.clipboard = liveQuery;
+        liveQuery = buffers.apps;
+    } else {
+        buffers.apps = liveQuery;
+        liveQuery = buffers.clipboard;
+    }
 }
 
 std::wstring_view appKindLabel(bool packaged, bool hasAumid,
@@ -157,7 +218,7 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   constexpr float kMenuLeftDip = 16.0f;
   constexpr float kMenuTopGapDip = 8.0f;
   constexpr float kMenuRowPaddingDip = 6.0f;
-  constexpr float kMenuMaxWidthDip = 260.0f;
+  constexpr float kMenuMaxWidthDip = 340.0f;
   constexpr float kMenuCardSidePaddingDip = 32.0f;
   constexpr float kMenuRowInsetDip = 4.0f;
   constexpr float kMenuRowBottomInsetDip = 2.0f;

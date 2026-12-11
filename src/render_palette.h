@@ -30,6 +30,10 @@ struct PaletteColors {
     Rgb ghostText;
     // Status sentence text: the full-strength corrected `foreground`.
     Rgb statusText;
+    // Failure-sentence text: the corrected `accent` (the ✕ marker plus
+    // this token separate failures from confirmations at a glance, with
+    // no hardcoded red). In high contrast it is the accent likewise.
+    Rgb failureText;
     bool operator==(const PaletteColors&) const = default;
 };
 

@@ -20,7 +20,6 @@ using Microsoft::WRL::ComPtr;
 // Result-row text metrics, in DIP. The right inset is shared by the timestamp
 // and the pin marker so the right edge holds a value, never a type label.
 constexpr float kRowTitleLeftDip = 68.0f;
-constexpr float kPinGlyphTopDip = 6.0f;
 constexpr float kPinGlyphHeightDip = 20.0f;
 
 D2D1_COLOR_F toColor(const Rgb& c, float alpha = 1.0f) noexcept {
@@ -98,6 +97,7 @@ struct Painter::Impl {
     ComPtr<ID2D1SolidColorBrush> mutedSubtle;
     ComPtr<ID2D1SolidColorBrush> ghostText;
     ComPtr<ID2D1SolidColorBrush> statusText;
+    ComPtr<ID2D1SolidColorBrush> failureText;
     ComPtr<ID2D1SolidColorBrush> accent;
     ComPtr<ID2D1SolidColorBrush> selection;
     ComPtr<ID2D1SolidColorBrush> selectionForeground;
@@ -274,6 +274,7 @@ bool recreateBrushes(Impl& p) {
     ok = makeBrush(c.muted, mutedSubtleAlpha, p.mutedSubtle) && ok;
     ok = makeBrush(c.ghostText, 1.0f, p.ghostText) && ok;
     ok = makeBrush(c.statusText, 1.0f, p.statusText) && ok;
+    ok = makeBrush(c.failureText, 1.0f, p.failureText) && ok;
     ok = makeBrush(c.accent, 1.0f, p.accent) && ok;
     ok = makeBrush(c.selection, selectionAlpha, p.selection) && ok;
     ok = makeBrush(c.selectionForeground, 1.0f, p.selectionForeground) && ok;
@@ -623,9 +624,16 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         fillRounded(p, area, 8.0f * scale, p.selection.Get());
         const float slide = row.pillOffsetDip * scale;
         ID2D1Brush* pillBrush = highContrast ? p.selectionForeground.Get() : p.accent.Get();
-        fillRounded(p, D2D1::RectF(14.0f * scale, y + 8.0f * scale + slide,
-                                   17.0f * scale, y + height - 8.0f * scale + slide),
-                    1.5f * scale, pillBrush);
+        // Clip the sliding pill to this row's band so it never paints into
+        // the adjacent row while animating.
+        const float pillTop =
+            std::max(y + 8.0f * scale + slide, area.top);
+        const float pillBottom =
+            std::min(y + height - 8.0f * scale + slide, area.bottom);
+        if (pillBottom > pillTop) {
+            fillRounded(p, D2D1::RectF(14.0f * scale, pillTop, 17.0f * scale, pillBottom),
+                        1.5f * scale, pillBrush);
+        }
     } else if (row.hovered) {
         fillRounded(p, area, 8.0f * scale, p.hover.Get());
     }
@@ -646,6 +654,14 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     const float textW =
         std::max(1.0f, width - textX - popup::kResultRowRightInsetDip * scale);
 
+    // Optical centering in the fixed row: a two-line block (title +
+    // subtitle) already spans the row centered; a title-only row centers
+    // its single line instead of hugging the top. A timestamp alone does
+    // not make a second line — it rides the title baseline (below).
+    const bool twoLine = !row.subtitle.empty();
+    const float titleY =
+        twoLine ? y + 6.0f * scale : y + (height - 20.0f * scale) * 0.5f;
+
     // The marker is a shape, not a label: it sits on the title line so the
     // title stops short of it and nothing lands in the right label slot.
     float titleW = textW;
@@ -657,18 +673,12 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
                 highContrast
                     ? (row.selected ? p.selectionForeground.Get() : p.foreground.Get())
                     : p.accent.Get();
-            drawPinGlyph(p, marker.left * scale, y + kPinGlyphTopDip * scale,
+            drawPinGlyph(p, marker.left * scale, titleY,
                          marker.width * scale, kPinGlyphHeightDip * scale, scale,
                          pinBrush);
             titleW = std::max(1.0f, (marker.titleRight - kRowTitleLeftDip) * scale);
         }
     }
-    // Optical centering in the fixed row: a two-line block (title +
-    // subtitle/timestamp) already spans the row centered; a title-only row
-    // centers its single line instead of hugging the top.
-    const bool twoLine = !row.subtitle.empty() || !row.timestampLabel.empty();
-    const float titleY =
-        twoLine ? y + 6.0f * scale : y + (height - 20.0f * scale) * 0.5f;
     drawHighlightedTitle(p, row, textX, titleY, titleW, 20.0f * scale,
                          highContrast);
 
@@ -681,10 +691,14 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         const float stampW = textWidth(p, tapir::util::TextFormatId::label,
                                         row.timestampLabel, 100.0f * scale,
                                         16.0f * scale);
+        // No subtitle: the timestamp rides the title baseline (centered in
+        // the 20-DIP title box) instead of a phantom second line.
+        const float stampY = row.subtitle.empty() ? titleY + 2.0f * scale
+                                                  : y + 26.0f * scale;
         drawSegment(p, tapir::util::TextFormatId::label, mutedBrush,
                      row.timestampLabel,
                      width - popup::kResultRowRightInsetDip * scale - stampW,
-                     y + 26.0f * scale, stampW + scale, 16.0f * scale);
+                     stampY, stampW + scale, 16.0f * scale);
         subtitleW = std::max(1.0f, textW - stampW - 8.0f * scale);
     }
     if (!row.subtitle.empty()) {
@@ -714,7 +728,7 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
 // menu is open); the search-height top when nothing was drawn.
 float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
     const float rowHeight = kMoreMenuRowHeightDip * scale;
-    const float menuWidth = std::min(260.0f * scale, width - 32.0f * scale);
+    const float menuWidth = std::min(340.0f * scale, width - 32.0f * scale);
     const float y = kSearchRowHeightDip * scale + 8.0f * scale;
     if (menuWidth <= 0.0f) return y;
     if (menu.rowCount == 0 && menu.rows == nullptr) return y;
@@ -777,7 +791,10 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
     const float contentW = width - 2.0f * pad;
     const bool hasFooter = !view.footerType.empty() || !view.footerCharCount.empty() ||
                            !view.footerCopied.empty();
-    const float footerH = hasFooter ? 24.0f * scale : 0.0f;
+    // Narrow panes stack the footer on two lines instead of silently
+    // truncating three equal thirds.
+    const bool footerStacked = hasFooter && contentW < 300.0f * scale;
+    const float footerH = hasFooter ? (footerStacked ? 44.0f : 24.0f) * scale : 0.0f;
     const float contentBottom = y + height - pad - footerH;
     if (contentW <= 0.0f || contentBottom <= y + pad) return;
 
@@ -831,18 +848,35 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
     p.target->PopAxisAlignedClip();
 
     if (hasFooter) {
-        const float footerY = y + height - pad - 18.0f * scale;
-        p.target->FillRectangle(D2D1::RectF(contentX, footerY - 4.0f * scale,
-                                             contentX + contentW,
-                                             footerY - 3.0f * scale),
-                                 p.separator.Get());
-        const float third = contentW / 3.0f;
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
-                     contentX, footerY, third, 18.0f * scale);
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCharCount,
-                     contentX + third, footerY, third, 18.0f * scale);
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
-                     contentX + 2.0f * third, footerY, third, 18.0f * scale);
+        if (footerStacked) {
+            const float footerTop = y + height - pad - footerH;
+            p.target->FillRectangle(D2D1::RectF(contentX, footerTop,
+                                                 contentX + contentW,
+                                                 footerTop + scale),
+                                     p.separator.Get());
+            const float line1Y = footerTop + 4.0f * scale;
+            const float line2Y = footerTop + 24.0f * scale;
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
+                         contentX, line1Y, contentW * 0.45f, 18.0f * scale);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
+                         contentX + contentW * 0.55f, line1Y, contentW * 0.45f,
+                         18.0f * scale);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
+                         view.footerCharCount, contentX, line2Y, contentW, 18.0f * scale);
+        } else {
+            const float footerY = y + height - pad - 18.0f * scale;
+            p.target->FillRectangle(D2D1::RectF(contentX, footerY - 4.0f * scale,
+                                                 contentX + contentW,
+                                                 footerY - 3.0f * scale),
+                                     p.separator.Get());
+            const float third = contentW / 3.0f;
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
+                         contentX, footerY, third, 18.0f * scale);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCharCount,
+                         contentX + third, footerY, third, 18.0f * scale);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
+                         contentX + 2.0f * third, footerY, third, 18.0f * scale);
+        }
     }
 
     // Track + thumb only when the content actually overflows the pane.
@@ -920,14 +954,53 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         return capW + 6.0f * scale + labelW;
     };
 
+    // Status precedence (safety net): for the bounded delete-family
+    // sentences the full text (remedy tail included) is kept by yielding
+    // lower-priority caps first — assembly already suppresses the Undo cap
+    // while a sentence shows, and here Pin, then Del, drop out (measured)
+    // when the sentence still would not fit. Longer failure sentences can
+    // still ellipsize beyond that. The keys themselves keep working.
+    const bool hasStatus = !status.empty();
+    const float statusW =
+        hasStatus ? textWidth(p, tapir::util::TextFormatId::label, status,
+                              10000.0f * scale, height)
+                  : 0.0f;
+    const auto segW = [&](std::wstring_view key, std::wstring_view label) {
+        return key.empty() ? 0.0f : blockWidth(key, label) + 12.0f * scale;
+    };
+    float rightExtent = 0.0f;
+    if (bar.showMore && !bar.moreKey.empty())
+        rightExtent += blockWidth(bar.moreKey, bar.moreLabel) + 12.0f * scale;
+    if (!bar.shiftEnterKey.empty())
+        rightExtent += blockWidth(bar.shiftEnterKey, bar.shiftEnterLabel) + 12.0f * scale;
+    if (!bar.primaryKey.empty()) rightExtent += blockWidth(bar.primaryKey, bar.primaryLabel);
+    float leftExtent = left; // already past the funnel glyph when shown
+    leftExtent += segW(bar.deleteKey, bar.deleteLabel);
+    leftExtent += segW(bar.pinKey, bar.pinLabel);
+    leftExtent += segW(bar.undoKey, bar.undoLabel);
+    leftExtent += segW(bar.completeKey, bar.completeLabel);
+    bool showDel = !bar.deleteKey.empty();
+    bool showPin = !bar.pinKey.empty();
+    const auto statusAvailable = [&]() {
+        return width - 16.0f * scale - rightExtent - 12.0f * scale - leftExtent;
+    };
+    if (hasStatus && showPin && statusAvailable() < statusW) {
+        showPin = false;
+        leftExtent -= segW(bar.pinKey, bar.pinLabel);
+    }
+    if (hasStatus && showDel && statusAvailable() < statusW) {
+        showDel = false;
+        leftExtent -= segW(bar.deleteKey, bar.deleteLabel);
+    }
+
     // Clipboard-mode hints in the free left segment, same cap+label blocks as
     // the right side. The status sentence draws after them and clips before
     // the right-hand blocks, so the three never collide at sane widths.
-    if (!bar.deleteKey.empty()) {
+    if (showDel) {
         drawActionBlock(p, bar.deleteKey, bar.deleteLabel, left, capY, height, scale);
         left += blockWidth(bar.deleteKey, bar.deleteLabel) + 12.0f * scale;
     }
-    if (!bar.pinKey.empty()) {
+    if (showPin) {
         drawActionBlock(p, bar.pinKey, bar.pinLabel, left, capY, height, scale);
         left += blockWidth(bar.pinKey, bar.pinLabel) + 12.0f * scale;
     }
@@ -968,7 +1041,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         if (available > 0.0f) {
             const std::wstring shown = fitToWidth(
                 p, tapir::util::TextFormatId::label, status, available, height);
-            drawSegment(p, tapir::util::TextFormatId::label, p.statusText.Get(), shown,
+            // ✕-prefixed sentences are failures: corrected accent token.
+            ID2D1Brush* statusBrush =
+                (!shown.empty() && shown.front() == L'\u2715') ? p.failureText.Get()
+                                                               : p.statusText.Get();
+            drawSegment(p, tapir::util::TextFormatId::label, statusBrush, shown,
                          left, y, available, height);
         }
     }
@@ -1140,15 +1217,16 @@ void Painter::draw(const PaletteView& view) {
             }
 
             // Offscreen-selection cue: when wheel scrolling has taken the
-            // selected row out of the window, a thin muted stub on the edge
-            // toward it (top edge when above, bottom when below) marks the
-            // direction without resembling the selection fill/pill.
+            // selected row out of the window, a short thick tick at the
+            // left inset of the nearest edge row points toward it (top
+            // when above, bottom when below). Short and inset so it cannot
+            // read as a separator rule or as the selection itself.
             if (!anySelectedVisible && view.rowCount > 0 && view.totalRowCount > 0) {
                 const bool above = view.selectedRow < view.firstVisibleRow;
-                const float stubY = above ? firstRowTop : y - 2.0f * scale;
+                const float stubY = above ? firstRowTop : y - 3.0f * scale;
                 p.target->FillRectangle(
-                    D2D1::RectF(8.0f * scale, stubY, listWidth - 8.0f * scale,
-                                stubY + 2.0f * scale),
+                    D2D1::RectF(8.0f * scale, stubY, 40.0f * scale,
+                                stubY + 3.0f * scale),
                     p.muted.Get());
             }
 
