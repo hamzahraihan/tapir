@@ -119,8 +119,11 @@ struct AppState {
     std::uint64_t rankedClipboardRevision = 0;
     bool moreMenuOpen = false;
     // The transient failure sentence in the command bar (#77). Empty while
-    // nothing has failed; replaced, never stacked; cleared on the next
-    // keystroke, mode switch or hide.
+    // nothing has failed; replaced, never stacked; cleared by clearStatus
+    // on query-changing edits (typing, Backspace/Delete repairs, ghost
+    // completion), mode switch, Esc-clear or hide — navigation keys that
+    // leave the query unchanged do not clear it (see the clearStatus call
+    // sites in window.cpp).
     std::wstring statusText;
     // Clear-all arm-and-confirm: the first invocation arms with the live
     // unpinned count and shows the arm sentence; a second invocation at

@@ -150,7 +150,7 @@ struct Painter::Impl {
         float height = 0.0f;
         int kind = -1;
     };
-    std::array<CapHit, 7> caps{};
+    std::array<CapHit, 8> caps{};
     std::size_t capCount = 0;
 };
 
@@ -472,8 +472,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const float width = view.widthDip * scale;
     const float height = view.heightDip * scale;
     const float glyphX = 16.0f * scale;
-    const float glyphW = 20.0f * scale;
-    const float textX = 52.0f * scale;
+    // Glyph box scales with the text tier (W10); the text column shifts
+    // right by any growth past the 20 DIP base so the 40 DIP box at
+    // factor 2.0 (ends at 56 DIP) never crowds the text at 52 DIP.
+    const float glyphBoxDip = popup::searchGlyphBoxDip(p.textScale);
+    const float glyphW = glyphBoxDip * scale;
+    const float textX =
+        (52.0f + std::max(0.0f, glyphBoxDip - 20.0f)) * scale;
 
     std::wstring_view active = view.activeModeLabel;
     std::wstring_view inactive = view.inactiveModeLabel;
@@ -710,12 +715,28 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         twoLine ? y + scaledTextBoxDip(6.0f, factor) * scale
                 : y + (height - titleBoxH * scale) * 0.5f;
 
+    // Measure the timestamp up front (W2): when it rides the title
+    // baseline (single-line rows) the title must reserve its width, or a
+    // long title overdraws it. On two-line rows it rides the subtitle
+    // line and the title is untouched.
+    const bool hasStamp = !row.timestampLabel.empty();
+    const float stampW =
+        hasStamp ? textWidth(p, tapir::util::TextFormatId::label,
+                             row.timestampLabel, 100.0f * scale, subBoxH * scale)
+                 : 0.0f;
+    const bool stampOnTitle = hasStamp && row.subtitle.empty();
+
     // The marker is a shape, not a label: it sits on the title line so the
     // title stops short of it and nothing lands in the right label slot.
+    // Priority when pinned AND stamped on one baseline: the pin marker
+    // keeps the right-inset spot, the timestamp shifts left of it (right
+    // edge at marker.left - gap) and the title reserves stamp+gap on top
+    // of the marker reserve — neither glyph nor title collides.
     float titleW = textW;
+    float stampRightDip = width / scale - popup::kResultRowRightInsetDip;
     if (row.pinned) {
         const popup::PinMarker marker =
-            popup::pinMarkerLayout(width / scale, titleLeftDip);
+            popup::pinMarkerLayout(width / scale, titleLeftDip, factor);
         if (marker.width > 0.0f) {
             ID2D1Brush* pinBrush =
                 highContrast
@@ -725,7 +746,13 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
                          marker.width * scale,
                          popup::pinGlyphHeightDip(factor) * scale, scale, pinBrush);
             titleW = std::max(1.0f, (marker.titleRight - titleLeftDip) * scale);
+            if (stampOnTitle) stampRightDip = marker.left - 8.0f;
         }
+    }
+    if (stampOnTitle) {
+        titleW = popup::titleWidthReservingTimestampDip(titleW / scale,
+                                                          stampW / scale, true) *
+                 scale;
     }
     drawHighlightedTitle(p, row, textX, titleY, titleW, titleBoxH * scale,
                          highContrast);
@@ -733,10 +760,7 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     float subtitleW = textW;
     const bool onHighlight = highContrast && row.selected;
     ID2D1Brush* mutedBrush = onHighlight ? p.selectionForeground.Get() : p.muted.Get();
-    if (!row.timestampLabel.empty()) {
-        const float stampW = textWidth(p, tapir::util::TextFormatId::label,
-                                        row.timestampLabel, 100.0f * scale,
-                                        subBoxH * scale);
+    if (hasStamp) {
         // No subtitle: the timestamp rides the title baseline (centered in
         // the title box) instead of a phantom second line.
         const float stampY =
@@ -744,7 +768,7 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
                                  : y + subOffsetY * scale;
         drawSegment(p, tapir::util::TextFormatId::label, mutedBrush,
                      row.timestampLabel,
-                     width - popup::kResultRowRightInsetDip * scale - stampW,
+                     stampRightDip * scale - stampW,
                      stampY, stampW + scale, subBoxH * scale);
         subtitleW = std::max(1.0f, textW - stampW - 8.0f * scale);
     }
@@ -1014,7 +1038,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     if (bar.showFilter && bar.filterGlyph != 0) {
         drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(),
                      std::wstring_view(&bar.filterGlyph, 1), left, y,
-                     20.0f * scale, singleH);
+                     popup::funnelGlyphBoxDip(p.textScale) * scale, singleH);
         left += 24.0f * scale;
         // Always spell the glyph out (U8): a lone funnel glyph explains
         // nothing at narrow configured widths. The estimator mirrors this.
@@ -1027,8 +1051,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         }
     }
     const auto blockWidth = [&](std::wstring_view key, std::wstring_view label) {
+        // 320 DIP measure box: the confirm cap's long chord key
+        // ("Ctrl+Shift+Delete") exceeds the 160 DIP box the short keys use.
         const float capW = textWidth(p, tapir::util::TextFormatId::key, key,
-                                      160.0f * scale, capH * scale) + 12.0f * scale;
+                                      320.0f * scale, capH * scale) + 12.0f * scale;
         const float labelW = textWidth(p, tapir::util::TextFormatId::label,
                                         trimLeading(label), 300.0f * scale, singleH);
         return capW + 6.0f * scale + labelW;
@@ -1038,8 +1064,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // yield in rank order — Pin, Del, Undo, Complete, then (unwrapped
     // only) the secondary right caps — until the status sentence fits;
     // the primary never hides (it ellipsizes below) and the sentence
-    // keeps at least its ✕+first-word floor. In wrapped mode every
-    // right cap anchors on line 1 and yielded left caps flow to line 2.
+    // keeps at least its tail-aware floor (✕ + first word + remedy tail,
+    // W1). The confirm cap (rank 0) never yields: while armed it IS the
+    // mouse confirm path. In wrapped mode every right cap anchors on
+    // line 1 and yielded left caps flow to line 2.
     // Widths here are MEASURED with the real formats (the estimator's
     // per-char estimates feed the same decision at assembly time).
     const bool hasStatus = !status.empty();
@@ -1049,20 +1077,21 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                   : 0.0f;
     const float statusFloorW =
         hasStatus ? textWidthCustom(p, p.statusFormat.Get(),
-                                     popup::statusFloorPrefix(status),
+                                     popup::statusFloorText(status),
                                      10000.0f * scale, singleH)
                   : 0.0f;
 
-    // Left caps in builder order (Del, Pin, Undo, Complete) with their
-    // yield ranks and hit kinds (3 Del, 4 Pin, 5 Undo, 7 Complete).
+    // Left caps in builder order (Del, Pin, Undo, Complete, Confirm) with
+    // their yield ranks and hit kinds (3 Del, 4 Pin, 5 Undo, 7 Complete,
+    // 8 Confirm).
     struct LeftCap {
         std::wstring_view key;
         std::wstring_view label;
         int kind;
     };
-    std::array<LeftCap, 4> leftCaps{};
-    std::array<popup::BarCapText, 4> leftTexts{};
-    std::array<float, 4> leftWidthsPx{};
+    std::array<LeftCap, 5> leftCaps{};
+    std::array<popup::BarCapText, 5> leftTexts{};
+    std::array<float, 5> leftWidthsPx{};
     std::size_t leftCount = 0;
     const auto addLeftCap = [&](std::wstring_view key, std::wstring_view label,
                                 int yieldRank, int kind) {
@@ -1077,6 +1106,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     addLeftCap(bar.pinKey, bar.pinLabel, 1, 4);
     addLeftCap(bar.undoKey, bar.undoLabel, 3, 5);
     addLeftCap(bar.completeKey, bar.completeLabel, 4, 7);
+    addLeftCap(bar.confirmKey, bar.confirmLabel, 0, 8);
 
     // Present right caps in builder order (primary, Shift+Enter, Actions);
     // all anchor on line 1 in both modes.
@@ -1169,15 +1199,26 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     }
     for (std::size_t n = rightCount; n-- > 0;) {
         if (n < decision.rightCount && !decision.rightShown[n]) continue;
+        // No availability gate (W9): at extreme-narrow widths the old
+        // `primaryAvailPx >= 0` check skipped ellipsizing entirely and
+        // the full primary overdraw the left segment. Below the
+        // keycap+ellipsis minimum the label gives way to the keycap alone.
         const bool ellipsizePrimary =
-            decision.primaryEllipsized && static_cast<int>(n) == primaryIdx &&
-            primaryAvailPx >= 0.0f;
+            decision.primaryEllipsized && static_cast<int>(n) == primaryIdx;
         if (ellipsizePrimary) {
             const float capW = textWidth(p, tapir::util::TextFormatId::key,
                                          rightCaps[n].key, 160.0f * scale,
                                          capH * scale) +
                                12.0f * scale;
-            const float labelAvail = primaryAvailPx - capW - 6.0f * scale;
+            const float availPx =
+                popup::clampedAllocationDip(primaryAvailPx, primaryAvailPx);
+            const float minPrimaryPx =
+                popup::ellipsizedPrimaryMinWidthDip(rightCaps[n].key,
+                                                    p.textScale) *
+                scale;
+            const float labelAvail = availPx >= minPrimaryPx
+                                         ? availPx - capW - 6.0f * scale
+                                         : -1.0f;
             std::wstring fitted;
             float fittedW = 0.0f;
             if (labelAvail > 0.0f) {
@@ -1223,13 +1264,16 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     const float x = xLine1;
 
     // The status sentence shares line 1 with the hints: caps yield
-    // (above) before the sentence ellipsizes, and it never ellipsizes
-    // below its floor — `✕` + first word for failures, so the ✕-sniff
-    // below still paints it in the failure color. When the caps plus
-    // sentence still exceed the width the bar wraps instead (the window
-    // already grew by one bar-line height; see buildCommandBar), so a
-    // message can resize the popup — the sentence simply never vanishes
-    // while caps draw.
+    // (above) before the sentence ellipsizes, and it is allocated at
+    // least its tail-aware floor — `✕` + first word for failures, plus
+    // the remedy tail (`(Ctrl+Z to undo)`, `— try again`, …) — so the
+    // ✕-sniff below still paints it in the failure color. When the caps
+    // plus sentence still exceed the width the bar wraps instead (the
+    // window already grew by one bar-line height; see buildCommandBar).
+    // When even the wrapped line cannot hold the whole sentence, the
+    // MIDDLE gives (quoted preview / cause shortens, ellipsis before
+    // the tail) so the remedy tail survives (W1); below one ellipsis
+    // width nothing draws rather than a bare `…` (W9).
     if (!status.empty()) {
         // x is the line-1 right segment's left edge (every right cap is
         // on line 1 in both modes); the decision's allocation is clamped
@@ -1237,16 +1281,45 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         const float gapAvailable = x - 12.0f * scale - leftLine1End;
         const float allocated = decision.statusAllocatedDip * scale;
         const float available =
-            std::min(allocated, std::max(0.0f, gapAvailable));
+            popup::clampedAllocationDip(allocated, gapAvailable);
         if (available > 0.0f) {
-            const std::wstring shown = fitToWidth(
-                p, p.statusFormat.Get(), status, available, singleH);
-            // ✕-prefixed sentences are failures: corrected accent token.
-            ID2D1Brush* statusBrush =
-                (!shown.empty() && shown.front() == L'\u2715') ? p.failureText.Get()
-                                                               : p.statusText.Get();
-            drawSegmentCustom(p, p.statusFormat.Get(), statusBrush, shown,
-                              leftLine1End, y, available, singleH);
+            const float ellipsisW =
+                textWidthCustom(p, p.statusFormat.Get(), L"\u2026",
+                                10000.0f * scale, singleH);
+            std::wstring shown;
+            bool haveShown = false;
+            if (statusW <= available) {
+                shown = std::wstring(status);
+                haveShown = true;
+            } else {
+                const std::wstring_view tail = popup::statusRemedyTail(status);
+                if (!tail.empty()) {
+                    const float tailW = textWidthCustom(
+                        p, p.statusFormat.Get(), tail, 10000.0f * scale, singleH);
+                    const float headBudget = available - tailW;
+                    if (headBudget >= ellipsisW) {
+                        const std::wstring_view head =
+                            status.substr(0, status.size() - tail.size());
+                        shown = fitToWidth(p, p.statusFormat.Get(), head,
+                                           headBudget, singleH);
+                        shown.append(tail);
+                        haveShown = true;
+                    }
+                }
+                if (!haveShown && available >= ellipsisW) {
+                    shown = fitToWidth(p, p.statusFormat.Get(), status,
+                                       available, singleH);
+                    haveShown = true;
+                }
+            }
+            if (haveShown && !shown.empty()) {
+                // ✕-prefixed sentences are failures: corrected accent token.
+                ID2D1Brush* statusBrush =
+                    shown.front() == L'\u2715' ? p.failureText.Get()
+                                               : p.statusText.Get();
+                drawSegmentCustom(p, p.statusFormat.Get(), statusBrush, shown,
+                                  leftLine1End, y, available, singleH);
+            }
         }
     }
 }
@@ -1385,14 +1458,24 @@ void Painter::draw(const PaletteView& view) {
     const float shownRows = view.rowCount > 0 ? static_cast<float>(view.rowCount)
                                                : (view.showEmptyState ? 1.0f : 0.0f);
 
+    // Scroll-aware header reserve (W4): only headers whose first row lies
+    // inside the drawn window reserve height — the same set the draw loop
+    // below actually paints. (The old `firstRow < rowCount` compared an
+    // absolute index against the window size, reserving scrolled-off
+    // headers as a blank strip.)
+    const std::size_t sectionLimit =
+        (listVisible && view.sections != nullptr)
+            ? std::min<std::size_t>(view.sectionCount, 2)
+            : 0;
     std::size_t headerCount = 0;
-    if (listVisible && view.sections != nullptr && view.sectionCount > 0) {
-        for (std::size_t i = 0; i < std::min<std::size_t>(view.sectionCount, 2); ++i) {
-            if (view.sections[i].firstRow < view.rowCount ||
-                (view.showEmptyState && i == 0)) {
-                ++headerCount;
-            }
+    if (sectionLimit > 0) {
+        std::array<std::size_t, 2> firstRows{};
+        for (std::size_t i = 0; i < sectionLimit; ++i) {
+            firstRows[i] = view.sections[i].firstRow;
         }
+        headerCount = popup::visibleSectionHeaderCount(
+            std::span<const std::size_t>(firstRows.data(), sectionLimit),
+            view.firstVisibleRow, view.rowCount);
     }
 
     const float listHeight = listVisible
@@ -1420,10 +1503,11 @@ void Painter::draw(const PaletteView& view) {
         float y = searchHeight;
         std::wstring upper;
         const auto drawHeader = [&](std::wstring_view text) {
+            const float headerOffset = popup::headerTextOffsetDip(textFactor) * scale;
             drawSegmentCustom(p, p.sectionFormat.Get(), p.muted.Get(),
                                uppercase(text, upper), 28.0f * scale,
-                               y + 6.0f * scale, listWidth - 40.0f * scale,
-                               headerHeight - 6.0f * scale, false);
+                               y + headerOffset, listWidth - 40.0f * scale,
+                               headerHeight - headerOffset, false);
             y += headerHeight;
         };
 
@@ -1442,11 +1526,14 @@ void Painter::draw(const PaletteView& view) {
             float firstRowTop = searchHeight;
             for (std::size_t i = 0; i < view.rowCount; ++i) {
                 const std::size_t absoluteRow = view.firstVisibleRow + i;
-                while (view.sections != nullptr && nextSection < headerCount &&
+                // Bound by sectionLimit, NOT the reserved headerCount: a
+                // scrolled-off leading section must be skippable so a
+                // later in-window header ("Other") still draws (W4).
+                while (nextSection < sectionLimit &&
                        view.sections[nextSection].firstRow < absoluteRow) {
                     ++nextSection;
                 }
-                if (view.sections != nullptr && nextSection < headerCount &&
+                if (nextSection < sectionLimit &&
                     view.sections[nextSection].firstRow == absoluteRow) {
                     drawHeader(view.sections[nextSection].text);
                     ++nextSection;

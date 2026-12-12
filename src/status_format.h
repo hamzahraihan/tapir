@@ -13,8 +13,9 @@ namespace tapir::status {
 // shows: one short sentence, the action and the reason, no codes, no paths.
 // Failure sentences carry a leading ✕ marker (successes and notices do not)
 // so severity reads at a glance. A failure is never silent: the same event
-// writes the log line and sets the status line, and the line clears on the
-// next typed character, mode switch or hide.
+// writes the log line and sets the status line, and the line clears via
+// clearStatus on query-changing edits (typing, Backspace/Delete repairs,
+// ghost completion), mode switch, Esc-clear or hide.
 std::wstring pasteFailure(paste::Failure failure);
 
 // ShellExecuteEx refused, or the launch target went away between index and

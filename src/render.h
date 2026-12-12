@@ -113,6 +113,11 @@ struct CommandBarView {
     // exists; empty otherwise.
     std::wstring_view undoKey;
     std::wstring_view undoLabel;
+    // Clear-all confirm cap (left segment, kind 8), present only while the
+    // clear-all arm is live; clicking it runs the same confirm handler as
+    // the second Ctrl+Shift+Delete (W3). Empty otherwise.
+    std::wstring_view confirmKey;
+    std::wstring_view confirmLabel;
     bool showMore = true;
     bool showFilter = false;
     wchar_t filterGlyph = 0;
@@ -151,8 +156,12 @@ struct PaletteView {
     std::size_t selectedRow = 0;
     bool highContrast = false;
     // Transient failure sentence in the command bar (#77): one short line, empty
-    // unless a launch or paste just failed. Cleared on the next typed character,
-    // mode switch or hide; it never stacks and never changes the bar height.
+    // unless a launch or paste just failed. Cleared by clearStatus on
+    // query-changing edits, mode switch, Esc-clear or hide (see the
+    // clearStatus call sites in window.cpp); it never stacks. It CAN
+    // change the bar height: a sentence that does not fit beside the caps
+    // wraps the bar to two lines (buildCommandBar's estimated verdict;
+    // the renderer re-decides measured at draw time).
     std::wstring_view status;
     std::wstring_view emptyLabel;
     bool showEmptyState = false;

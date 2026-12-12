@@ -83,7 +83,8 @@ float resultRowHeightDip(float textScale) noexcept;
 float commandBarHeightDip(float textScale) noexcept;
 // Remaining fixed bands that must follow the same factor (bases in DIP,
 // identical at factor 1.0): section header, menu row, menu gaps (top gap,
-// row padding, card padding), keycap, mode pill, pin glyph, empty label.
+// row padding, card padding), keycap, mode pill, pin glyph, empty label,
+// search/funnel glyph boxes, header text offset and the pin marker width.
 float sectionHeaderHeightDip(float textScale) noexcept;
 float menuRowHeightDip(float textScale) noexcept;
 float menuTopGapDip(float textScale) noexcept;
@@ -93,6 +94,12 @@ float keycapHeightDip(float textScale) noexcept;
 float pillHeightDip(float textScale) noexcept;
 float pinGlyphHeightDip(float textScale) noexcept;
 float emptyLabelHeightDip(float textScale) noexcept;
+// Glyph boxes/offsets that scale with the text tier (bases 20/20/6 DIP,
+// identical at factor 1.0): the search-row glyph box, the command-bar
+// funnel box and the section-header text offset (W10).
+float searchGlyphBoxDip(float textScale) noexcept;
+float funnelGlyphBoxDip(float textScale) noexcept;
+float headerTextOffsetDip(float textScale) noexcept;
 // Details-pane footer bands (bases: thirds row 24, stacked block 44, box
 // 18) and the result-row icon tile (base 32), scaled by the same factor.
 float detailsFooterBandDip(bool stacked, float textScale) noexcept;
@@ -103,6 +110,11 @@ float iconTileSizeDip(float textScale) noexcept;
 // any status-clearing event; a changed count re-arms instead).
 bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
                        std::size_t currentUnpinnedCount) noexcept;
+// Confirm-cap visibility for the arm-and-confirm prompt (W3): the cap is
+// part of the command bar, so it shows exactly while armed and the bar is
+// drawn (Clipboard mode, More menu closed). The caller wires the cap's
+// click to the same confirm handler as the keyboard chord.
+bool clearAllConfirmCapShown(bool armed, bool appsMode, bool moreMenuOpen) noexcept;
 // Menu naming-band label for a selected row: "For <name>", trimmed, with
 // a plain fallback when the name/preview is empty or whitespace-only (so
 // the band never renders as a bare "For ").
@@ -160,27 +172,29 @@ struct BarCapText {
     std::wstring_view label;
     int yieldRank = 0;
 };
-// Whether the command bar needs a second line at `listWidthDip`: estimated
-// total of margins, funnel extent, cap blocks and the status sentence
-// (per-char estimates for the 11pt key/label tiers and the 12pt semibold
-// status tier, all scaled by `textScale`) exceeds the list width — after
-// the renderer's precedence yields above, so ordinary deletes stay on one
-// line (Pin drops) and only a still-overflowing bar wraps. Constants are
-// DirectWrite-measured averages for the same formats; the renderer keeps
-// the final measured say (cap drops, then ellipsization). The renderer
-// and desiredHeightDip share this one estimate.
+// Whether the command bar needs a second line at `listWidthDip`: the
+// estimated total of margins, funnel extent, cap blocks and the status
+// sentence (per-char estimates for the 11pt key/label tiers and the 12pt
+// semibold status tier, all scaled by `textScale`) exceeds the list width
+// minus the scaled safety margin (wrapSafetyMarginDip) — after the
+// precedence yields in decideBarLayout, so ordinary deletes stay on one
+// line (Pin drops) and only a still-overflowing bar wraps. This is an
+// assembly-time ESTIMATE: the per-char constants are DirectWrite averages
+// for the Segoe UI formats and assume those metrics (a configured
+// theme.font can differ), and the status floor is the tail-aware estimate
+// below. desiredHeightDip shares this estimate via buildCommandBar; the
+// renderer re-decides with measured widths at draw time, so estimate and
+// draw can disagree at the margin (W7) — there is no measured-height
+// feedback into the window height.
 bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                      bool funnelLabelShown,
                      std::span<const BarCapText> leftCaps,
                      std::span<const BarCapText> rightCaps,
                      std::wstring_view status) noexcept;
-// Wrapped-bar line assignment (superseded by decideBarLayout below):
-// right caps anchor on line 1 in both modes — line 2 carries yielded left
-// caps — so no right cap ever wraps. Kept for callers not yet migrated;
-// returns rightCaps.size() (nothing wraps).
-std::size_t wrappedRightLine2Begin(std::span<const BarCapText> rightCaps) noexcept;
-bool rightCapWrapsToLine2(std::span<const BarCapText> rightCaps,
-                          std::size_t index) noexcept;
+// Safety margin subtracted from the list width in the wrap estimate
+// (base 10 DIP at textScale 1, scaled by the factor so the margin tracks
+// the same error band as the per-char estimates it guards, W13).
+float wrapSafetyMarginDip(float textScale) noexcept;
 
 // The single bar-layout decision shared by the wrap estimator, the
 // renderer and the spoken bar hints: given measured (or estimated) block
@@ -189,10 +203,16 @@ bool rightCapWrapsToLine2(std::span<const BarCapText> rightCaps,
 // mirrors the renderer precedence: Pin (rank 1), Del (2), Undo (3),
 // Complete (4), then — unwrapped only — secondary right caps in order.
 // The primary is never hidden: when nothing else can give, it ellipsizes
-// and the status keeps at least its floor (✕ + first word for failures).
-// In wrapped mode right caps stay anchored on line 1 and caps not shown
-// on line 1 flow to line 2 instead of vanishing. Widths are block widths
-// excluding inter-cap gaps; `leadingWidthDip` covers margins + funnel.
+// and the status keeps at least its floor (✕ + first word for failures,
+// plus the remedy tail where the sentence carries one — W1). The caller
+// passes that tail-aware floor (statusFloorText measured, or
+// estimatedStatusFloorDip); a layout whose room falls below the floor
+// ellipsizes the primary to grant it, and the estimator wraps on the
+// ellipsized flags instead of declaring a fitting one-line layout that
+// clips the tail. Allocations are never negative. In wrapped mode right
+// caps stay anchored on line 1 and caps not shown on line 1 flow to
+// line 2 instead of vanishing. Widths are block widths excluding
+// inter-cap gaps; `leadingWidthDip` covers margins + funnel.
 inline constexpr std::size_t kMaxBarCaps = 8;
 struct BarLayoutDecision {
     std::array<bool, kMaxBarCaps> leftShown{};
@@ -216,12 +236,32 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
 // decideBarLayout.
 float estimatedCapBlockDip(const BarCapText& cap, float textScale) noexcept;
 float estimatedStatusWidthDip(std::wstring_view status, float textScale) noexcept;
+// Tail-aware status floor estimate (W1): first word (with the ✕ prefix
+// for failures) plus the remedy tail, at the status per-char estimate.
+// The estimator form of statusFloorText's length.
 float estimatedStatusFloorDip(std::wstring_view status, float textScale) noexcept;
 // The status sentence's floor prefix: "✕ " + first word for failure-marked
 // sentences, the first word otherwise. The renderer measures this prefix
-// with the real status format for its floor allocation; the estimator
-// widths above are its per-char estimate of the same prefix.
+// with the real status format for its failure-color sniff; the floor
+// allocation itself is the tail-aware sum (see statusFloorText).
 std::wstring_view statusFloorPrefix(std::wstring_view status) noexcept;
+// The status sentence's remedy tail: the trailing parenthetical
+// (" (Ctrl+Z to undo)") when present, else the em-dash prescription
+// (" — try again") when present, else empty. The tail never overlaps
+// the floor prefix.
+std::wstring_view statusRemedyTail(std::wstring_view status) noexcept;
+// The full floor text: floor prefix + remedy tail, joined (the middle —
+// the quoted preview or the cause — is what gives). Measured-floor
+// callers measure this one string; the estimator is its per-char form.
+std::wstring statusFloorText(std::wstring_view status);
+// Allocation clamped into [0, available]: the draw-side companion of the
+// decision's non-negative guarantee, so extreme-narrow gaps emit an
+// empty (never negative-width, never bare-overflow) draw (W9).
+float clampedAllocationDip(float wantedDip, float availableDip) noexcept;
+// Minimum width of an ellipsized primary cap: keycap (estimated key
+// width + padding) + gap + one ellipsis character. Below this the
+// renderer draws the keycap alone rather than the full label (W9).
+float ellipsizedPrimaryMinWidthDip(std::wstring_view key, float textScale) noexcept;
 // One mode pill's hit rect (DIPs, search-row band) and the mode it selects
 // (0 = Apps, 1 = Clipboard).
 struct ModePillHit {
@@ -273,6 +313,28 @@ std::size_t frequentRowCount(std::span<const std::uint32_t> launchCounts) noexce
 int resultRowAtY(float yDip, std::size_t rowCount,
                  std::span<const std::size_t> headerRows, float searchHeightDip,
                  float headerHeightDip, float rowHeightDip) noexcept;
+// Scroll-aware section-header planning (W4): section first-rows are
+// absolute result indices; a header is reserved/drawn exactly when its
+// first row lies inside the drawn window
+// [scrollOffset, scrollOffset+visibleCount). All four consumers (height
+// reservation, draw skip, hit-test rebase, UIA Results rect) must use
+// these so a scrolled-off header reserves nothing anywhere. The empty
+// state passes an empty section list (no header above the empty label).
+std::size_t visibleSectionHeaderCount(std::span<const std::size_t> firstRows,
+                                      std::size_t scrollOffset,
+                                      std::size_t visibleCount) noexcept;
+// The in-view headers rebased onto the visible window (firstRow -
+// scrollOffset), in order, written to `outRebased` (truncated to its
+// size); returns the count written. This is the hit-test header list.
+std::size_t visibleSectionHeaderRows(std::span<const std::size_t> firstRows,
+                                     std::size_t scrollOffset,
+                                     std::size_t visibleCount,
+                                     std::span<std::size_t> outRebased) noexcept;
+// In-view headers at or above visible row `visibleIndex` (already
+// rebased: resultIndex - scrollOffset) — the offset term of a row rect.
+std::size_t sectionHeadersAboveRow(std::span<const std::size_t> firstRows,
+                                   std::size_t scrollOffset,
+                                   std::size_t visibleIndex) noexcept;
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept;
 // True while a ghost completion is actually drawn in the search row: a
 // non-empty suffix over a non-empty query, a collapsed selection, and the
@@ -286,11 +348,31 @@ bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexc
 // skipped, the letter is upper-cased, and an empty name falls back to '?'.
 wchar_t letterTileInitial(std::wstring_view name) noexcept;
 
+// Estimated timestamp width at the label tier (per-char DIP at factor 1,
+// scaled by `textScale`) — the estimator form of the renderer's measured
+// stamp width, for planning/tests (W2).
+float estimatedTimestampWidthDip(std::wstring_view timestampLabel,
+                                 float textScale) noexcept;
+// Gap kept between a title and a same-baseline timestamp (W2).
+inline constexpr float kTimestampTitleGapDip = 8.0f;
+// Title width after reserving a timestamp that rides the title baseline
+// (single-line clipboard rows): the title gives up the stamp width plus
+// the gap, clamped at the 1 DIP minimum the renderer enforces. When the
+// timestamp rides the subtitle line instead, the title is untouched.
+float titleWidthReservingTimestampDip(float baseTitleWidthDip,
+                                      float timestampWidthDip,
+                                      bool timestampOnTitleLine) noexcept;
+// Pin marker width at a text-scale factor (base 16 DIP, identical at
+// factor 1.0): the marker box tracks the pin glyph's font size
+// (16 x factor) instead of staying fixed while the glyph scales (W10).
+float pinMarkerWidthDip(float textScale) noexcept;
+
 // Pin marker slot on a clipboard result row, in DIP. The marker shares the
 // timestamp's right inset, so the row's right edge stays free of any type label
 // (ADR-0001), and `titleRight` is the furthest the title may run before it
 // would collide with the marker. A zero `width` means the row is too narrow to
-// show the marker without crowding the title.
+// show the marker without crowding the title. `textScale` scales the
+// marker width (see pinMarkerWidthDip); the default keeps factor 1.0.
 struct PinMarker {
     float left = 0.0f;
     float width = 0.0f;
@@ -301,7 +383,8 @@ struct PinMarker {
 // timestamp and the pin marker both stop here.
 inline constexpr float kResultRowRightInsetDip = 16.0f;
 
-PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip) noexcept;
+PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip,
+                          float textScale = 1.0f) noexcept;
 int interpolateHeight(int fromDip, int toDip, float progress) noexcept;
 bool motionAllowed(bool configAnimations, bool clientAreaAnimations) noexcept;
 

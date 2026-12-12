@@ -1,5 +1,6 @@
 #include "popup_logic.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cwctype>
@@ -170,6 +171,26 @@ float iconTileSizeDip(float textScale) noexcept {
     return scaledHeightDip(32.0f, textScale);
 }
 
+float searchGlyphBoxDip(float textScale) noexcept {
+    return scaledHeightDip(20.0f, textScale);
+}
+
+float funnelGlyphBoxDip(float textScale) noexcept {
+    return scaledHeightDip(20.0f, textScale);
+}
+
+float headerTextOffsetDip(float textScale) noexcept {
+    return scaledHeightDip(6.0f, textScale);
+}
+
+float pinMarkerWidthDip(float textScale) noexcept {
+    return scaledHeightDip(16.0f, textScale);
+}
+
+bool clearAllConfirmCapShown(bool armed, bool appsMode, bool moreMenuOpen) noexcept {
+    return armed && !appsMode && !moreMenuOpen;
+}
+
 bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
                        std::size_t currentUnpinnedCount) noexcept {
     return armed && armedUnpinnedCount == currentUnpinnedCount;
@@ -290,12 +311,13 @@ constexpr float kKeyCharDip = 5.15f;
 constexpr float kLabelCharDip = 5.35f;
 constexpr float kStatusCharDip = 5.82f;
 // Safety margin against that documented error band (key-char spread plus
-// wide-initial label chars are worth roughly 10 DIP of underestimate on a
-// full bar). Err toward wrapping: a false wrap costs one bar line, a
-// false fit can ellipsize the status sentence away entirely. Sized so the
+// wide-initial label chars are worth roughly 10 DIP at factor 1 of
+// underestimate on a full bar, and the band widens with the text factor).
+// Err toward wrapping: a false wrap costs one bar line, a false fit can
+// ellipsize the status sentence away entirely. Sized so the
 // ordinary-delete bar at 680 DIP (post-yield estimate 669.5 DIP) still
-// fits on one line.
-constexpr float kWrapSafetyMarginDip = 10.0f;
+// fits on one line at factor 1.
+constexpr float kWrapSafetyMarginBaseDip = 10.0f;
 
 float capWidthAt(std::span<const float> widths, std::size_t i) noexcept {
   return i < widths.size() ? widths[i] : 0.0f;
@@ -326,9 +348,65 @@ std::wstring_view statusFloorPrefix(std::wstring_view status) noexcept {
   return status.substr(0, end);
 }
 
+std::wstring_view statusRemedyTail(std::wstring_view status) noexcept {
+  // Floor-prefix end (mirrors statusFloorPrefix): the tail separator must
+  // sit at or after it, so first word and tail never double-count.
+  std::size_t prefixEnd = 0;
+  if (status.size() >= 2 && status[0] == L'\u2715' && status[1] == L' ') {
+    prefixEnd = 2;
+  }
+  while (prefixEnd < status.size() && status[prefixEnd] != L' ') ++prefixEnd;
+
+  std::size_t best = std::wstring_view::npos;
+  // Trailing parenthetical remedy: the last " (" of a sentence ending ")".
+  if (!status.empty() && status.back() == L')') {
+    for (std::size_t i = 1; i < status.size(); ++i) {
+      if (status[i] == L'(' && status[i - 1] == L' ') best = i - 1;
+    }
+  }
+  // Em-dash prescription: the first " —" separator (the remedy clause
+  // runs to the end of the sentence). An earlier dash wins over a later
+  // parenthetical because its clause already contains the tail.
+  for (std::size_t i = 1; i < status.size(); ++i) {
+    if (status[i] == L'\u2014' && status[i - 1] == L' ') {
+      if (best == std::wstring_view::npos || i - 1 < best) best = i - 1;
+      break;
+    }
+  }
+  if (best == std::wstring_view::npos || best < prefixEnd) return {};
+  return status.substr(best);
+}
+
+std::wstring statusFloorText(std::wstring_view status) {
+  std::wstring text(statusFloorPrefix(status));
+  const std::wstring_view tail = statusRemedyTail(status);
+  text.append(tail);
+  return text;
+}
+
 float estimatedStatusFloorDip(std::wstring_view status, float textScale) noexcept {
-  return static_cast<float>(statusFloorPrefix(status).size()) * kStatusCharDip *
-         textScale;
+  // Tail-aware floor (W1): prefix + remedy tail disjoint by construction
+  // in statusRemedyTail, so the estimate is their summed char count.
+  const float chars = static_cast<float>(statusFloorPrefix(status).size() +
+                                         statusRemedyTail(status).size());
+  return chars * kStatusCharDip * textScale;
+}
+
+float clampedAllocationDip(float wantedDip, float availableDip) noexcept {
+  return std::min(std::max(0.0f, wantedDip), std::max(0.0f, availableDip));
+}
+
+float ellipsizedPrimaryMinWidthDip(std::wstring_view key, float textScale) noexcept {
+  // Estimator conventions (see estimatedCapBlockDip): char widths scale,
+  // the 12 DIP key padding and 6 DIP gap are fixed DIP; the ellipsis is
+  // one label-tier character.
+  const float keyW =
+      static_cast<float>(key.size()) * kKeyCharDip * textScale + 12.0f;
+  return std::max(0.0f, keyW + 6.0f + kLabelCharDip * textScale);
+}
+
+float wrapSafetyMarginDip(float textScale) noexcept {
+  return scaledHeightDip(kWrapSafetyMarginBaseDip, textScale);
 }
 
 BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
@@ -339,6 +417,11 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   std::span<const float> rightWidthsDip,
                                   float statusWidthDip, float statusFloorDip,
                                   bool hasStatus) noexcept {
+  // Non-negative guarantee (W9): a bogus caller floor/width can never
+  // produce a negative allocation; the tail-aware floor the caller passes
+  // is granted whole in the fallback below (primary ellipsizes for it).
+  const float wantedStatusDip = std::max(0.0f, statusWidthDip);
+  const float floorDip = std::max(0.0f, statusFloorDip);
   BarLayoutDecision decision;
   decision.leftCount = leftCaps.size() < kMaxBarCaps ? leftCaps.size() : kMaxBarCaps;
   decision.rightCount = rightCaps.size() < kMaxBarCaps ? rightCaps.size() : kMaxBarCaps;
@@ -366,32 +449,33 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
   // right caps stay anchored and yielded left caps flow to line 2.
   for (int rank = 1; rank <= 4; ++rank) {
     for (std::size_t i = 0; i < decision.leftCount; ++i) {
-      if (leftCaps[i].yieldRank == rank && available() < statusWidthDip) {
+      if (leftCaps[i].yieldRank == rank && available() < wantedStatusDip) {
         decision.leftShown[i] = false;
       }
     }
   }
   if (!wrapped) {
     for (std::size_t i = 1; i < decision.rightCount; ++i) {
-      if (available() < statusWidthDip) decision.rightShown[i] = false;
+      if (available() < wantedStatusDip) decision.rightShown[i] = false;
     }
   }
 
   const float room = available();
-  if (!hasStatus && statusWidthDip <= 0.0f) {
+  if (!hasStatus && wantedStatusDip <= 0.0f) {
     decision.statusAllocatedDip = 0.0f;
     decision.primaryEllipsized = room < 0.0f && decision.rightCount > 0;
     return decision;
   }
-  if (room >= statusWidthDip) {
-    decision.statusAllocatedDip = statusWidthDip;
-  } else if (room >= statusFloorDip) {
+  if (room >= wantedStatusDip) {
+    decision.statusAllocatedDip = wantedStatusDip;
+  } else if (room >= floorDip) {
     decision.statusAllocatedDip = room;
     decision.statusEllipsized = true;
   } else {
-    // Grant the floor and ellipsize the primary (never hide it, never bare-
-    // ellipsis the status) — the renderer shrinks the primary to match.
-    decision.statusAllocatedDip = statusFloorDip;
+    // Grant the (tail-aware) floor and ellipsize the primary (never hide
+    // it, never bare-ellipsis the status) — the renderer shrinks the
+    // primary to match, shortening the sentence's middle before its tail.
+    decision.statusAllocatedDip = floorDip;
     decision.statusEllipsized = true;
     decision.primaryEllipsized = decision.rightCount > 0;
   }
@@ -422,7 +506,8 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
   const bool hasStatus = !status.empty();
   const float statusW = hasStatus ? estimatedStatusWidthDip(status, textScale) : 0.0f;
   const float floorW = hasStatus ? estimatedStatusFloorDip(status, textScale) : 0.0f;
-  const float effectiveWidth = hasStatus ? listWidthDip - kWrapSafetyMarginDip : listWidthDip;
+  const float effectiveWidth =
+      hasStatus ? listWidthDip - wrapSafetyMarginDip(textScale) : listWidthDip;
   const BarLayoutDecision decision =
       decideBarLayout(effectiveWidth, false, leading, leftCaps,
                       std::span<const float>(leftWidths.data(),
@@ -437,19 +522,6 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
   for (std::size_t i = 0; i < decision.rightCount; ++i) {
     if (!decision.rightShown[i]) return true;
   }
-  return false;
-}
-
-std::size_t wrappedRightLine2Begin(std::span<const BarCapText> rightCaps) noexcept {
-  // Superseded by decideBarLayout: right caps anchor on line 1 in both
-  // modes, so nothing wraps to line 2 from the right segment.
-  return rightCaps.size();
-}
-
-bool rightCapWrapsToLine2(std::span<const BarCapText> rightCaps,
-                          std::size_t index) noexcept {
-  (void)rightCaps;
-  (void)index;
   return false;
 }
 
@@ -557,6 +629,44 @@ int resultRowAtY(float yDip, std::size_t rowCount,
   return -1;
 }
 
+std::size_t visibleSectionHeaderCount(std::span<const std::size_t> firstRows,
+                                      std::size_t scrollOffset,
+                                      std::size_t visibleCount) noexcept {
+  std::size_t count = 0;
+  for (const std::size_t firstRow : firstRows) {
+    if (firstRow >= scrollOffset && firstRow - scrollOffset < visibleCount) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+std::size_t visibleSectionHeaderRows(std::span<const std::size_t> firstRows,
+                                     std::size_t scrollOffset,
+                                     std::size_t visibleCount,
+                                     std::span<std::size_t> outRebased) noexcept {
+  std::size_t written = 0;
+  for (const std::size_t firstRow : firstRows) {
+    if (firstRow >= scrollOffset && firstRow - scrollOffset < visibleCount &&
+        written < outRebased.size()) {
+      outRebased[written++] = firstRow - scrollOffset;
+    }
+  }
+  return written;
+}
+
+std::size_t sectionHeadersAboveRow(std::span<const std::size_t> firstRows,
+                                   std::size_t scrollOffset,
+                                   std::size_t visibleIndex) noexcept {
+  std::size_t count = 0;
+  for (const std::size_t firstRow : firstRows) {
+    if (firstRow >= scrollOffset && firstRow - scrollOffset <= visibleIndex) {
+      ++count;
+    }
+  }
+  return count;
+}
+
 std::wstring_view ghostSuffix(std::wstring_view title, std::wstring_view query) noexcept {
   if (query.empty()) return {};
   std::size_t last = 0;
@@ -582,8 +692,24 @@ bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexc
   return true;
 }
 
-PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip) noexcept {
-  constexpr float kMarkerSizeDip = 16.0f;
+float estimatedTimestampWidthDip(std::wstring_view timestampLabel,
+                                 float textScale) noexcept {
+  return static_cast<float>(timestampLabel.size()) * kLabelCharDip * textScale;
+}
+
+float titleWidthReservingTimestampDip(float baseTitleWidthDip,
+                                      float timestampWidthDip,
+                                      bool timestampOnTitleLine) noexcept {
+  const float reserve =
+      (timestampOnTitleLine && timestampWidthDip > 0.0f)
+          ? timestampWidthDip + kTimestampTitleGapDip
+          : 0.0f;
+  return std::max(1.0f, baseTitleWidthDip - reserve);
+}
+
+PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip,
+                          float textScale) noexcept {
+  const float kMarkerSizeDip = pinMarkerWidthDip(textScale);
   constexpr float kTitleGapDip = 8.0f;
   // The marker also carries the pinned state the Pin/Unpin cap names, so
   // it yields only when the title cannot keep even a minimal run (32 DIP,

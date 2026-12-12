@@ -86,7 +86,7 @@ Switching modes clears the query. In compact mode the list stays hidden until yo
 | `Ctrl+K` | Open or close the More actions menu for the selected item |
 | `Ctrl+P` | Pin or unpin the selected clipboard entry. Apps ignores this key |
 | `Delete` | Remove the selected clipboard entry. In Apps, delete forward in the text field |
-| `Ctrl+Shift+Delete` | Clear all unpinned clipboard entries |
+| `Ctrl+Shift+Delete` | Clear all unpinned clipboard entries (press again at the same count to confirm) |
 | `Esc` | Close the More menu, then clear the query, then hide the popup |
 | `Home`, `End` | Move the text caret |
 | `Ctrl+Left`, `Ctrl+Right` | Move the caret one word |

@@ -379,9 +379,28 @@ SectionPlan planSections(const AppState& app) {
     return plan;
 }
 
+// Absolute first-row indices of a plan's sections (the pure header
+// helpers consume this span; plans hold at most two sections).
+std::size_t sectionFirstRows(const SectionPlan& plan,
+                             std::array<std::size_t, 2>& out) noexcept {
+    const std::size_t count = std::min(plan.count, out.size());
+    for (std::size_t i = 0; i < count; ++i) out[i] = plan.sections[i].firstRow;
+    return count;
+}
+
 int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) {
     if (reserveMaximum) return 2;
-    return static_cast<int>(planSections(app).count);
+    // Scroll-aware reserve (W4): only headers inside the drawn window
+    // count, matching the renderer; the empty state shows none.
+    if (app.resultCount == 0) return 0;
+    const SectionPlan plan = planSections(app);
+    std::array<std::size_t, 2> firstRows{};
+    const std::size_t count = sectionFirstRows(plan, firstRows);
+    const std::size_t drawn =
+        std::min(app::visibleRowCount(app), static_cast<std::size_t>(kMaxResults));
+    return static_cast<int>(popup::visibleSectionHeaderCount(
+        std::span<const std::size_t>(firstRows.data(), count),
+        app.scrollOffset, drawn));
 }
 
 // True while the open menu acts on a selected row it can name. The menu is
@@ -396,14 +415,18 @@ bool moreMenuNamesItem(const AppState& app) noexcept {
 struct CommandBarBuild {
     render::CommandBarView view;
     std::wstring offscreenLabel;
+    // Owned label for the clear-all confirm cap (kind 8, W3); the view
+    // carries a view into it, like offscreenLabel.
+    std::wstring confirmLabel;
     bool wrapped = false;
     // Post-yield shown-set for the spoken bar hints (barHintText), per
-    // field in builder order — Del/Pin/Undo/Complete, primary/Shift+Enter/
-    // more slot. Filled from the same decideBarLayout verdict the wrap
-    // decision uses (estimates at assembly time; the renderer re-decides
-    // with measured widths). True for absent caps (their keys are empty,
-    // so the hint builder skips them regardless).
-    bool leftShownByField[4] = {true, true, true, true};
+    // field in builder order — Del/Pin/Undo/Complete/Confirm,
+    // primary/Shift+Enter/more slot. Filled from the same
+    // decideBarLayout verdict the wrap decision uses (estimates at
+    // assembly time; the renderer re-decides with measured widths). True
+    // for absent caps (their keys are empty, so the hint builder skips
+    // them regardless).
+    bool leftShownByField[5] = {true, true, true, true, true};
     bool rightShownByField[3] = {true, true, true};
     bool decisionValid = false;
 };
@@ -523,9 +546,12 @@ bool selectedPinned(const AppState& app) {
     return entry != nullptr && entry->pinned;
 }
 
-// Command-bar assembly shared by draw() and desiredHeightDip so the
-// two-line wrap decision (and therefore the window height) can never
-// drift from what the renderer draws. (Struct + declaration above
+// Command-bar assembly shared by draw() and desiredHeightDip so both
+// read the same caps and the same estimated wrap verdict. The verdict is
+// still an estimate at assembly time (per-char constants, wrap margin);
+// the renderer re-decides with measured widths at draw time, so the two
+// can disagree at the margin and the window height can differ from the
+// drawn bar by one line in that band (W7). (Struct + declaration above
 // desiredHeightDip; definition here.)
 CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     CommandBarBuild build;
@@ -605,8 +631,9 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         (!app.appsMode && !showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
             ? L" Copy"
             : L"";
-    // The undo cap shows for exactly as long as its snapshot does (the
-    // two-line wrap below makes the room; the sentence keeps its tail).
+    // The undo cap shows for exactly as long as its snapshot does. The
+    // tail-aware floor + wrap below protect the sentence's remedy tail;
+    // the cap itself may still yield (Pin/Del first) under load.
     // Delete/clear sentences also carry "(Ctrl+Z to undo)" textually.
     const bool hasUndoSnapshot = !app.appsMode && !app.moreMenuOpen &&
                                  app.clipboard != nullptr &&
@@ -620,11 +647,23 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
                             app.text.selection().first == app.text.selection().second);
     build.view.completeKey = (ghostOnScreen && !showEmptyState) ? L"\u2192" : L"";
     build.view.completeLabel = (ghostOnScreen && !showEmptyState) ? L" Complete" : L"";
+    // Clear-all confirm cap (W3): while armed, the bar carries a clickable
+    // cap running the same confirm handler as the chord, so the mouse
+    // path does not dead-end on a keyboard-only sentence. Rank 0 below:
+    // it never yields while armed. Hidden in the empty state (the bar
+    // there shows only Esc/status/Undo) — an empty filtered list cannot
+    // be armed anyway (every query edit disarms).
+    const bool showConfirm =
+        !showEmptyState &&
+        popup::clearAllConfirmCapShown(app.clearAllArmed, app.appsMode, app.moreMenuOpen);
+    build.view.confirmKey = showConfirm ? L"Ctrl+Shift+Delete" : L"";
+    build.confirmLabel = showConfirm ? L" Delete all" : L"";
+    build.view.confirmLabel = build.confirmLabel;
     {
         const float listW = static_cast<float>(popupWidths(app).listDip);
         const float factor = render::textScaleFactor();
-        std::array<popup::BarCapText, 4> leftCaps{};
-        std::array<std::size_t, 4> leftField{};
+        std::array<popup::BarCapText, 5> leftCaps{};
+        std::array<std::size_t, 5> leftField{};
         std::size_t leftCount = 0;
         const auto addLeft = [&](std::wstring_view key, std::wstring_view label,
                                  int yieldRank, std::size_t field) {
@@ -634,12 +673,14 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             }
         };
         // Yield ranks mirror the renderer's precedence chain (decideBarLayout):
-        // Pin first, then Del, Undo, Complete. Field order: Del, Pin, Undo,
-        // Complete (the builder/draw order).
+        // Pin first, then Del, Undo, Complete; Confirm (rank 0) never
+        // yields while armed. Field order: Del, Pin, Undo, Complete,
+        // Confirm (the builder/draw order).
         addLeft(build.view.deleteKey, build.view.deleteLabel, 2, 0);
         addLeft(build.view.pinKey, build.view.pinLabel, 1, 1);
         addLeft(build.view.undoKey, build.view.undoLabel, 3, 2);
         addLeft(build.view.completeKey, build.view.completeLabel, 4, 3);
+        addLeft(build.view.confirmKey, build.view.confirmLabel, 0, 4);
         std::array<popup::BarCapText, 3> rightCaps{};
         std::array<std::size_t, 3> rightField{};
         std::size_t rightCount = 0;
@@ -662,9 +703,10 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         // The funnel word always draws beside the glyph (U8), at any width.
         const std::span<const popup::BarCapText> leftSpan(leftCaps.data(), leftCount);
         const bool hasStatus = !app.statusText.empty();
-        // Same 10 DIP safety margin commandBarWraps applies with a status
-        // sentence (kept in sync there; the renderer decides measured).
-        const float effectiveW = hasStatus ? listW - 10.0f : listW;
+        // Same scaled safety margin commandBarWraps applies with a status
+        // sentence (W7; the renderer decides measured at draw time).
+        const float effectiveW =
+            hasStatus ? listW - popup::wrapSafetyMarginDip(factor) : listW;
         float leading = 16.0f;
         if (build.view.showFilter) leading += 24.0f + 22.1f * factor + 8.0f;
         const auto estimatedWidths = [&](std::span<const popup::BarCapText> caps,
@@ -760,8 +802,8 @@ std::wstring barHintText(const AppState& app) {
         }
         out += L".";
     };
-    // Field order 0..3 = Del, Pin, Undo, Complete (builder/draw order);
-    // 0..2 right = primary, Shift+Enter, more slot.
+    // Field order 0..4 = Del, Pin, Undo, Complete, Confirm (builder/draw
+    // order); 0..2 right = primary, Shift+Enter, more slot.
     const auto leftShown = [&](std::size_t field) {
         return !build.decisionValid || build.leftShownByField[field];
     };
@@ -773,6 +815,7 @@ std::wstring barHintText(const AppState& app) {
         if (leftShown(1)) add(bar.pinKey, bar.pinLabel);
         if (leftShown(2)) add(bar.undoKey, bar.undoLabel);
         if (leftShown(3)) add(bar.completeKey, bar.completeLabel);
+        if (leftShown(4)) add(bar.confirmKey, bar.confirmLabel);
     };
     addLeftLine1();
     if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel);
@@ -783,6 +826,7 @@ std::wstring barHintText(const AppState& app) {
         if (!leftShown(1)) add(bar.pinKey, bar.pinLabel);
         if (!leftShown(2)) add(bar.undoKey, bar.undoLabel);
         if (!leftShown(3)) add(bar.completeKey, bar.completeLabel);
+        if (!leftShown(4)) add(bar.confirmKey, bar.confirmLabel);
     }
     return out;
 }
@@ -1082,7 +1126,12 @@ void clearStatus(AppState& app) {
     disarmClearAll(app);
     if (app.statusText.empty()) return;
     app.statusText.clear();
-    if (app.popup != nullptr && app.visible) draw(app);
+    if (app.popup != nullptr && app.visible) {
+        // Cleared sentences must be announced too (W12): mirror setStatus's
+        // DESCRIPTIONCHANGE so AT clients drop the stale sentence.
+        notifyAccessibleEvent(app, EVENT_OBJECT_DESCRIPTIONCHANGE, CHILDID_SELF);
+        draw(app);
+    }
 }
 
 constexpr UINT_PTR kCompactTimerId = 2;
@@ -1411,16 +1460,16 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
 
     const SectionPlan plan = planSections(app);
     // resultRowAtY works in visible-row space; section boundaries are stored as
-    // absolute result indices, so drop headers scrolled off the top and rebase
-    // the rest on scrollOffset.
-    std::array<std::size_t, 2> headerRows{};
-    std::size_t headerCount = 0;
-    for (std::size_t i = 0; i < plan.count; ++i) {
-        const std::size_t firstRow = plan.sections[i].firstRow;
-        if (firstRow < app.scrollOffset) continue;
-        headerRows[headerCount++] = firstRow - app.scrollOffset;
-    }
+    // absolute result indices, so keep only the headers inside the drawn
+    // window, rebased on scrollOffset (W4 — the same pure planning the
+    // height reserve and the renderer use).
     const std::size_t rowCount = std::min(app::visibleRowCount(app), kMaxResults);
+    std::array<std::size_t, 2> firstRows{};
+    const std::size_t sectionCount = sectionFirstRows(plan, firstRows);
+    std::array<std::size_t, 2> headerRows{};
+    const std::size_t headerCount = popup::visibleSectionHeaderRows(
+        std::span<const std::size_t>(firstRows.data(), sectionCount),
+        app.scrollOffset, rowCount, headerRows);
     return popup::resultRowAtY(
         yDip, rowCount,
         std::span<const std::size_t>(headerRows.data(), headerCount),
@@ -1936,16 +1985,13 @@ bool rowVisibleInViewport(const AppState& app, std::size_t resultIndex) {
 }
 
 std::size_t sectionHeadersAbove(const AppState& app, std::size_t resultIndex) {
+    if (resultIndex < app.scrollOffset) return 0;
     const SectionPlan plan = planSections(app);
-    const std::size_t visibleIndex = resultIndex - app.scrollOffset;
-    std::size_t headers = 0;
-    for (std::size_t i = 0; i < plan.count; ++i) {
-        const std::size_t firstRow = plan.sections[i].firstRow;
-        if (firstRow >= app.scrollOffset && firstRow - app.scrollOffset <= visibleIndex) {
-            ++headers;
-        }
-    }
-    return headers;
+    std::array<std::size_t, 2> firstRows{};
+    const std::size_t count = sectionFirstRows(plan, firstRows);
+    return popup::sectionHeadersAboveRow(
+        std::span<const std::size_t>(firstRows.data(), count), app.scrollOffset,
+        resultIndex - app.scrollOffset);
 }
 
 bool rowScreenRect(const AppState& app, std::size_t resultIndex, RECT* out) {
@@ -2389,7 +2435,17 @@ public:
                 xDip <= static_cast<float>(popupWidths(app_).listDip)) {
                 pvarChild->lVal = kRootChildSearch;
             } else if (secondSlotVisible()) {
-                pvarChild->lVal = kRootChildSecond;
+                // Claim the second slot only inside its actual screen
+                // rect (W6): the command bar below the list/menu is the
+                // Root's own area, not the Results/Menu child's.
+                if (AccessibleNode* second = secondSlotObject()) {
+                    long left = 0, top = 0, width = 0, height = 0;
+                    if (second->nodeScreenRect(&left, &top, &width, &height) &&
+                        xLeft >= left && xLeft < left + width &&
+                        yTop >= top && yTop < top + height) {
+                        pvarChild->lVal = kRootChildSecond;
+                    }
+                }
             }
             return S_OK;
         }
@@ -2561,8 +2617,10 @@ public:
             return S_OK;
         case UIA_HelpTextPropertyId:
             if (kind_ == Node::Search) {
-                return setBstrV(pRetVal,
-                                valueText().empty() ? placeholderText() : std::wstring_view{});
+                // Route through the same helpText() fold the MSAA path
+                // uses (placeholder/cue + bar hints + pane summary), so
+                // raw-UIA clients hear the bar hints too (W5).
+                return setBstrV(pRetVal, helpText());
             }
             if (kind_ == Node::Row) return setBstrV(pRetVal, resultSubtitle(app_, index_));
             return S_OK;
@@ -2720,10 +2778,77 @@ public:
     }
 
     // IRawElementProviderFragmentRoot --------------------------------------
+    // Point -> element (W6): screen point to client DIP, then the same
+    // geometry hit-testing uses — search band, result rows (absolute
+    // child ids), menu items, the details pane (the selected row it
+    // shows), then the second-slot container by its screen rect. Points
+    // in the command bar or outside every child resolve to the Root.
     HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(
-        double, double, IRawElementProviderFragment** pRetVal) override {
+        double xPoint, double yPoint,
+        IRawElementProviderFragment** pRetVal) override {
         if (pRetVal == nullptr) return E_INVALIDARG;
-        *pRetVal = static_cast<IRawElementProviderFragment*>(this);
+        *pRetVal = nullptr;
+        AccessibleNode* root = this;
+        while (root->parent_ != nullptr) root = root->parent_;
+        AccessibleNode* result = root;
+        if (app_.popup != nullptr) {
+            POINT point{static_cast<LONG>(std::lround(xPoint)),
+                        static_cast<LONG>(std::lround(yPoint))};
+            const LONG screenX = point.x;
+            const LONG screenY = point.y;
+            if (ScreenToClient(app_.popup, &point)) {
+                const float scale = static_cast<float>(app_.dpi) / 96.0f;
+                const float xDip = static_cast<float>(point.x) / scale;
+                const float yDip = static_cast<float>(point.y) / scale;
+                const float listW =
+                    static_cast<float>(popupWidths(app_).listDip);
+                if (yDip < popup::searchRowHeightDip(render::textScaleFactor()) &&
+                    xDip < listW) {
+                    if (AccessibleNode* search = root->ensureSearch()) {
+                        result = search;
+                    }
+                } else if (AccessibleNode* second = root->secondSlotObject()) {
+                    if (app_.moreMenuOpen) {
+                        const details_layout::Widths widths = popupWidths(app_);
+                        const int item = popup::moreMenuRowAtPoint(
+                            xDip, yDip, static_cast<float>(widths.listDip),
+                            app_.moreCount,
+                            popup::searchRowHeightDip(render::textScaleFactor()),
+                            popup::menuRowHeightDip(render::textScaleFactor()),
+                            moreMenuNamesItem(app_)
+                                ? popup::sectionHeaderHeightDip(render::textScaleFactor())
+                                : 0.0f,
+                            popup::menuTopGapDip(render::textScaleFactor()),
+                            popup::menuRowPaddingDip(render::textScaleFactor()));
+                        result = item >= 0
+                                     ? second->childObject(item + 1)
+                                     : second;
+                    } else {
+                        const int row = rowAtPoint(app_, point.x, point.y);
+                        if (row >= 0) {
+                            result = second->childObject(
+                                static_cast<long>(app_.scrollOffset +
+                                                  static_cast<std::size_t>(row) + 1));
+                        } else if (detailsShown(app_) && xDip > listW &&
+                                   app_.selected < app_.resultCount &&
+                                   rowVisibleInViewport(app_, app_.selected)) {
+                            result = second->childObject(
+                                static_cast<long>(app_.selected + 1));
+                        } else {
+                            long left = 0, top = 0, width = 0, height = 0;
+                            if (second->nodeScreenRect(&left, &top, &width,
+                                                       &height) &&
+                                screenX >= left && screenX < left + width &&
+                                screenY >= top && screenY < top + height) {
+                                result = second;
+                            }
+                        }
+                    }
+                    if (result == nullptr) result = second;
+                }
+            }
+        }
+        *pRetVal = static_cast<IRawElementProviderFragment*>(result);
         (*pRetVal)->AddRef();
         return S_OK;
     }
@@ -2744,10 +2869,17 @@ public:
         if (kind_ != Node::Search) return UIA_E_NOTSUPPORTED;
         if (val == nullptr) return E_INVALIDARG;
         // Mutate, then draw (onContentChanged refreshes and repaints), then
-        // notify — a SetValue from Inspect must not be a lie.
+        // notify — a SetValue from Inspect must not be a lie. A value that
+        // changes the query text is a query-changing edit like typing:
+        // the previous status sentence and any clear-all arm end (W8).
         const std::wstring value = val;
+        const std::wstring before(app_.moreMenuOpen ? app_.moreFilter.value()
+                                                    : app_.text.value());
         if (app_.moreMenuOpen) app_.moreFilter.assign(value);
         else app_.text.replace(value);
+        const std::wstring after(app_.moreMenuOpen ? app_.moreFilter.value()
+                                                   : app_.text.value());
+        if (popup::queryChangedByEdit(before, after)) clearStatus(app_);
         onContentChanged(app_);
         notifyAccessibleEvent(app_, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
         return S_OK;
@@ -3245,15 +3377,30 @@ private:
             *pcyHeight = static_cast<long>(std::lround(popup::searchRowHeightDip(render::textScaleFactor()) * scale));
             return true;
         case Node::Results: {
+            // Scroll-aware (W4): the container starts below any header
+            // drawn above the first visible row and spans the rows plus
+            // any mid-window headers — the same set height/draw reserve.
             const int shown = std::max(1, static_cast<int>(app::visibleRowCount(app_)));
-            const int headers = sectionHeaderCount(app_);
+            const int headersAll = sectionHeaderCount(app_);
+            int headersTop = 0;
+            if (app_.resultCount > 0) {
+                const SectionPlan plan = planSections(app_);
+                std::array<std::size_t, 2> firstRows{};
+                const std::size_t count = sectionFirstRows(plan, firstRows);
+                headersTop = static_cast<int>(popup::sectionHeadersAboveRow(
+                    std::span<const std::size_t>(firstRows.data(), count),
+                    app_.scrollOffset, 0));
+            }
+            const float band = popup::sectionHeaderHeightDip(render::textScaleFactor());
             const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) +
-                                 static_cast<float>(headers) * popup::sectionHeaderHeightDip(render::textScaleFactor());
+                                 static_cast<float>(headersTop) * band;
+            const float heightDip =
+                static_cast<float>(shown) * popup::resultRowHeightDip(render::textScaleFactor()) +
+                static_cast<float>(std::max(0, headersAll - headersTop)) * band;
             *pxLeft = origin.x;
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth = static_cast<long>(std::lround(listW * scale));
-            *pcyHeight = static_cast<long>(std::lround(
-                static_cast<float>(shown) * popup::resultRowHeightDip(render::textScaleFactor()) * scale));
+            *pcyHeight = static_cast<long>(std::lround(heightDip * scale));
             return true;
         }
         case Node::Row: {
@@ -3950,8 +4097,9 @@ void primeVisibleRowIcons(AppState& app) {
 
 // Command-bar cap clicks route through the same handlers the keys call:
 // 1 primary (Enter/Esc slot), 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo,
-// 6 Shift+Enter (copy only), 7 ghost Complete. Mouse-only paths refresh
-// explicitly (the keyboard paths rely on dispatchEditing's after-refresh).
+// 6 Shift+Enter (copy only), 7 ghost Complete, 8 clear-all Confirm.
+// Mouse-only paths refresh explicitly (the keyboard paths rely on
+// dispatchEditing's after-refresh).
 void activateCap(HWND hwnd, AppState& app, int cap) {
     switch (cap) {
     case 1:
@@ -4003,9 +4151,22 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         break;
     case 7:
         if (popup::tryAcceptGhost(app.text, app::ghostTitle(app))) {
+            // Accepting the ghost changes the query text: like every other
+            // query-changing edit (dispatchEditing), the previous status
+            // sentence and any clear-all arm end here (W8). The keyboard
+            // Right path reaches this via dispatchEditing's clear; the cap
+            // click bypasses it, so clear explicitly.
+            clearStatus(app);
             onContentChanged(app);
             notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
         }
+        break;
+    case 8:
+        // Confirm cap (W3): runs the shared clear-all handler; while armed
+        // at the unchanged count it executes, exactly like the second
+        // Ctrl+Shift+Delete press.
+        clearUnpinnedWithSentence(app);
+        onContentChanged(app);
         break;
     default:
         break;

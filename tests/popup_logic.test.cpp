@@ -23,9 +23,7 @@ using tapir::popup::menuRowPaddingDip;
 using tapir::popup::menuTopGapDip;
 using tapir::popup::pillHeightDip;
 using tapir::popup::pinGlyphHeightDip;
-using tapir::popup::rightCapWrapsToLine2;
 using tapir::popup::sectionHeaderHeightDip;
-using tapir::popup::wrappedRightLine2Begin;
 using tapir::popup::accessibleRowCount;
 using tapir::popup::commandBarHeightDip;
 using tapir::popup::detailsEntryIndex;
@@ -374,22 +372,6 @@ TEST_CASE("band heights scale with the text factor and are identical at 1.0") {
     }
 }
 
-TEST_CASE("wrapped bar anchors every right cap on line 1; left remainder flows to line 2") {
-    // V1: line 2 must never hold Actions alone — right caps anchor on
-    // line 1 and yielded left caps flow to line 2 instead.
-    using tapir::popup::BarCapText;
-    const std::array<BarCapText, 3> right{BarCapText{L"Enter", L" Paste"},
-                                          BarCapText{L"Shift+Enter", L" Copy"},
-                                          BarCapText{L"Ctrl+K", L" Actions"}};
-    REQUIRE_EQ(tapir::popup::wrappedRightLine2Begin(right), 3U);
-    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 0));
-    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 1));
-    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 2));
-    const std::array<BarCapText, 0> none{};
-    CHECK_EQ(tapir::popup::wrappedRightLine2Begin(none), 0U);
-    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(none, 0));
-}
-
 TEST_CASE("decideBarLayout yields left caps in rank order before touching the right segment") {
     using tapir::popup::BarCapText;
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
@@ -434,17 +416,19 @@ TEST_CASE("decideBarLayout ellipsizes the primary but never hides it or bare-ell
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(200.0f));
 }
 
-TEST_CASE("estimated status floor keeps the failure prefix and first word") {
+TEST_CASE("estimated status floor keeps the failure prefix, first word and remedy tail") {
     // 5.82 DIP/char at factor 1 (the documented status-tier estimate):
     // a failure floors at "✕ " + first word so an ellipsized sentence
-    // still carries the ✕ the renderer sniffs for its failure color,
-    // and any other sentence floors at its first word.
+    // still carries the ✕ the renderer sniffs for its failure color;
+    // a delete sentence additionally floors at its remedy tail
+    // " (Ctrl+Z to undo)" (17 chars) so the tail is protected before the
+    // Undo cap is the thing that disappears (W1).
     CHECK_EQ(tapir::popup::estimatedStatusFloorDip(
                  L"\u2715 Could not paste: the previous window went away", 1.0f),
              doctest::Approx(7.0f * 5.82f));
     CHECK_EQ(tapir::popup::estimatedStatusFloorDip(
                  L"Deleted \"x\" (Ctrl+Z to undo)", 1.0f),
-             doctest::Approx(7.0f * 5.82f));
+             doctest::Approx(24.0f * 5.82f)); // "Deleted" + " (Ctrl+Z to undo)"
     CHECK_EQ(tapir::popup::estimatedStatusFloorDip(
                  L"\u2715 Could not paste", 2.0f),
              doctest::Approx(14.0f * 5.82f));
@@ -457,6 +441,27 @@ TEST_CASE("estimated status floor keeps the failure prefix and first word") {
              L"Deleted");
     CHECK_EQ(tapir::popup::statusFloorPrefix(L"Copied"), L"Copied");
     CHECK(tapir::popup::statusFloorPrefix(L"").empty());
+    // The remedy tail: the trailing parenthetical, else the em-dash
+    // prescription, else nothing.
+    CHECK_EQ(tapir::popup::statusRemedyTail(L"Deleted \"x\" (Ctrl+Z to undo)"),
+             L" (Ctrl+Z to undo)");
+    CHECK_EQ(tapir::popup::statusRemedyTail(
+                 L"\u2715 Could not paste: clipboard locked \u2014 close its app, retry"),
+             L" \u2014 close its app, retry");
+    CHECK(tapir::popup::statusRemedyTail(L"Copied \"x\"").empty());
+    CHECK(tapir::popup::statusRemedyTail(L"").empty());
+    // Measured-floor text for the renderer: first word + tail, joined.
+    CHECK_EQ(tapir::popup::statusFloorText(L"Deleted \"x\" (Ctrl+Z to undo)"),
+             L"Deleted (Ctrl+Z to undo)");
+    CHECK_EQ(tapir::popup::statusFloorText(L"Copied"), L"Copied");
+    CHECK(tapir::popup::statusFloorText(L"").empty());
+    // The estimated floor is exactly the floor text's per-char estimate.
+    const std::wstring_view tailSentence =
+        L"\u2715 Could not paste: clipboard locked \u2014 close its app, retry";
+    CHECK_EQ(tapir::popup::estimatedStatusFloorDip(tailSentence, 1.0f),
+             doctest::Approx(static_cast<float>(
+                                 tapir::popup::statusFloorText(tailSentence).size()) *
+                             5.82f));
 }
 
 TEST_CASE("decideBarLayout wrapped mode anchors right caps and flows left caps to line 2") {
@@ -889,4 +894,218 @@ TEST_CASE("letterTileInitial picks the app name's first letter") {
     CHECK_EQ(tapir::popup::letterTileInitial(L"  notion"), L'N');
     CHECK_EQ(tapir::popup::letterTileInitial(L""), L'?');
     CHECK_EQ(tapir::popup::letterTileInitial(L"   "), L'?');
+}
+
+TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail on one line") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::wstring_view sentence =
+        L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
+    // The shared decision allocates the full sentence (tail intact):
+    // allocated >= the tail-aware floor and not ellipsized.
+    std::array<float, 3> leftW{};
+    for (std::size_t i = 0; i < left.size(); ++i)
+        leftW[i] = tapir::popup::estimatedCapBlockDip(left[i], 1.0f);
+    std::array<float, 2> rightW{};
+    for (std::size_t i = 0; i < right.size(); ++i)
+        rightW[i] = tapir::popup::estimatedCapBlockDip(right[i], 1.0f);
+    const float statusW = tapir::popup::estimatedStatusWidthDip(sentence, 1.0f);
+    const float floorW = tapir::popup::estimatedStatusFloorDip(sentence, 1.0f);
+    CHECK(floorW < statusW);
+    const BarLayoutDecision d = decideBarLayout(
+        680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), false, 16.0f, left, leftW,
+        right, rightW, statusW, floorW, true);
+    CHECK_FALSE(d.statusEllipsized);
+    CHECK_FALSE(d.primaryEllipsized);
+    CHECK_EQ(d.statusAllocatedDip, doctest::Approx(statusW));
+    CHECK(d.statusAllocatedDip >= floorW);
+    // The Undo cap yielded (Pin first, then Del already gave room, but at
+    // the margin-adjusted width the tail still fits whole).
+    CHECK(d.statusAllocatedDip >= statusW);
+}
+
+TEST_CASE("W1 triple state at 680 wraps with the tail protected or Undo on line 2") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
+    const std::array<BarCapText, 2> right{
+        BarCapText{L"Enter", L" Paste \"abcdefghijklmnopqrstuvwx\" (offscreen)"},
+        BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::wstring_view sentence =
+        L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
+    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
+    std::array<float, 3> leftW{};
+    for (std::size_t i = 0; i < left.size(); ++i)
+        leftW[i] = tapir::popup::estimatedCapBlockDip(left[i], 1.0f);
+    std::array<float, 2> rightW{};
+    for (std::size_t i = 0; i < right.size(); ++i)
+        rightW[i] = tapir::popup::estimatedCapBlockDip(right[i], 1.0f);
+    const float statusW = tapir::popup::estimatedStatusWidthDip(sentence, 1.0f);
+    const float floorW = tapir::popup::estimatedStatusFloorDip(sentence, 1.0f);
+    // Wrapped decision: the remedy tail is intact on line 1 (allocation
+    // covers the tail-aware floor, so the preview can shorten before the
+    // tail), or the Undo cap flowed to line 2 where it is still visible.
+    const BarLayoutDecision d = decideBarLayout(
+        680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), true, 16.0f, left, leftW,
+        right, rightW, statusW, floorW, true);
+    const bool tailProtectedOnLine1 = d.statusAllocatedDip >= floorW;
+    const bool undoVisibleOnLine2 = !d.leftShown[2]; // Undo yielded off line 1
+    const bool either = tailProtectedOnLine1 || undoVisibleOnLine2;
+    CHECK(either);
+    CHECK(d.statusAllocatedDip >= 0.0f);
+    CHECK(d.rightShown[0]); // primary never hidden
+}
+
+TEST_CASE("W1/W9 narrow widths never return negative allocations or hide the primary") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::wstring_view sentence =
+        L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
+    const float statusW = tapir::popup::estimatedStatusWidthDip(sentence, 1.0f);
+    const float floorW = tapir::popup::estimatedStatusFloorDip(sentence, 1.0f);
+    const std::array<BarCapText, 1> onlyLeft{BarCapText{L"Del", L" Delete", 2}};
+    const std::array<float, 1> onlyLeftW{80.0f};
+    // Extreme narrow: the decision grants the tail floor (never negative)
+    // and ellipsizes the primary instead of hiding it.
+    const BarLayoutDecision tiny = decideBarLayout(
+        120.0f, false, 16.0f, onlyLeft, onlyLeftW, right,
+        std::array<float, 2>{90.0f, 80.0f}, statusW, floorW, true);
+    CHECK(tiny.statusAllocatedDip >= 0.0f);
+    CHECK_EQ(tiny.statusAllocatedDip, doctest::Approx(floorW));
+    CHECK(tiny.statusEllipsized);
+    CHECK(tiny.primaryEllipsized);
+    CHECK(tiny.rightShown[0]);
+    // A nonsensical negative floor from a caller still cannot produce a
+    // negative allocation.
+    const BarLayoutDecision bogus = decideBarLayout(
+        200.0f, false, 16.0f, onlyLeft, onlyLeftW, right,
+        std::array<float, 2>{90.0f, 80.0f}, 100.0f, -50.0f, true);
+    CHECK(bogus.statusAllocatedDip >= 0.0f);
+    CHECK(left.size() == 3U);
+}
+
+TEST_CASE("W4 section-header planning is scroll-aware") {
+    using tapir::popup::sectionHeadersAboveRow;
+    using tapir::popup::visibleSectionHeaderCount;
+    using tapir::popup::visibleSectionHeaderRows;
+    const std::array<std::size_t, 1> recent{0};
+    const std::array<std::size_t, 2> two{0, 7};
+    std::array<std::size_t, 2> out{};
+    // Clipboard "Recent" scrolled off the top: nothing reserved or drawn.
+    CHECK_EQ(visibleSectionHeaderCount(recent, 3, 8), 0U);
+    CHECK_EQ(visibleSectionHeaderRows(recent, 3, 8, out), 0U);
+    // At the top both headers show, rebased identity.
+    CHECK_EQ(visibleSectionHeaderCount(two, 0, 8), 2U);
+    REQUIRE_EQ(visibleSectionHeaderRows(two, 0, 8, out), 2U);
+    CHECK_EQ(out[0], 0U);
+    CHECK_EQ(out[1], 7U);
+    // Scrolled past the first: it drops, the second rebases onto the window.
+    CHECK_EQ(visibleSectionHeaderCount(two, 3, 8), 1U);
+    REQUIRE_EQ(visibleSectionHeaderRows(two, 3, 8, out), 1U);
+    CHECK_EQ(out[0], 4U);
+    // Scrolled past both: none.
+    CHECK_EQ(visibleSectionHeaderCount(two, 8, 8), 0U);
+    // A header exactly at the window end is out; exactly at its start is in.
+    CHECK_EQ(visibleSectionHeaderCount(two, 0, 7), 1U);
+    CHECK_EQ(visibleSectionHeaderCount(two, 7, 8), 1U);
+    REQUIRE_EQ(visibleSectionHeaderRows(two, 7, 8, out), 1U);
+    CHECK_EQ(out[0], 0U);
+    // Empty window / empty plan.
+    CHECK_EQ(visibleSectionHeaderCount(two, 0, 0), 0U);
+    CHECK_EQ(visibleSectionHeaderCount(std::span<const std::size_t>{}, 0, 8), 0U);
+    // Output span truncation caps the written count.
+    std::array<std::size_t, 1> tinyOut{};
+    CHECK_EQ(visibleSectionHeaderRows(two, 0, 8, tinyOut), 1U);
+    // Headers above a visible row (UIA row rects): only in-view headers at
+    // or above the row count.
+    const std::array<std::size_t, 2> bestOther{0, 1};
+    CHECK_EQ(sectionHeadersAboveRow(bestOther, 0, 0), 1U);
+    CHECK_EQ(sectionHeadersAboveRow(bestOther, 0, 3), 2U);
+    CHECK_EQ(sectionHeadersAboveRow(bestOther, 1, 0), 1U); // "Best match" scrolled off
+    CHECK_EQ(sectionHeadersAboveRow(bestOther, 2, 0), 0U); // both scrolled off
+    CHECK_EQ(sectionHeadersAboveRow(recent, 3, 5), 0U);
+}
+
+TEST_CASE("W7 wrap safety margin scales with the text factor") {
+    CHECK_EQ(tapir::popup::wrapSafetyMarginDip(1.0f), doctest::Approx(10.0f));
+    CHECK_EQ(tapir::popup::wrapSafetyMarginDip(1.5f), doctest::Approx(15.0f));
+    CHECK_EQ(tapir::popup::wrapSafetyMarginDip(2.0f), doctest::Approx(20.0f));
+    CHECK_EQ(tapir::popup::wrapSafetyMarginDip(0.0f), doctest::Approx(0.0f));
+}
+
+TEST_CASE("W9 extreme-narrow clamps keep allocations non-negative") {
+    // Allocation clamped to the available gap, never below zero.
+    CHECK_EQ(tapir::popup::clampedAllocationDip(200.0f, 120.0f), doctest::Approx(120.0f));
+    CHECK_EQ(tapir::popup::clampedAllocationDip(50.0f, 120.0f), doctest::Approx(50.0f));
+    CHECK_EQ(tapir::popup::clampedAllocationDip(200.0f, -5.0f), doctest::Approx(0.0f));
+    CHECK_EQ(tapir::popup::clampedAllocationDip(-10.0f, 100.0f), doctest::Approx(0.0f));
+    // Ellipsized primary minimum: keycap (5 chars at 5.15 + 12 padding)
+    // + 6 gap + one ellipsis char at the label estimate (5.35), at 1.0.
+    CHECK_EQ(tapir::popup::ellipsizedPrimaryMinWidthDip(L"Enter", 1.0f),
+             doctest::Approx(5.0f * 5.15f + 12.0f + 6.0f + 5.35f));
+    CHECK(tapir::popup::ellipsizedPrimaryMinWidthDip(L"", 1.0f) >= 0.0f);
+    CHECK(tapir::popup::ellipsizedPrimaryMinWidthDip(L"Enter", 2.0f) >
+          tapir::popup::ellipsizedPrimaryMinWidthDip(L"Enter", 1.0f));
+    CHECK(tapir::popup::ellipsizedPrimaryMinWidthDip(L"Enter", 0.0f) >= 0.0f);
+}
+
+TEST_CASE("W10 glyph boxes scale with the text factor and are identical at 1.0") {
+    CHECK_EQ(tapir::popup::searchGlyphBoxDip(1.0f), 20.0f);
+    CHECK_EQ(tapir::popup::funnelGlyphBoxDip(1.0f), 20.0f);
+    CHECK_EQ(tapir::popup::headerTextOffsetDip(1.0f), 6.0f);
+    CHECK_EQ(tapir::popup::pinMarkerWidthDip(1.0f), 16.0f);
+    CHECK_EQ(tapir::popup::searchGlyphBoxDip(1.5f), 30.0f);
+    CHECK_EQ(tapir::popup::searchGlyphBoxDip(2.0f), 40.0f);
+    CHECK_EQ(tapir::popup::funnelGlyphBoxDip(1.5f), 30.0f);
+    CHECK_EQ(tapir::popup::headerTextOffsetDip(1.5f), 9.0f);
+    CHECK_EQ(tapir::popup::headerTextOffsetDip(2.0f), 12.0f);
+    CHECK_EQ(tapir::popup::pinMarkerWidthDip(1.5f), 24.0f);
+    CHECK_EQ(tapir::popup::pinMarkerWidthDip(2.0f), 32.0f);
+    // The pin marker layout consumes the scaled width: at factor 2 the
+    // marker is 32 DIP wide and the title stops 8 DIP before it.
+    const auto scaled = tapir::popup::pinMarkerLayout(680.0f, 68.0f, 2.0f);
+    CHECK_EQ(scaled.width, doctest::Approx(32.0f));
+    CHECK_EQ(scaled.left, doctest::Approx(680.0f - 16.0f - 32.0f));
+    CHECK_EQ(scaled.titleRight + 8.0f, doctest::Approx(scaled.left));
+}
+
+TEST_CASE("W2 single-line clipboard title reserves the timestamp width") {
+    // Timestamp estimate: label-tier chars at 5.35 DIP (factor 1).
+    CHECK_EQ(tapir::popup::estimatedTimestampWidthDip(L"2m ago", 1.0f),
+             doctest::Approx(6.0f * 5.35f));
+    CHECK_EQ(tapir::popup::estimatedTimestampWidthDip(L"2m ago", 2.0f),
+             doctest::Approx(12.0f * 5.35f));
+    CHECK_EQ(tapir::popup::estimatedTimestampWidthDip(L"", 1.0f), 0.0f);
+    // On the title line: title width gives up stamp + 8 DIP gap.
+    CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(500.0f, 60.0f, true),
+             doctest::Approx(432.0f));
+    // On the subtitle line (two-line row): the title is untouched.
+    CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(500.0f, 60.0f, false),
+             doctest::Approx(500.0f));
+    // No stamp: untouched; an over-wide stamp clamps at the 1 DIP minimum
+    // the renderer already enforces on row text widths.
+    CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(500.0f, 0.0f, true),
+             doctest::Approx(500.0f));
+    CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(500.0f, -10.0f, true),
+             doctest::Approx(500.0f));
+    CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(50.0f, 600.0f, true),
+             doctest::Approx(1.0f));
+}
+
+TEST_CASE("W3 clear-all confirm cap shows exactly while armed in the bar") {
+    CHECK(tapir::popup::clearAllConfirmCapShown(true, false, false));
+    CHECK_FALSE(tapir::popup::clearAllConfirmCapShown(false, false, false));
+    // No bar in Apps mode or under the open More menu.
+    CHECK_FALSE(tapir::popup::clearAllConfirmCapShown(true, true, false));
+    CHECK_FALSE(tapir::popup::clearAllConfirmCapShown(true, false, true));
 }

@@ -83,10 +83,13 @@ std::wstring countedSentence(const wchar_t* verb, std::size_t count, bool undoHi
 
 std::wstring deletedEntry(std::wstring_view preview) {
     if (preview.empty()) return L"Deleted clipboard item (Ctrl+Z to undo)";
-    // The undo tail is the remedy and must never be the part the bar clips
-    // away, so this sentence carries a shrunk preview budget (24 chars,
-    // the same cap the offscreen primary label uses): the whole sentence
-    // stays at 51 chars, well inside one line beside the other caps.
+    // The undo tail is the remedy, so this sentence carries a shrunk
+    // preview budget (24 chars, the same cap the offscreen primary label
+    // uses): at 51 chars it fits the ordinary delete bar at 680 DIP.
+    // That budget alone does not guarantee the tail under heavier load —
+    // the bar decision's floor (first word + remedy tail, see
+    // popup::estimatedStatusFloorDip) and the two-line wrap protect it
+    // there, not this length cap.
     return L"Deleted " + quotedPreview(preview, 24) + L" (Ctrl+Z to undo)";
 }
 
