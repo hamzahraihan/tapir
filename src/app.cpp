@@ -77,6 +77,15 @@ void app::refreshResults(AppState& app) {
     app.rankedAppsMode = false;
     ++app.resultsRevision;
 
+    // Y7.10: remember the selected entry's identity (its clipboard index)
+    // across the re-rank so the selection can follow the same entry to
+    // its new position (a capture usually moves entries down one slot).
+    const bool hadSelection = app.resultCount > 0 &&
+                              app.selected < app.resultCount &&
+                              app.selected < app.results.size();
+    const std::size_t previousEntryIndex =
+        hadSelection ? app.results[app.selected].index : 0;
+
     app.resultCount = 0;
     app.selected = 0;
     app.scrollOffset = 0;
@@ -84,6 +93,15 @@ void app::refreshResults(AppState& app) {
     if (app.clipboard == nullptr) return;
     app.rankedClipboardRevision = app.clipboardRevision;
     app.resultCount = app.clipboard->Rank(app.rankedFoldedQuery, app.results);
+    if (hadSelection && app.resultCount > 0) {
+        std::array<std::size_t, kMaxResults> entryIndices{};
+        const std::size_t rows =
+            std::min(app.resultCount, entryIndices.size());
+        for (std::size_t i = 0; i < rows; ++i) entryIndices[i] = app.results[i].index;
+        app.selected = popup::selectionFollowingCapture(
+            std::span<const std::size_t>(entryIndices.data(), rows), true,
+            previousEntryIndex);
+    }
     clampSelection(app);
 }
 

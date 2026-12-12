@@ -526,30 +526,30 @@ TEST_CASE("X1 capture refresh clears stale undo promises and re-arms with a fres
           CaptureStatusAction::Keep);
     // Armed: a changed count re-arms, zero disarms, unchanged keeps.
     CHECK(tapir::popup::captureStatusAction(
-              true, 3, 4, L"Press Ctrl+Shift+Delete again to delete 3 unpinned items",
+              true, 3, 4, L"Press again to delete 3 unpinned items",
               false) == CaptureStatusAction::RearmClearAll);
     CHECK(tapir::popup::captureStatusAction(
-              true, 3, 0, L"Press Ctrl+Shift+Delete again to delete 3 unpinned items",
+              true, 3, 0, L"Press again to delete 3 unpinned items",
               false) == CaptureStatusAction::DisarmClearAll);
     CHECK(tapir::popup::captureStatusAction(
-              true, 3, 3, L"Press Ctrl+Shift+Delete again to delete 3 unpinned items",
+              true, 3, 3, L"Press again to delete 3 unpinned items",
               false) == CaptureStatusAction::Keep);
 }
 
 TEST_CASE("X3 arm sentence floor protects through the count token") {
     const std::wstring_view arm =
-        L"Press Ctrl+Shift+Delete again to delete 12k+ unpinned items";
+        L"Press again to delete 12k+ unpinned items";
     CHECK_EQ(tapir::popup::statusFloorPrefix(arm),
-             L"Press Ctrl+Shift+Delete again to delete 12k+");
+             L"Press again to delete 12k+");
     CHECK_EQ(tapir::popup::statusFloorText(arm),
-             L"Press Ctrl+Shift+Delete again to delete 12k+");
+             L"Press again to delete 12k+");
     CHECK_EQ(tapir::popup::estimatedStatusFloorDip(arm, 1.0f),
              doctest::Approx(static_cast<float>(
                                  tapir::popup::statusFloorText(arm).size()) *
                              5.82f));
     CHECK_EQ(tapir::popup::statusFloorPrefix(
-                 L"Press Ctrl+Shift+Delete again to delete 1 unpinned item"),
-             L"Press Ctrl+Shift+Delete again to delete 1");
+                 L"Press again to delete 1 unpinned item"),
+             L"Press again to delete 1");
     // Ordinary sentences still floor at the first word (+ tail).
     CHECK_EQ(tapir::popup::statusFloorPrefix(L"Deleted \"x\" (Ctrl+Z to undo)"),
              L"Deleted");
@@ -786,12 +786,13 @@ TEST_CASE("undo hint shows exactly while a snapshot exists") {
     CHECK_FALSE(showUndoHint(false));
 }
 
-TEST_CASE("wrap estimator: ordinary delete fits one line at 680") {
+TEST_CASE("wrap estimator: ordinary delete wraps on left-cap yield at 680 (Y2)") {
     using tapir::popup::BarCapText;
     // Exact post-delete bar: Del/Pin/Undo caps, the 51-char delete
     // sentence, Enter Paste + Ctrl+K Actions. Measured truth overflows
-    // by ~67 DIP with every cap, but the renderer's precedence drops Pin
-    // (then it fits), so the estimator must not wrap.
+    // by ~67 DIP with every cap, and the renderer's precedence drops Pin
+    // (then the sentence fits whole) — under wrap-on-yield (Y2) the bar
+    // wraps so Pin flows to line 2 instead of vanishing unwrapped.
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
                                          BarCapText{L"Ctrl+P", L" Pin", 1},
                                          BarCapText{L"Ctrl+Z", L" Undo", 3}};
@@ -800,14 +801,11 @@ TEST_CASE("wrap estimator: ordinary delete fits one line at 680") {
     const std::wstring_view sentence =
         L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
     REQUIRE(sentence.size() == 51);
-    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
-    // The unified decision now models the renderer's full yield chain
-    // (Pin, Del, Undo, Complete) before wrapping: at 600/560 the left caps
-    // yield in rank order and the sentence + right segment still fit one
-    // line, so no wrap — only a right-segment sacrifice or an ellipsized
-    // primary/status wraps (see the triple-state case).
-    CHECK_FALSE(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
-    CHECK_FALSE(commandBarWraps(560.0f, 1.0f, false, false, left, right, sentence));
+    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
+    // At 600/560 the left caps yield in rank order (Pin, Del, Undo,
+    // Complete): any yield wraps under Y2.
+    CHECK(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
+    CHECK(commandBarWraps(560.0f, 1.0f, false, false, left, right, sentence));
 }
 
 TEST_CASE("wrap estimator: triple state wraps at 680") {
@@ -833,9 +831,10 @@ TEST_CASE("command bar wraps only when caps plus status exceed the list width") 
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     // Ordinary clipboard bar at 680 DIP fits on one line.
     CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, L""));
-    // With the delete sentence it fits after Pin yields (renderer precedence).
-    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right,
-                                L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
+    // With the delete sentence it wraps on Pin's yield (Y2 wrap-on-yield;
+    // the sentence itself fits whole on line 1 after the yield).
+    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+                          L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
     // No status and modest caps never wrap.
     const std::array<BarCapText, 1> oneRight{BarCapText{L"Enter", L" Open"}};
     CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, {}, oneRight, L""));
@@ -963,7 +962,7 @@ TEST_CASE("letterTileInitial picks the app name's first letter") {
     CHECK_EQ(tapir::popup::letterTileInitial(L"   "), L'?');
 }
 
-TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail on one line") {
+TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail whole (Y2 wrap-on-yield)") {
     using tapir::popup::BarCapText;
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
                                          BarCapText{L"Ctrl+P", L" Pin", 1},
@@ -972,7 +971,9 @@ TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail on one line") {
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     const std::wstring_view sentence =
         L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
-    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
+    // Y2: the bar wraps on Pin's yield; the sentence stays whole on
+    // line 1 (tail intact), and Pin flows to line 2.
+    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
     // The shared decision allocates the full sentence (tail intact):
     // allocated >= the tail-aware floor and not ellipsized.
     std::array<float, 3> leftW{};
@@ -991,8 +992,10 @@ TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail on one line") {
     CHECK_FALSE(d.primaryEllipsized);
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(statusW));
     CHECK(d.statusAllocatedDip >= floorW);
-    // The Undo cap yielded (Pin first, then Del already gave room, but at
-    // the margin-adjusted width the tail still fits whole).
+    // Pin yielded (rank 1 first) at the margin-adjusted width, but the
+    // tail still fits whole on line 1.
+    CHECK(d.leftCapYielded);
+    CHECK_FALSE(d.leftShown[1]); // Pin off line 1 (flows to line 2 wrapped)
     CHECK(d.statusAllocatedDip >= statusW);
 }
 
@@ -1165,6 +1168,134 @@ TEST_CASE("W2 single-line clipboard title reserves the timestamp width") {
              doctest::Approx(500.0f));
     CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(50.0f, 600.0f, true),
              doctest::Approx(1.0f));
+}
+
+TEST_CASE("Y1 untailed status fit backs off to a word boundary") {
+    // The untailed fit (armed prompt has no remedy tail) uses the same
+    // word-boundary helper as the tailed head: no bare mid-word stub
+    // where a boundary exists in the fitted run.
+    const std::wstring_view armed = L"Press again to delete 12 unpinned items";
+    const std::size_t fit = armed.find(L"unpinned") + 3; // mid-word
+    CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(armed, fit),
+             armed.find(L" ", armed.find(L"12")));
+    // Single long word: fitChars fallback unchanged.
+    CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(L"abcdefghij", 4), 4U);
+}
+
+TEST_CASE("Y2 wrap-on-yield: a yielded left cap wraps the bar") {
+    using tapir::popup::BarCapText;
+    // Ordinary delete bar at 680: Pin yields before the sentence fits,
+    // so the bar wraps (yielded caps flow to line 2) instead of hiding
+    // every left cap unwrapped on one line.
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+                          L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
+}
+
+TEST_CASE("Y7.12 undo promise is end-anchored, not a mid-string mention") {
+    using tapir::popup::CaptureStatusAction;
+    // Real undo sentences end with the tail (producers append it last).
+    CHECK(tapir::popup::statusPromisesUndo(L"Deleted \"x\" (Ctrl+Z to undo)"));
+    CHECK(tapir::popup::statusPromisesUndo(
+        L"Deleted 3 clipboard items (Ctrl+Z to undo)"));
+    // A quoted preview mentioning the literal tail mid-string is not a
+    // promise the sentence itself makes.
+    CHECK_FALSE(tapir::popup::statusPromisesUndo(
+        L"Copied \"notes (Ctrl+Z to undo) draft\""));
+    CHECK(tapir::popup::captureStatusAction(
+              false, 0, 4, L"Copied \"notes (Ctrl+Z to undo) draft\"", false) ==
+          CaptureStatusAction::Keep);
+}
+
+TEST_CASE("Y3 countLeadingLaunched counts the absolute launched prefix") {
+    // Absolute results from index 0: the boundary is invariant under
+    // scroll (the caller passes the full list, never a scrolled window).
+    const std::array<std::uint32_t, 6> counts{5, 3, 2, 0, 4, 1};
+    CHECK_EQ(tapir::popup::countLeadingLaunched(counts), 3U);
+    CHECK_EQ(tapir::popup::countLeadingLaunched(
+                 std::span<const std::uint32_t>{counts.data(), 0}), 0U);
+    const std::array<std::uint32_t, 2> none{0, 7};
+    CHECK_EQ(tapir::popup::countLeadingLaunched(none), 0U);
+    const std::array<std::uint32_t, 2> all{1, 9};
+    CHECK_EQ(tapir::popup::countLeadingLaunched(all), 2U);
+}
+
+TEST_CASE("Y4 AT point bands: pane, right bound, empty state, search") {
+    using tapir::popup::AtPointBands;
+    using tapir::popup::AtPointTarget;
+    const AtPointBands pane{500.0f, 200.0f, 400.0f, 280.0f, 62.0f,
+                            true, true, false, false};
+    // Pane point maps to the selected row even with no visibility input
+    // (an offscreen selection still shows in the pane by design).
+    CHECK(tapir::popup::atPointTarget(pane) == AtPointTarget::PaneSelectedRow);
+    // Outside the window on the right -> Root, never the pane/row.
+    AtPointBands outside = pane;
+    outside.xDip = 680.0f; // == list+pane
+    CHECK(tapir::popup::atPointTarget(outside) == AtPointTarget::Root);
+    outside.xDip = -1.0f;
+    CHECK(tapir::popup::atPointTarget(outside) == AtPointTarget::Root);
+    // Empty state: the label point (inside the 1-row Results rect) -> Root.
+    AtPointBands empty = pane;
+    empty.emptyState = true;
+    empty.xDip = 100.0f;
+    CHECK(tapir::popup::atPointTarget(empty) == AtPointTarget::Root);
+    // Menu open: no pane mapping (menu-closed details mapping only).
+    AtPointBands menu = pane;
+    menu.menuOpen = true;
+    CHECK(tapir::popup::atPointTarget(menu) == AtPointTarget::Other);
+    // Search band inside the list width -> Search (W6 preserved).
+    AtPointBands search = pane;
+    search.xDip = 100.0f;
+    search.yDip = 10.0f;
+    CHECK(tapir::popup::atPointTarget(search) == AtPointTarget::Search);
+    // Command-bar band inside the list -> Other (caller -> Root, W6).
+    AtPointBands bar = pane;
+    bar.xDip = 100.0f;
+    bar.yDip = 600.0f;
+    CHECK(tapir::popup::atPointTarget(bar) == AtPointTarget::Other);
+    // No selection: pane point is not a selected-row hit.
+    AtPointBands nosel = pane;
+    nosel.hasSelection = false;
+    CHECK(tapir::popup::atPointTarget(nosel) == AtPointTarget::Other);
+}
+
+TEST_CASE("Y5 details scroll clamp bounds the stored offset") {
+    CHECK_EQ(tapir::popup::clampedDetailsScrollDip(120.0f, 80.0f),
+             doctest::Approx(80.0f));
+    CHECK_EQ(tapir::popup::clampedDetailsScrollDip(40.0f, 80.0f),
+             doctest::Approx(40.0f));
+    CHECK_EQ(tapir::popup::clampedDetailsScrollDip(-5.0f, 80.0f),
+             doctest::Approx(0.0f));
+    CHECK_EQ(tapir::popup::clampedDetailsScrollDip(10.0f, 0.0f),
+             doctest::Approx(0.0f));
+    CHECK_EQ(tapir::popup::clampedDetailsScrollDip(10.0f, -3.0f),
+             doctest::Approx(0.0f));
+}
+
+TEST_CASE("Y7.5 whitespace-only text has no visible chars") {
+    CHECK(tapir::popup::isWhitespaceOnlyText(L""));
+    CHECK(tapir::popup::isWhitespaceOnlyText(L"  \t\r\n "));
+    CHECK_FALSE(tapir::popup::isWhitespaceOnlyText(L" x "));
+    CHECK_FALSE(tapir::popup::isWhitespaceOnlyText(L"a"));
+}
+
+TEST_CASE("Y7.10 selection follows the same entry across a capture") {
+    using tapir::popup::selectionFollowingCapture;
+    const std::array<std::size_t, 3> before{10, 11, 12};
+    // Capture moved entry 12 to the top in the new ranking.
+    const std::array<std::size_t, 4> after{12, 10, 11, 13};
+    CHECK_EQ(selectionFollowingCapture(after, true, 12), 0U);
+    CHECK_EQ(selectionFollowingCapture(after, true, 11), 2U);
+    // Entry gone (evicted/filtered): fall back to the top.
+    CHECK_EQ(selectionFollowingCapture(after, true, 99), 0U);
+    // No prior selection: top.
+    CHECK_EQ(selectionFollowingCapture(after, false, 11), 0U);
+    CHECK_EQ(selectionFollowingCapture(std::span<const std::size_t>{}, true, 11), 0U);
+    (void)before;
 }
 
 TEST_CASE("W3 clear-all confirm cap shows exactly while armed in the bar") {

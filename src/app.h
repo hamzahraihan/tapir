@@ -109,6 +109,9 @@ struct AppState {
     std::size_t scrollOffset = 0;
     int hoveredRow = -1;
     float detailsScrollDip = 0;
+    // Y5: measured maximum details-pane scroll (DIP) from the last draw;
+    // the wheel handler clamps the stored offset to it.
+    float detailsMaxScrollDip = 0;
     const clipboard::Entry* detailsEntry = nullptr;
     std::wstring rankedQuery;
     // Pre-folded copy of rankedQuery, updated alongside it. Reused buffer;

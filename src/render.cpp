@@ -157,6 +157,8 @@ struct Painter::Impl {
     };
     std::array<CapHit, 8> caps{};
     std::size_t capCount = 0;
+    // Y5: measured max details scroll (DIP) from the most recent pane draw.
+    float detailsMaxScrollDip = 0.0f;
 };
 
 namespace {
@@ -510,6 +512,9 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                              ? 8.0f * scale : 0.0f);
 
     float textW = width - textX - slotW - 12.0f * scale;
+    // Y7.8: clear last draw's pill rects BEFORE the early return below,
+    // so a too-narrow frame cannot leave stale pills clickable.
+    p.modePillCount = 0;
     if (textW <= 0.0f || width <= 0.0f || height <= 0.0f) return;
 
     if (view.glyph != 0) {
@@ -615,6 +620,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
 }
 
+// fitToWidth is defined below with the command bar; drawHighlightedTitle's
+// mode-0 segments (Y7.11) already need its word-boundary fit.
+std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view text,
+                        float maxW, float h, bool wordBoundary);
+
 float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
                             float maxW, float h, bool highContrast) {
     float used = 0.0f;
@@ -663,7 +673,19 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
             used += drawSegmentCustom(p, format, brush, fitted, x + used, y,
                                        remaining, h, false);
         } else {
-            used += drawSegment(p, id, brush, part, x + used, y, remaining, h);
+            // Y7.11: a mode-0 segment that does not fit ellipsizes at a
+            // word boundary instead of hard-clipping mid-word (matched-gap
+            // segments before a highlighted char, plain title tails).
+            // Link/Path (mode 1) and Text/Code tail (mode 2) unchanged.
+            IDWriteTextFormat* format = formatFor(p, id);
+            if (format == nullptr ||
+                textWidthCustom(p, format, part, 10000.0f, h) <= remaining) {
+                used += drawSegment(p, id, brush, part, x + used, y, remaining, h);
+            } else {
+                const std::wstring fitted = fitToWidth(p, format, part, remaining,
+                                                       h, true);
+                used += drawSegment(p, id, brush, fitted, x + used, y, remaining, h);
+            }
         }
     };
     // viaAlias sets matchedCount to 0, so alias matches draw a plain title.
@@ -895,6 +917,8 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
 
 void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float width,
                       float height, float scale) {
+    // Y5: reset per draw; set from the measured metrics below.
+    p.detailsMaxScrollDip = 0.0f;
     if (width <= 0.0f || height <= 0.0f) return;
 
     p.target->FillRectangle(D2D1::RectF(x, y, x + width, y + height),
@@ -906,9 +930,13 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
     const float contentW = width - 2.0f * pad;
     const bool hasFooter = !view.footerType.empty() || !view.footerCharCount.empty() ||
                            !view.footerCopied.empty();
-    // Narrow panes stack the footer on two lines instead of silently
-    // truncating three equal thirds.
-    const bool footerStacked = hasFooter && contentW < 300.0f * scale;
+    // Y7.7: the footer always stacks on two lines. The old three-thirds
+    // row was dead code: the pane is a fixed 280 DIP (details_layout
+    // kWidthDip), so contentW is 248 DIP at factor 1 and never reaches a
+    // 300 DIP thirds threshold. ui-spec makes no thirds promise for the
+    // details footer (its Details pane line describes only showing the
+    // full text and wheel scrolling), so the dead branch is removed.
+    const bool footerStacked = hasFooter;
     // Footer band and boxes scale with the text tier (V3): bands 24/44
     // DIP and the 18 DIP box at factor 1.0, via the shared popup helpers.
     const float footerH =
@@ -952,8 +980,13 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                 float scroll = view.scrollDip * scale;
                 if (SUCCEEDED(cached->layout->GetMetrics(&metrics))) {
                     hasMetrics = true;
-                    scroll = std::clamp(scroll, 0.0f,
-                                         std::max(0.0f, metrics.height - textH));
+                    const float maxScrollPx =
+                        std::max(0.0f, metrics.height - textH);
+                    scroll = std::clamp(scroll, 0.0f, maxScrollPx);
+                    // Y5: publish the same maximum (in DIP) the display
+                    // clamp derives, so the stored offset can be clamped.
+                    p.detailsMaxScrollDip =
+                        scale > 0.0f ? maxScrollPx / scale : 0.0f;
                 }
                 p.target->DrawTextLayout(D2D1::Point2F(contentX, textY - scroll),
                                           cached->layout.Get(), p.foreground.Get(),
@@ -968,35 +1001,21 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
     p.target->PopAxisAlignedClip();
 
     if (hasFooter) {
-        if (footerStacked) {
-            const float footerTop = y + height - pad - footerH;
-            p.target->FillRectangle(D2D1::RectF(contentX, footerTop,
-                                                 contentX + contentW,
-                                                 footerTop + scale),
-                                     p.separator.Get());
-            const float line1Y = footerTop + scaledTextBoxDip(4.0f, p.textScale) * scale;
-            const float line2Y = footerTop + scaledTextBoxDip(24.0f, p.textScale) * scale;
-            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
-                         contentX, line1Y, contentW * 0.45f, footerBoxH);
-            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
-                         contentX + contentW * 0.55f, line1Y, contentW * 0.45f,
-                         footerBoxH);
-            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
-                         view.footerCharCount, contentX, line2Y, contentW, footerBoxH);
-        } else {
-            const float footerY = y + height - pad - footerBoxH;
-            p.target->FillRectangle(D2D1::RectF(contentX, footerY - 4.0f * scale,
-                                                 contentX + contentW,
-                                                 footerY - 3.0f * scale),
-                                     p.separator.Get());
-            const float third = contentW / 3.0f;
-            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
-                         contentX, footerY, third, footerBoxH);
-            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCharCount,
-                         contentX + third, footerY, third, footerBoxH);
-            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
-                         contentX + 2.0f * third, footerY, third, footerBoxH);
-        }
+        // Stacked footer (Y7.7: no thirds row — see footerStacked above).
+        const float footerTop = y + height - pad - footerH;
+        p.target->FillRectangle(D2D1::RectF(contentX, footerTop,
+                                             contentX + contentW,
+                                             footerTop + scale),
+                                p.separator.Get());
+        const float line1Y = footerTop + scaledTextBoxDip(4.0f, p.textScale) * scale;
+        const float line2Y = footerTop + scaledTextBoxDip(24.0f, p.textScale) * scale;
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
+                     contentX, line1Y, contentW * 0.45f, footerBoxH);
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
+                     contentX + contentW * 0.55f, line1Y, contentW * 0.45f,
+                     footerBoxH);
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
+                     view.footerCharCount, contentX, line2Y, contentW, footerBoxH);
     }
 
     // Track + thumb only when the content actually overflows the pane.
@@ -1378,8 +1397,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                     }
                 }
                 if (!haveShown && available >= ellipsisW) {
+                    // Y1: the untailed fit word-bounds too (the armed
+                    // prompt has no remedy tail) — no bare mid-word stub
+                    // where a boundary exists in the fitted run.
                     shown = fitToWidth(p, p.statusFormat.Get(), status,
-                                       available, singleH);
+                                       available, singleH, true);
                     haveShown = true;
                 }
             }
@@ -1480,6 +1502,10 @@ int Painter::drawnCapLine(int kind) const {
     if (!impl_ || !impl_->barDrawnValid) return -1;
     if (kind < 1 || kind > 8) return 0;
     return impl_->drawnCapLine[static_cast<std::size_t>(kind)];
+}
+
+float Painter::detailsMaxScrollDip() const {
+    return impl_ != nullptr ? impl_->detailsMaxScrollDip : 0.0f;
 }
 
 void Painter::setTarget(ComPtr<ID2D1RenderTarget> target) {

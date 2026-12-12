@@ -58,9 +58,12 @@ std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view nam
 // Actions that used to be silent, now one short sentence each through the
 // same status line: Shift+Enter has no Apps-mode action, a pin was refused
 // because the pinned-size budget (ADR-0005) is full, a clipboard write was
-// refused, and Ctrl+Z had no deletion to undo. Every failure sentence
-// states the cause and appends the next action after an em dash, kept
-// within the one line the command bar can show. `nothingSelected` covers a
+// refused, and Ctrl+Z had no deletion to undo. Failure sentences that
+// state a cause append the next action after an em dash, kept within the
+// one line the command bar can show; the did-nothing / unavailable-in-mode
+// family (`Nothing…`, `Ctrl+P/Ctrl+Z/Shift+Enter is unavailable…`,
+// `No action matches the filter`) deliberately carries NO em-dash
+// prescription — there is no next action to prescribe. `nothingSelected` covers a
 // menu action invoked with no row selected.
 std::wstring shiftEnterUnavailableOnApps();
 std::wstring pinSizeLimitReached();

@@ -201,8 +201,12 @@ std::wstring clearUnpinnedFailure() {
 }
 
 std::wstring clearAllArmSentence(std::size_t unpinnedCount) {
-    return L"Press Ctrl+Shift+Delete again to delete " +
-           abbreviatedCount(unpinnedCount) +
+    // Y1: shortened — the repeated chord ("Ctrl+Shift+Delete") is dropped
+    // (the keypress that armed and the confirm cap already name it), so
+    // the sentence fits beside the count-carrying confirm cap at 680 DIP
+    // instead of ellipsising mid-word. The count token is unchanged and
+    // stays protected by the status floor (popup_logic.cpp).
+    return L"Press again to delete " + abbreviatedCount(unpinnedCount) +
            (unpinnedCount == 1 ? L" unpinned item" : L" unpinned items");
 }
 

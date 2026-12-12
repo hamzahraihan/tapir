@@ -561,6 +561,30 @@ TEST_CASE("clipboard: drive and UNC paths classify as Path") {
   CHECK(Classify(L"\\\\server\\share\\folder") == ClipboardKind::Path);
 }
 
+TEST_CASE("clipboard Y6: prose mentioning code keywords is not Code") {
+  // Bare keyword presence anywhere no longer suffices: line-start keyword
+  // with a syntax signal, or strong syntax density, is required.
+  CHECK(Classify(L"select the return class, then press enter") == ClipboardKind::Text);
+  CHECK(Classify(L"please return the selected item") == ClipboardKind::Text);
+  CHECK(Classify(L"select a file and press return") == ClipboardKind::Text);
+  CHECK(Classify(L"just some ordinary text") == ClipboardKind::Text);
+  // Real-code fixtures stay Code.
+  CHECK(Classify(L"const int answer = 42;") == ClipboardKind::Code);
+  CHECK(Classify(L"function hello() { return 1; }") == ClipboardKind::Code);
+  CHECK(Classify(L"#include <vector>") == ClipboardKind::Code);
+  CHECK(Classify(L"{\"a\": 1}") == ClipboardKind::Code);
+}
+
+TEST_CASE("clipboard Y7.9: relative paths classify as Path without stealing prose") {
+  CHECK(Classify(L"src\\main.cpp") == ClipboardKind::Path);
+  CHECK(Classify(L"docs/ui-spec.md") == ClipboardKind::Path);
+  CHECK(Classify(L".\\build\\out.exe") == ClipboardKind::Path);
+  CHECK(Classify(L"../readme.md") == ClipboardKind::Path);
+  CHECK(Classify(L"and/or") == ClipboardKind::Text);
+  CHECK(Classify(L"just some ordinary text") == ClipboardKind::Text);
+  CHECK(Classify(L"curl https://example.com") == ClipboardKind::Text);
+}
+
 TEST_CASE("clipboard: ordinary text classifies as Text and never as Image") {
   CHECK(Classify(L"just some notes about the meeting") == ClipboardKind::Text);
   CHECK(Classify(L"hello world") == ClipboardKind::Text);

@@ -188,16 +188,18 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
 
 TEST_CASE("the clear-all arm sentence is a plain prompt naming the live count") {
     // No ✕: an arm prompt is neither a failure nor a success.
+    // Y1: the chord is not repeated in the sentence (the confirm cap and
+    // the keypress itself already named it); the count stays protected.
     CHECK(clearAllArmSentence(1) ==
-          L"Press Ctrl+Shift+Delete again to delete 1 unpinned item");
+          L"Press again to delete 1 unpinned item");
     CHECK(clearAllArmSentence(2) ==
-          L"Press Ctrl+Shift+Delete again to delete 2 unpinned items");
+          L"Press again to delete 2 unpinned items");
     CHECK(clearAllArmSentence(500) ==
-          L"Press Ctrl+Shift+Delete again to delete 500 unpinned items");
+          L"Press again to delete 500 unpinned items");
     CHECK(clearAllArmSentence(500).size() <= 62);
     // Large counts abbreviate so the sentence stays inside the budget.
     CHECK(clearAllArmSentence(12345) ==
-          L"Press Ctrl+Shift+Delete again to delete 12k+ unpinned items");
+          L"Press again to delete 12k+ unpinned items");
     CHECK(clearAllArmSentence(12345).size() <= 62);
     CHECK(clearAllArmSentence(9999).size() <= 62);
     CHECK(clearAllArmSentence(9999).find(L"9999") != std::wstring::npos);

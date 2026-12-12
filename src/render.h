@@ -207,6 +207,11 @@ public:
     // measured drawn set (previous frame, ≤1 frame lag) instead of
     // re-estimating widths.
     int drawnCapLine(int kind) const;
+    // Y5: measured maximum details-pane scroll offset (DIP) from the most
+    // recent draw (0 when the pane was hidden or its text fits). The
+    // window clamps the stored wheel offset to it so wheel-up responds
+    // immediately instead of traversing stored overshoot.
+    float detailsMaxScrollDip() const;
     void setTarget(Microsoft::WRL::ComPtr<ID2D1RenderTarget> target);
     void applySettings(const Settings& settings);
     void clearTextCache() noexcept;

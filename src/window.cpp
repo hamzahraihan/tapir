@@ -264,6 +264,25 @@ bool detailsShown(const AppState& app) noexcept {
     return !app.appsMode && app.detailsOpen && app.selected < app.resultCount;
 }
 
+// Y7.3: the entry the details pane shows. Normally the selected entry
+// (even when wheel-scrolled offscreen, by design); while the selection
+// is offscreen and the mouse hovers a visible row, the pane follows the
+// inspected (hovered) row — the outlined hover row and the pane entry
+// are then the same entry, without stealing the selection (spec 4.5).
+int detailsDisplayIndex(const AppState& app) noexcept {
+    if (app.hoveredRow >= 0 && app.selected < app.resultCount &&
+        popup::selectionOffscreen(app.selected, app.scrollOffset,
+                                  app::visibleRowCount(app),
+                                  app.resultCount)) {
+        const std::size_t absoluteHover =
+            app.scrollOffset + static_cast<std::size_t>(app.hoveredRow);
+        const int hoverIndex =
+            popup::detailsEntryIndex(absoluteHover, app.resultCount);
+        if (hoverIndex >= 0) return hoverIndex;
+    }
+    return popup::detailsEntryIndex(app.selected, app.resultCount);
+}
+
 details_layout::Widths popupWidths(const AppState& app) noexcept {
     const bool show = detailsShown(app);
     return details_layout::partition(
@@ -330,14 +349,16 @@ struct SectionPlan {
     std::size_t count = 0;
 };
 
-std::size_t launchedRowCount(const AppState& app, std::size_t visible) {
+// Y3: leading launched run over the ABSOLUTE results from index 0
+// (app.results[i] directly, never the scroll-aware resultAtRow window),
+// so the Frequent boundary is invariant under scroll.
+std::size_t launchedRowCount(const AppState& app) {
     std::array<std::uint32_t, kMaxResults> launchCounts{};
-    const std::size_t rows = std::min(visible, launchCounts.size());
+    const std::size_t rows = std::min(app.resultCount, launchCounts.size());
     for (std::size_t i = 0; i < rows; ++i) {
-        const fuzzy::Result* result = app::resultAtRow(app, i);
-        launchCounts[i] = result != nullptr ? result->launchCount : 0;
+        launchCounts[i] = app.results[i].launchCount;
     }
-    return popup::frequentRowCount(
+    return popup::countLeadingLaunched(
         std::span<const std::uint32_t>(launchCounts.data(), rows));
 }
 
@@ -367,11 +388,22 @@ SectionPlan planSections(const AppState& app) {
     // Empty query: the ranking already puts apps with persisted launch counts
     // first, so they form the leading rows and get their own Frequent group.
     // It is ranked by launch count, not by a timestamp, so it is not "Recent".
-    const std::size_t launched = launchedRowCount(app, visible);
+    // Y3: `launched` is the absolute boundary (from index 0); section
+    // rowCounts are the overlap of each absolute range with the drawn
+    // window [scrollOffset, scrollOffset+visible), and firstRows stay
+    // absolute for the scroll-aware header helpers (height/hit/UIA).
+    const std::size_t launched = launchedRowCount(app);
     if (launched > 0) {
-        plan.sections[plan.count++] = {L"Frequent", 0, launched};
-        if (visible > launched) {
-            plan.sections[plan.count++] = {L"All apps", launched, visible - launched};
+        const std::size_t windowEnd = app.scrollOffset + visible;
+        const auto overlap = [&](std::size_t begin, std::size_t end) {
+            const std::size_t lo = std::max(begin, app.scrollOffset);
+            const std::size_t hi = std::min(end, windowEnd);
+            return hi > lo ? hi - lo : std::size_t{0};
+        };
+        plan.sections[plan.count++] = {L"Frequent", 0, overlap(0, launched)};
+        if (launched < app.resultCount) {
+            plan.sections[plan.count++] = {L"All apps", launched,
+                                           overlap(launched, app.resultCount)};
         }
         return plan;
     }
@@ -861,7 +893,7 @@ std::wstring detailsSummaryText(const AppState& app) {
     if (app.moreMenuOpen) return {};
     if (app.appsMode || app.clipboard == nullptr) return {};
     if (popupWidths(app).paneDip <= 0) return {};
-    const int index = popup::detailsEntryIndex(app.selected, app.resultCount);
+    const int index = detailsDisplayIndex(app);
     if (index < 0 || static_cast<std::size_t>(index) >= app.results.size()) return {};
     const clipboard::Entry* entry =
         app.clipboard->EntryAt(app.results[index].index);
@@ -888,12 +920,19 @@ std::wstring detailsSummaryText(const AppState& app) {
     const std::uint64_t nowTicks =
         (static_cast<std::uint64_t>(nowFiletime.dwHighDateTime) << 32) |
         static_cast<std::uint64_t>(nowFiletime.dwLowDateTime);
+    // Y7.6: omit empty slots cleanly (a zero timestamp yields no time
+    // part instead of an empty ", ," slot); Y7.5 whitespace-only counts 0.
     std::wstring out = L"Details: ";
     out += kind;
+    const std::wstring when = clipboard::AbsoluteTime(entry->filetime, nowTicks);
+    if (!when.empty()) {
+        out += L", ";
+        out += when;
+    }
     out += L", ";
-    out += clipboard::AbsoluteTime(entry->filetime, nowTicks);
-    out += L", ";
-    out += std::to_wstring(entry->text.size());
+    out += std::to_wstring(popup::isWhitespaceOnlyText(entry->text)
+                                ? std::size_t{0}
+                                : entry->text.size());
     out += L" chars.";
     return out;
 }
@@ -934,8 +973,10 @@ void draw(AppState& app) {
     view.search.text = app.moreMenuOpen ? app.moreFilter.value() : app.text.value();
     view.search.placeholder = placeholder;
     view.search.caret = app.moreMenuOpen ? app.moreFilter.caret() : app.text.caret();
+    // Y7.1: paint the menu filter's real selection (Shift+arrows/Ctrl+A
+    // in the filter) instead of forcing a collapsed caret.
     view.search.selection = app.moreMenuOpen
-        ? std::pair<std::size_t, std::size_t>{0, 0} : app.text.selection();
+        ? app.moreFilter.selection() : app.text.selection();
     view.search.focused = app.focused;
     view.search.glyph = glyph;
     view.search.ghost = app.moreMenuOpen ? L""
@@ -971,7 +1012,7 @@ void draw(AppState& app) {
         // Absolute-index resolution (mirrors selectedPinned): the pane
         // shows the selected entry even when wheel scrolling has taken it
         // out of the viewport — never "(empty)" for a valid selection.
-        const int detailsIndex = popup::detailsEntryIndex(app.selected, app.resultCount);
+        const int detailsIndex = detailsDisplayIndex(app);
         const clipboard::Entry* entry = nullptr;
         if (!app.appsMode && app.clipboard != nullptr && detailsIndex >= 0 &&
             static_cast<std::size_t>(detailsIndex) < app.results.size()) {
@@ -1006,7 +1047,13 @@ void draw(AppState& app) {
                 view.details.footerType = L"Text";
                 break;
             }
-            footerCharCount = std::to_wstring(entry->text.size()) + L" chars";
+            // Y7.5: whitespace-only text shows "(empty)" in the pane, so
+            // its count reads 0 chars — label and count agree.
+            footerCharCount = std::to_wstring(
+                                  popup::isWhitespaceOnlyText(entry->text)
+                                      ? std::size_t{0}
+                                      : entry->text.size()) +
+                              L" chars";
             view.details.footerCharCount = footerCharCount;
             // Absolute time, unlike the row's relative timestamp beside it:
             // the pane footer answers "when was this copied" at a glance.
@@ -1110,6 +1157,15 @@ void draw(AppState& app) {
     const bool paced = app.showAnimation.active() || app.compactAnimation.active() ||
                        app.selectionAnimation.active();
     gfx::render(*app.gfx, view, paced);
+    // Y5: clamp the STORED details offset to the measured maximum from
+    // this draw (the renderer clamps display only), so a later wheel-up
+    // responds immediately instead of traversing stored overshoot.
+    if (app.gfx->painter) {
+        app.detailsMaxScrollDip =
+            view.details.show ? app.gfx->painter->detailsMaxScrollDip() : 0.0f;
+        app.detailsScrollDip = popup::clampedDetailsScrollDip(
+            app.detailsScrollDip, app.detailsMaxScrollDip);
+    }
 }
 
 // The visible half of a status sentence (#77): failures, did-nothing
@@ -1531,6 +1587,31 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
         std::span<const std::size_t>(headerRows.data(), headerCount),
         popup::searchRowHeightDip(render::textScaleFactor()), popup::sectionHeaderHeightDip(render::textScaleFactor()),
         popup::resultRowHeightDip(render::textScaleFactor()));
+}
+
+// Y4: shared AT point-mapping bands (popup::atPointTarget) fed with the
+// live geometry, consumed by both the MSAA accHitTest and the UIA
+// ElementProviderFromPoint so the two APIs map points identically:
+// pane -> selected row even offscreen, right-bounded to the window,
+// empty-state label points -> Root, menu-closed pane mapping only.
+popup::AtPointBands atPointBandsFor(const AppState& app, float xDip,
+                                    float yDip) {
+    const details_layout::Widths widths = popupWidths(app);
+    const bool listShown = !app.moreMenuOpen &&
+        popup::listVisible(app.settings.window.compact, app.appsMode,
+                           app.text.value());
+    popup::AtPointBands bands;
+    bands.xDip = xDip;
+    bands.yDip = yDip;
+    bands.listWidthDip = static_cast<float>(widths.listDip);
+    bands.paneWidthDip = static_cast<float>(widths.paneDip);
+    bands.searchHeightDip =
+        popup::searchRowHeightDip(render::textScaleFactor());
+    bands.detailsShown = detailsShown(app);
+    bands.hasSelection = app.selected < app.resultCount;
+    bands.emptyState = popup::needsEmptyState(listShown, app.resultCount);
+    bands.menuOpen = app.moreMenuOpen;
+    return bands;
 }
 
 constexpr UINT_PTR kShowTimerId = 1;
@@ -2487,24 +2568,22 @@ public:
         const float xDip = static_cast<float>(point.x) / scale;
         const float yDip = static_cast<float>(point.y) / scale;
         if (kind_ == Node::Root) {
-            // X9: strict `<` boundaries, matching the UIA point query
-            // (a point exactly on the band edge belongs to neither band).
-            if (yDip < popup::searchRowHeightDip(render::textScaleFactor()) &&
-                xDip < static_cast<float>(popupWidths(app_).listDip)) {
+            // Y4: one shared gated mapping (popup::atPointTarget), strict
+            // `<` band edges matching the UIA point query. Pane -> Results
+            // child with NO visibility gate (the pane shows an offscreen
+            // selection by design); outside-window and empty-state label
+            // points stay Root (SELF) instead of claiming the second slot.
+            const popup::AtPointTarget target =
+                popup::atPointTarget(atPointBandsFor(app_, xDip, yDip));
+            if (target == popup::AtPointTarget::Search) {
                 pvarChild->lVal = kRootChildSearch;
-            } else if (detailsShown(app_) && !app_.moreMenuOpen &&
-                       xDip > static_cast<float>(popupWidths(app_).listDip) &&
-                       xDip < static_cast<float>(popupWidths(app_).listDip +
-                                                  popupWidths(app_).paneDip) &&
-                       app_.selected < app_.resultCount &&
-                       rowVisibleInViewport(app_, app_.selected)) {
-                // X9: one details mapping for both APIs — the pane shows
-                // the selected row. MSAA from Root can only return a
-                // direct child, so return Results (child 2); its own
-                // accHitTest maps the pane point to the selected row,
-                // matching the UIA point query's selected-row result.
+            } else if (target == popup::AtPointTarget::PaneSelectedRow) {
+                // MSAA from Root can only return a direct child, so return
+                // Results (child 2); its own accHitTest maps the pane
+                // point to the selected row, matching UIA.
                 pvarChild->lVal = kRootChildSecond;
-            } else if (secondSlotVisible()) {
+            } else if (target == popup::AtPointTarget::Other &&
+                       secondSlotVisible()) {
                 // Claim the second slot only inside its actual screen
                 // rect (W6): the command bar below the list/menu is the
                 // Root's own area, not the Results/Menu child's.
@@ -2520,18 +2599,19 @@ public:
             return S_OK;
         }
         if (kind_ == Node::Results) {
+            const popup::AtPointTarget target =
+                popup::atPointTarget(atPointBandsFor(app_, xDip, yDip));
+            // Y4b/d: outside-window and empty-state label points are the
+            // Root's, not this child's (direct-call gate, mirroring UIA).
+            if (target == popup::AtPointTarget::Root) return S_FALSE;
             const int row = rowAtPoint(app_, point.x, point.y);
             if (row >= 0) {
                 pvarChild->lVal = static_cast<long>(app_.scrollOffset +
                                                     static_cast<std::size_t>(row) + 1);
-            } else if (detailsShown(app_) &&
-                       xDip > static_cast<float>(popupWidths(app_).listDip) &&
-                       app_.selected < app_.resultCount &&
-                       rowVisibleInViewport(app_, app_.selected)) {
-                // Pane region: the pane shows the selected entry, so point
-                // at its row rather than the Results container itself —
-                // the same selected-row mapping the UIA point query uses
-                // (X9; from Root, MSAA returns this Results child first).
+            } else if (target == popup::AtPointTarget::PaneSelectedRow) {
+                // Pane region (right-bounded by the shared bands): the
+                // pane shows the selected entry — even offscreen — so
+                // point at its row, as the UIA point query does.
                 pvarChild->lVal = static_cast<long>(app_.selected + 1);
             } else {
                 pvarChild->lVal = CHILDID_SELF;
@@ -2544,8 +2624,21 @@ public:
                 xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
                 popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
                 moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()));
-            pvarChild->lVal = item >= 0 ? item + 1 : CHILDID_SELF;
-            return S_OK;
+            if (item >= 0) {
+                pvarChild->lVal = item + 1;
+                return S_OK;
+            }
+            // Y4c: gate SELF to the menu card rect like the UIA point
+            // query — a direct call with a point outside the card (the
+            // command bar, outside the window) is the Root's, not ours.
+            long cLeft = 0, cTop = 0, cWidth = 0, cHeight = 0;
+            if (nodeScreenRect(&cLeft, &cTop, &cWidth, &cHeight) &&
+                xLeft >= cLeft && xLeft < cLeft + cWidth &&
+                yTop >= cTop && yTop < cTop + cHeight) {
+                pvarChild->lVal = CHILDID_SELF;
+                return S_OK;
+            }
+            return S_FALSE;
         }
         return S_OK;
     }
@@ -2872,14 +2965,17 @@ public:
                 const float scale = static_cast<float>(app_.dpi) / 96.0f;
                 const float xDip = static_cast<float>(point.x) / scale;
                 const float yDip = static_cast<float>(point.y) / scale;
-                const float listW =
-                    static_cast<float>(popupWidths(app_).listDip);
-                if (yDip < popup::searchRowHeightDip(render::textScaleFactor()) &&
-                    xDip < listW) {
+                // Y4: shared gated bands, identical to the MSAA query.
+                // Root targets (outside the window, empty-state label)
+                // resolve to the Root without entering the second slot.
+                const popup::AtPointTarget target =
+                    popup::atPointTarget(atPointBandsFor(app_, xDip, yDip));
+                if (target == popup::AtPointTarget::Search) {
                     if (AccessibleNode* search = root->ensureSearch()) {
                         result = search;
                     }
-                } else if (AccessibleNode* second = root->secondSlotObject()) {
+                } else if (target != popup::AtPointTarget::Root) {
+                    if (AccessibleNode* second = root->secondSlotObject()) {
                     if (app_.moreMenuOpen) {
                         const details_layout::Widths widths = popupWidths(app_);
                         const int item = popup::moreMenuRowAtPoint(
@@ -2919,9 +3015,10 @@ public:
                             result = second->childObject(
                                 static_cast<long>(app_.scrollOffset +
                                                   static_cast<std::size_t>(row) + 1));
-                        } else if (detailsShown(app_) && xDip > listW &&
-                                   app_.selected < app_.resultCount &&
-                                   rowVisibleInViewport(app_, app_.selected)) {
+                        } else if (target == popup::AtPointTarget::PaneSelectedRow) {
+                            // Y4a/b: pane point (right-bounded, menu-closed)
+                            // maps to the selected row even when that row
+                            // is scrolled offscreen — the pane shows it.
                             result = second->childObject(
                                 static_cast<long>(app_.selected + 1));
                         } else {
@@ -2933,6 +3030,7 @@ public:
                                 result = second;
                             }
                         }
+                    }
                     }
                 }
             }
@@ -3785,7 +3883,16 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
         return;
     }
     if (action == popup::MoreAction::ToggleDetails) {
-        app.detailsOpen = !app.detailsOpen;
+        // Y7.4: do not latch the flag when there is no entry to show
+        // (detailsShown gates on a selection); say so like the other
+        // row-dependent actions instead of silently flipping state that
+        // only takes effect on a later selection.
+        if (!app.appsMode && app.clipboard != nullptr &&
+            app.selected < app.resultCount) {
+            app.detailsOpen = !app.detailsOpen;
+        } else if (!app.appsMode) {
+            setStatus(app, status::nothingSelected());
+        }
         onContentChanged(app);
         return;
     }
@@ -4078,6 +4185,8 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         if (!ctrl) return false;
         if (app.moreMenuOpen) {
             closeMoreMenu(app);
+            // Y7.2: closing the menu ends its context (see Esc above).
+            clearStatus(app);
         } else {
             openMoreMenu(app);
         }
@@ -4226,6 +4335,8 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
     case 2:
         if (app.moreMenuOpen) {
             closeMoreMenu(app);
+            // Y7.2: same menu-close sentence clearing as Esc/Ctrl+K.
+            clearStatus(app);
             onContentChanged(app);
         } else {
             openMoreMenu(app);
@@ -4336,6 +4447,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (app && app->moreMenuOpen) {
                 const std::wstring before = queryValue(*app);
                 closeMoreMenu(*app);
+                // Y7.2: menu-context sentences (unavailable-in-menu,
+                // filter/copy confirmations) do not survive menu close.
+                clearStatus(*app);
                 onContentChanged(*app);
                 if (queryValue(*app) != before) {
                     notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
@@ -4532,7 +4646,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (overPane) {
                 const float next = app->detailsScrollDip +
                     static_cast<float>(notches) * 48.0f;
-                app->detailsScrollDip = std::max(0.0f, next);
+                // Y5: clamp the stored offset to the measured maximum
+                // (and 0), same bound the renderer derives at draw time.
+                app->detailsScrollDip = popup::clampedDetailsScrollDip(
+                    next, app->detailsMaxScrollDip);
                 draw(*app);
             } else {
                 const std::size_t beforeScroll = app->scrollOffset;

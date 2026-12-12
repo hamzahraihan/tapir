@@ -67,22 +67,109 @@ bool StartsWithIgnoreCase(std::wstring_view text, std::wstring_view prefix) noex
   return true;
 }
 
-bool ContainsWord(std::wstring_view text, std::wstring_view word) noexcept {
-  for (std::size_t i = 0; i + word.size() <= text.size(); ++i) {
-    bool matched = true;
-    for (std::size_t j = 0; j < word.size(); ++j) {
-      if (AsciiLower(text[i + j]) != word[j]) {
-        matched = false;
-        break;
+bool EqualsWordIgnoreCase(std::wstring_view text,
+                          std::wstring_view lowerWord) noexcept {
+  if (text.size() != lowerWord.size()) return false;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (AsciiLower(text[i]) != lowerWord[i]) return false;
+  }
+  return true;
+}
+
+// Y6: a syntax signal in the remainder of a keyword's line — punctuation
+// prose sentences do not carry after their first word.
+bool LineHasSyntaxSignal(std::wstring_view rest) noexcept {
+  for (const wchar_t ch : rest) {
+    if (ch == L';' || ch == L'{' || ch == L'}' || ch == L'(' || ch == L'=' ||
+        ch == L'<') {
+      return true;
+    }
+  }
+  return rest.find(L"->") != std::wstring_view::npos ||
+         rest.find(L"::") != std::wstring_view::npos;
+}
+
+// Y6: a listed keyword as the FIRST word of some line, with syntax
+// evidence on that line (or a '#' preprocessor prefix, which prose
+// never carries). A bare keyword anywhere ("select the return class")
+// no longer suffices — that mis-tiered ordinary prose as Code.
+bool HasLineStartKeywordWithSyntax(
+    std::wstring_view text,
+    const std::wstring_view* keywords, std::size_t keywordCount) noexcept {
+  std::size_t pos = 0;
+  while (pos <= text.size()) {
+    const std::size_t lineEnd = text.find(L'\n', pos);
+    const std::wstring_view line =
+        text.substr(pos, lineEnd == std::wstring_view::npos
+                             ? std::wstring_view::npos
+                             : lineEnd - pos);
+    std::size_t i = 0;
+    while (i < line.size() &&
+           (line[i] == L' ' || line[i] == L'\t' || line[i] == L'\r')) {
+      ++i;
+    }
+    bool hash = false;
+    if (i < line.size() && line[i] == L'#') {
+      hash = true;
+      ++i;
+      while (i < line.size() && (line[i] == L' ' || line[i] == L'\t')) ++i;
+    }
+    const std::size_t wordStart = i;
+    while (i < line.size() && IsWordChar(line[i])) ++i;
+    const std::wstring_view word = line.substr(wordStart, i - wordStart);
+    if (!word.empty()) {
+      for (std::size_t k = 0; k < keywordCount; ++k) {
+        if (EqualsWordIgnoreCase(word, keywords[k]) &&
+            (hash || LineHasSyntaxSignal(line.substr(i)))) {
+          return true;
+        }
       }
     }
-    if (!matched) continue;
-    const bool left = i == 0 || !IsWordChar(text[i - 1]);
-    const std::size_t end = i + word.size();
-    const bool right = end == text.size() || !IsWordChar(text[end]);
-    if (left && right) return true;
+    if (lineEnd == std::wstring_view::npos) break;
+    pos = lineEnd + 1;
   }
   return false;
+}
+
+// Y6: syntax density anywhere in the text, independent of keywords:
+// a fat arrow, or statement punctuation combined with block/assignment/
+// scope punctuation.
+bool HasStrongSyntaxDensity(std::wstring_view text) noexcept {
+  if (text.find(L"=>") != std::wstring_view::npos) return true;
+  if (text.find(L';') == std::wstring_view::npos) return false;
+  return text.find(L'{') != std::wstring_view::npos ||
+         text.find(L'}') != std::wstring_view::npos ||
+         text.find(L'=') != std::wstring_view::npos ||
+         text.find(L"::") != std::wstring_view::npos;
+}
+
+// Y7.9: relative-path evidence in a single token (no whitespace, so
+// prose sentences never qualify; no "://" scheme, so URLs keep their
+// own handling): a dot/tilde-led relative prefix, or a separator whose
+// final component carries an extension dot ("src\\main.cpp",
+// "docs/ui-spec.md"). "and/or" has neither and stays Text.
+bool IsRelativePathEvidence(std::wstring_view text) noexcept {
+  for (const wchar_t ch : text) {
+    if (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n') return false;
+  }
+  if (text.find(L"://") != std::wstring_view::npos) return false;
+  if (StartsWithIgnoreCase(text, L"./") || StartsWithIgnoreCase(text, L"../") ||
+      StartsWithIgnoreCase(text, L".\\") ||
+      StartsWithIgnoreCase(text, L"..\\") ||
+      StartsWithIgnoreCase(text, L"~/") || StartsWithIgnoreCase(text, L"~\\")) {
+    return true;
+  }
+  const std::size_t backSep = text.find_last_of(L'\\');
+  const std::size_t fwdSep = text.find_last_of(L'/');
+  const std::size_t lastSep =
+      backSep == std::wstring_view::npos ? fwdSep
+      : fwdSep == std::wstring_view::npos ? backSep
+                                          : std::max(backSep, fwdSep);
+  if (lastSep == std::wstring_view::npos || lastSep + 1 >= text.size()) {
+    return false;
+  }
+  const std::wstring_view last = text.substr(lastSep + 1);
+  return last.find(L'.') != std::wstring_view::npos;
 }
 
 std::wstring MakePreview(std::wstring_view text) {
@@ -287,20 +374,23 @@ ClipboardKind Classify(std::wstring_view text) noexcept {
     return ClipboardKind::Code;
   }
 
+  // Y7.9: relative paths (single-token evidence) are Paths, checked
+  // before Code so a path segment never reads as a keyword.
+  if (IsRelativePathEvidence(text)) return ClipboardKind::Path;
+
+  // Y6: Code needs evidence, not a bare keyword anywhere: a keyword at
+  // a line start with syntax on that line (or a '#' preprocessor), or
+  // strong syntax density anywhere. Prose that merely mentions
+  // "select"/"return"/"class" stays Text.
   static constexpr std::wstring_view keywords[] = {
       L"function", L"const",   L"class",  L"def",     L"import", L"public",
       L"private",  L"namespace", L"struct", L"enum",  L"template", L"include",
       L"define",   L"return",  L"void",   L"await",   L"async",   L"var",
       L"select",
   };
-  for (const std::wstring_view keyword : keywords) {
-    if (ContainsWord(text, keyword)) return ClipboardKind::Code;
-  }
-
-  if (text.find(L"=>") != std::wstring_view::npos ||
-      (text.find(L';') != std::wstring_view::npos &&
-       (text.find(L'{') != std::wstring_view::npos ||
-        text.find(L'}') != std::wstring_view::npos))) {
+  if (HasLineStartKeywordWithSyntax(
+          text, keywords, sizeof(keywords) / sizeof(keywords[0])) ||
+      HasStrongSyntaxDensity(text)) {
     return ClipboardKind::Code;
   }
 

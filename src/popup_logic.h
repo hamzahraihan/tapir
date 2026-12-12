@@ -114,8 +114,10 @@ float iconTileSizeDip(float textScale) noexcept;
 // any status-clearing event; a changed count re-arms instead).
 bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
                        std::size_t currentUnpinnedCount) noexcept;
-// X1: a status sentence promises undo when it carries the "(Ctrl+Z to
-// undo)" tail (the deleted-entry / cleared-unpinned forms).
+// X1/Y7.12: a status sentence promises undo only when it ENDS with the
+// " (Ctrl+Z to undo)" tail (the deleted-entry / cleared-unpinned forms
+// append it last). A quoted preview merely mentioning the literal tail
+// mid-string ("Copied \"notes (Ctrl+Z to undo) draft\"") is not a promise.
 bool statusPromisesUndo(std::wstring_view status) noexcept;
 // What a clipboard capture (which invalidates the undo snapshot) must do
 // to a live status sentence/arm: clear a now-false undo promise, re-arm
@@ -198,8 +200,11 @@ struct BarCapText {
 // sentence (per-char estimates for the 11pt key/label tiers and the 12pt
 // semibold status tier, all scaled by `textScale`) exceeds the list width
 // minus the scaled safety margin (wrapSafetyMarginDip) — after the
-// precedence yields in decideBarLayout, so ordinary deletes stay on one
-// line (Pin drops) and only a still-overflowing bar wraps. This is an
+// precedence yields in decideBarLayout. Y2 wrap-on-yield: when ANY left
+// cap yields to make the sentence fit, the bar wraps so the yielded caps
+// flow to line 2 instead of vanishing unwrapped (an ordinary delete at
+// 680 DIP therefore wraps: Pin yields, sentence fits whole on line 1).
+// This is an
 // assembly-time ESTIMATE: the per-char constants are DirectWrite averages
 // for the Segoe UI formats and assume those metrics (a configured
 // theme.font can differ), and the status floor is the tail-aware estimate
@@ -242,6 +247,9 @@ struct BarLayoutDecision {
     std::size_t rightCount = 0;
     bool primaryEllipsized = false;
     bool statusEllipsized = false;
+    // Y2: any left cap yielded off line 1 in this decision. The wrap
+    // estimator wraps on it (wrap-on-yield) so yielded caps reach line 2.
+    bool leftCapYielded = false;
     float statusAllocatedDip = 0.0f;
 };
 BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
@@ -337,6 +345,47 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
 // ranking puts launched apps first, so the Frequent group - ranked by launch
 // count, not by any timestamp - is always a prefix of the rows in display order.
 std::size_t frequentRowCount(std::span<const std::uint32_t> launchCounts) noexcept;
+// Y3: leading launched run over the ABSOLUTE result list (from index 0),
+// independent of scroll. Callers pass launch counts for every result, never
+// a scrolled window slice, so the Frequent/All-apps boundary (an absolute
+// firstRow) does not shift by the scroll offset.
+std::size_t countLeadingLaunched(
+    std::span<const std::uint32_t> absoluteLaunchCounts) noexcept;
+// Y7.10: selection position after a clipboard capture re-ranks the list:
+// follow the previously selected entry (by its clipboard entry index) to
+// its new result position when still present, else the top (0). No prior
+// selection (hadSelection false) also yields the top.
+std::size_t selectionFollowingCapture(
+    std::span<const std::size_t> resultEntryIndices, bool hadSelection,
+    std::size_t previousEntryIndex) noexcept;
+// Y5: stored details-pane scroll offset clamped to the measured maximum
+// (and to 0 below), so wheel-up responds immediately after overscroll.
+float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept;
+// Y7.5: true when the text carries no visible character (empty or only
+// space/tab/CR/LF) — the details pane's "(empty)" condition, shared so
+// counts/labels agree for whitespace-only entries.
+bool isWhitespaceOnlyText(std::wstring_view text) noexcept;
+// Y4: shared AT point-mapping bands for the MSAA and UIA point queries.
+// Search band (inside the list width) -> Search; a details-pane point
+// with a valid selection (menu closed) -> the selected row, whether or
+// not that row is in the viewport (the pane shows it by design);
+// outside the window (either edge) or an empty-state non-search point
+// (the empty label sits in the Results rect) -> Root; anything else ->
+// Other (the caller resolves rows/menu items/containers, and
+// in-window points such as the command bar still land on Root, W6).
+enum class AtPointTarget { Root, Search, PaneSelectedRow, Other };
+struct AtPointBands {
+    float xDip = 0.0f;
+    float yDip = 0.0f;
+    float listWidthDip = 0.0f;
+    float paneWidthDip = 0.0f;
+    float searchHeightDip = 0.0f;
+    bool detailsShown = false;
+    bool hasSelection = false;
+    bool emptyState = false;
+    bool menuOpen = false;
+};
+AtPointTarget atPointTarget(const AtPointBands& bands) noexcept;
 // Maps a point inside the result list to the row under it. Section headers are
 // drawn inline above each section's first row, so they shift every later row
 // down. headerRows holds the row index of each header in ascending order.

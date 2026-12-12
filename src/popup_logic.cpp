@@ -201,7 +201,13 @@ bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
 }
 
 bool statusPromisesUndo(std::wstring_view status) noexcept {
-    return status.find(L"(Ctrl+Z to undo)") != std::wstring_view::npos;
+    // Y7.12: end-anchored. The undo producers (deletedEntry,
+    // countedSentence) append " (Ctrl+Z to undo)" as the sentence tail;
+    // a quoted preview mentioning it mid-string ends with the closing
+    // quote instead, so it is not mistaken for a promise.
+    constexpr std::wstring_view kUndoTail = L" (Ctrl+Z to undo)";
+    return status.size() >= kUndoTail.size() &&
+           status.substr(status.size() - kUndoTail.size()) == kUndoTail;
 }
 
 CaptureStatusAction captureStatusAction(bool armed, std::size_t armedUnpinnedCount,
@@ -350,8 +356,9 @@ constexpr float kStatusCharDip = 5.82f;
 // underestimate on a full bar, and the band widens with the text factor).
 // Err toward wrapping: a false wrap costs one bar line, a false fit can
 // ellipsize the status sentence away entirely. Sized so the
-// ordinary-delete bar at 680 DIP (post-yield estimate 669.5 DIP) still
-// fits on one line at factor 1.
+// ordinary-delete sentence at 680 DIP (post-yield estimate 669.5 DIP)
+// fits whole on line 1 at factor 1 (the bar still wraps on the yield,
+// Y2, flowing the yielded cap to line 2).
 constexpr float kWrapSafetyMarginBaseDip = 10.0f;
 
 float capWidthAt(std::span<const float> widths, std::size_t i) noexcept {
@@ -381,11 +388,12 @@ std::size_t wordBoundaryPrefixLength(std::wstring_view text,
 }
 
 std::wstring_view statusFloorPrefix(std::wstring_view status) noexcept {
-  // X3: the clear-all arm prompt floors through its count token ("Press
-  // Ctrl+Shift+Delete again to delete 12k+"), so the count — the number
-  // the confirmation acts on — is protected before the prompt clips.
-  constexpr std::wstring_view kArmPrefix =
-      L"Press Ctrl+Shift+Delete again to delete ";
+  // X3/Y1: the clear-all arm prompt floors through its count token
+  // ("Press again to delete 12k+"), so the count — the number the
+  // confirmation acts on — is protected before the prompt clips. The
+  // repeated chord was dropped from the sentence (Y1); this prefix must
+  // match clearAllArmSentence's opening verbatim.
+  constexpr std::wstring_view kArmPrefix = L"Press again to delete ";
   if (status.rfind(kArmPrefix, 0) == 0) {
     std::size_t end = kArmPrefix.size();
     while (end < status.size() &&
@@ -516,6 +524,10 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
       if (available() < wantedStatusDip) decision.rightShown[i] = false;
     }
   }
+  // Y2: record any left-cap yield so the estimator can wrap on it.
+  for (std::size_t i = 0; i < decision.leftCount; ++i) {
+    if (!decision.leftShown[i]) decision.leftCapYielded = true;
+  }
 
   const float room = available();
   if (!hasStatus && wantedStatusDip <= 0.0f) {
@@ -576,6 +588,9 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                                                                              : kMaxBarCaps),
                       statusW, floorW, hasStatus);
   if (decision.primaryEllipsized || decision.statusEllipsized) return true;
+  // Y2 wrap-on-yield: a yielded left cap flows to line 2 when wrapped,
+  // so wrap instead of vanishing unwrapped on one line.
+  if (decision.leftCapYielded) return true;
   for (std::size_t i = 0; i < decision.rightCount; ++i) {
     if (!decision.rightShown[i]) return true;
   }
@@ -666,6 +681,55 @@ std::size_t frequentRowCount(std::span<const std::uint32_t> launchCounts) noexce
     ++count;
   }
   return count;
+}
+
+std::size_t countLeadingLaunched(
+    std::span<const std::uint32_t> absoluteLaunchCounts) noexcept {
+  // Y3: the same leading-run rule, over the absolute list from index 0.
+  return frequentRowCount(absoluteLaunchCounts);
+}
+
+std::size_t selectionFollowingCapture(
+    std::span<const std::size_t> resultEntryIndices, bool hadSelection,
+    std::size_t previousEntryIndex) noexcept {
+  if (!hadSelection) return 0;
+  for (std::size_t i = 0; i < resultEntryIndices.size(); ++i) {
+    if (resultEntryIndices[i] == previousEntryIndex) return i;
+  }
+  return 0;
+}
+
+float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept {
+  return std::clamp(wantedDip, 0.0f, std::max(0.0f, maxDip));
+}
+
+bool isWhitespaceOnlyText(std::wstring_view text) noexcept {
+  for (const wchar_t ch : text) {
+    if (ch != L' ' && ch != L'\t' && ch != L'\r' && ch != L'\n') return false;
+  }
+  return true;
+}
+
+AtPointTarget atPointTarget(const AtPointBands& bands) noexcept {
+  const float totalWidthDip = bands.listWidthDip + bands.paneWidthDip;
+  // Outside the window on either edge (Y4b): Root, never a row/pane hit.
+  if (totalWidthDip <= 0.0f || bands.xDip < 0.0f || bands.yDip < 0.0f ||
+      bands.xDip >= totalWidthDip) {
+    return AtPointTarget::Root;
+  }
+  if (bands.yDip < bands.searchHeightDip && bands.xDip < bands.listWidthDip) {
+    return AtPointTarget::Search;
+  }
+  // Y4d: the empty-state label sits inside the Results rect; its points
+  // are the Root's, not an (empty) Results child's.
+  if (bands.emptyState) return AtPointTarget::Root;
+  // Y4a: pane -> selected row with no visibility gate — the pane shows
+  // an offscreen selection by design. Menu-closed only (W6).
+  if (!bands.menuOpen && bands.detailsShown && bands.hasSelection &&
+      bands.xDip > bands.listWidthDip) {
+    return AtPointTarget::PaneSelectedRow;
+  }
+  return AtPointTarget::Other;
 }
 
 int resultRowAtY(float yDip, std::size_t rowCount,
