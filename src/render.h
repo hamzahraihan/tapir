@@ -65,6 +65,9 @@ struct ResultRowView {
     float pillOffsetDip = 0.0f;
     // Opt in to path/URL-aware tail ellipsis (keeps the last path component).
     bool tailEllipsis = false;
+    // X2: opt in to a simple tail ellipsis (prefix + "…") for Text/Code
+    // clipboard titles, which otherwise clip mid-word with no ellipsis.
+    bool simpleTailEllipsis = false;
     ID2D1Bitmap* icon = nullptr;
     // Apps rows without a cached shell icon draw a letter tile immediately
     // instead of a blank tile; `kIconReadyMessage` swaps the real icon in.
@@ -155,8 +158,9 @@ struct PaletteView {
     // Absolute selected result index (offscreen-selection edge cue).
     std::size_t selectedRow = 0;
     bool highContrast = false;
-    // Transient failure sentence in the command bar (#77): one short line, empty
-    // unless a launch or paste just failed. Cleared by clearStatus on
+    // Transient status sentence in the command bar (#77): one short line —
+    // a failure, a did-nothing notice, a confirmation, or the clear-all
+    // arm prompt; empty unless one is live. Cleared by clearStatus on
     // query-changing edits, mode switch, Esc-clear or hide (see the
     // clearStatus call sites in window.cpp); it never stacks. It CAN
     // change the bar height: a sentence that does not fit beside the caps
@@ -191,9 +195,18 @@ public:
     // point, or -1. Rects are those of the most recent draw.
     int modePillAt(float xDip, float yDip) const;
     // Command-bar cap at the DIP point, or -1: 1 primary (Enter/Esc slot),
-    // 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete.
+    // 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete,
+    // 8 clear-all Confirm.
     // Rects cover glyph+label and are those of the most recent draw.
     int capAt(float xDip, float yDip) const;
+    // X5: line on which the given cap kind (1 primary, 2 Actions/Esc,
+    // 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete, 8 Confirm) was
+    // drawn in the most recent command-bar draw: 0 not drawn, 1 line 1,
+    // 2 line 2; -1 when no bar frame has been drawn yet (caller falls
+    // back to its estimates). Lets the spoken bar hints consume the
+    // measured drawn set (previous frame, ≤1 frame lag) instead of
+    // re-estimating widths.
+    int drawnCapLine(int kind) const;
     void setTarget(Microsoft::WRL::ComPtr<ID2D1RenderTarget> target);
     void applySettings(const Settings& settings);
     void clearTextCache() noexcept;

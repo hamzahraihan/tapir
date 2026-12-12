@@ -69,6 +69,13 @@ std::wstring quotedPreview(std::wstring_view preview, std::size_t maxChars = 40)
     return text;
 }
 
+// Count display shared by the arm prompt and the confirm cap (X3):
+// exact up to 9999, abbreviated ("12k+") above so both stay in budget.
+std::wstring abbreviatedCount(std::size_t count) {
+    return count > 9999 ? std::to_wstring(count / 1000) + L"k+"
+                        : std::to_wstring(count);
+}
+
 std::wstring countedSentence(const wchar_t* verb, std::size_t count, bool undoHint) {
     if (count == 0) return {};
     std::wstring text = verb;
@@ -194,11 +201,13 @@ std::wstring clearUnpinnedFailure() {
 }
 
 std::wstring clearAllArmSentence(std::size_t unpinnedCount) {
-    std::wstring shown =
-        unpinnedCount > 9999 ? std::to_wstring(unpinnedCount / 1000) + L"k+"
-                             : std::to_wstring(unpinnedCount);
-    return L"Press Ctrl+Shift+Delete again to delete " + shown +
+    return L"Press Ctrl+Shift+Delete again to delete " +
+           abbreviatedCount(unpinnedCount) +
            (unpinnedCount == 1 ? L" unpinned item" : L" unpinned items");
+}
+
+std::wstring clearAllConfirmLabel(std::size_t unpinnedCount) {
+    return L" Delete all (" + abbreviatedCount(unpinnedCount) + L")";
 }
 
 std::wstring copiedEntry(std::wstring_view preview) {

@@ -254,6 +254,10 @@ std::wstring_view KindLabel(ClipboardKind kind) noexcept {
   return L"Text";
 }
 
+bool UsesSimpleTailEllipsis(ClipboardKind kind) noexcept {
+  return kind == ClipboardKind::Text || kind == ClipboardKind::Code;
+}
+
 ClipboardKind Classify(std::wstring_view text) noexcept {
   // Trimmed-start semantics: classification keys off the first real
   // character, so leading whitespace/newlines (common in copied text) do

@@ -249,7 +249,9 @@ void parseWindow(const toml::table& table, Settings& settings, ParseResult& resu
     status = get(table, "width", width);
     report("window.width", status, result);
     if (status == Lookup::Valid) {
-        if (width > 0 && width <= std::numeric_limits<int>::max()) {
+        // X6: 320 DIP floor — below it the command bar's caps/sentence
+        // overdraw each other at any text scale; keep the default.
+        if (width >= 320 && width <= std::numeric_limits<int>::max()) {
             settings.window.widthDip = static_cast<int>(width);
         } else {
             warn(result, "window.width");

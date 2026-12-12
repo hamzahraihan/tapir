@@ -423,9 +423,10 @@ struct CommandBarBuild {
     // field in builder order — Del/Pin/Undo/Complete/Confirm,
     // primary/Shift+Enter/more slot. Filled from the same
     // decideBarLayout verdict the wrap decision uses (estimates at
-    // assembly time; the renderer re-decides with measured widths). True
-    // for absent caps (their keys are empty, so the hint builder skips
-    // them regardless).
+    // assembly time); barHintText prefers the painter's measured drawn
+    // set from the previous frame (X5) and uses this only before the
+    // first bar draw. True for absent caps (their keys are empty, so
+    // the hint builder skips them regardless).
     bool leftShownByField[5] = {true, true, true, true, true};
     bool rightShownByField[3] = {true, true, true};
     bool decisionValid = false;
@@ -617,8 +618,9 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
                                  : popup::pinCapLabel(selectedPinned(app));
     // Shift+Enter copies without pasting in Clipboard mode; in Apps it has
     // no action (only the explanatory sentence), so no cap there. The undo
-    // cap lives exactly as long as its snapshot does — including the empty
-    // state right after a clear-all.
+    // cap tracks its snapshot — including the empty state right after a
+    // clear-all — with two exceptions below: the More menu-open bar, and
+    // bar-layout yield under load (X7/X10).
     // Suppressed while the named offscreen primary label is shown (triple
     // state at 680 DIP). Against a status sentence it is decided by
     // measurement below (decideBarLayout): the cap yields only when the
@@ -631,9 +633,11 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         (!app.appsMode && !showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
             ? L" Copy"
             : L"";
-    // The undo cap shows for exactly as long as its snapshot does. The
-    // tail-aware floor + wrap below protect the sentence's remedy tail;
-    // the cap itself may still yield (Pin/Del first) under load.
+    // The undo cap shows while a snapshot exists, except while the More
+    // menu is open (the bar there is Esc Close) and except under bar
+    // load: rank-3 yield hides it unwrapped (the Ctrl+Z key still
+    // works) or flows it to line 2 when wrapped. The tail-aware floor
+    // + wrap below protect the sentence's remedy tail.
     // Delete/clear sentences also carry "(Ctrl+Z to undo)" textually.
     const bool hasUndoSnapshot = !app.appsMode && !app.moreMenuOpen &&
                                  app.clipboard != nullptr &&
@@ -657,7 +661,11 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         !showEmptyState &&
         popup::clearAllConfirmCapShown(app.clearAllArmed, app.appsMode, app.moreMenuOpen);
     build.view.confirmKey = showConfirm ? L"Ctrl+Shift+Delete" : L"";
-    build.confirmLabel = showConfirm ? L" Delete all" : L"";
+    // X3: the cap label carries the armed count ("Delete all (N)"), so
+    // the mouse confirm path names the same number as the arm prompt.
+    build.confirmLabel = showConfirm
+                             ? status::clearAllConfirmLabel(app.clearAllArmedCount)
+                             : L"";
     build.view.confirmLabel = build.confirmLabel;
     {
         const float listW = static_cast<float>(popupWidths(app).listDip);
@@ -708,7 +716,9 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         const float effectiveW =
             hasStatus ? listW - popup::wrapSafetyMarginDip(factor) : listW;
         float leading = 16.0f;
-        if (build.view.showFilter) leading += 24.0f + 22.1f * factor + 8.0f;
+        if (build.view.showFilter) {
+            leading += popup::funnelAdvanceDip(factor) + 22.1f * factor + 8.0f;
+        }
         const auto estimatedWidths = [&](std::span<const popup::BarCapText> caps,
                                          std::array<float, popup::kMaxBarCaps>& out) {
             for (std::size_t i = 0; i < caps.size(); ++i) {
@@ -776,12 +786,15 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
 // Command-bar hints folded into the Search node's HelpText (U2): the same
 // assembled caps sighted users see, spoken as "Key Verb." units. Empty
 // when no bar is drawn (compact-collapsed list), so AT hears only what is
-// on screen. The status sentence itself already reaches AT as the Root
-// description (accessibleRootDescription) and is not repeated here.
-// Spoken set and order mirror the drawn bar (V4): only caps the layout
-// decision shows are spoken, in drawn order — line-1 left caps, then the
-// right segment, then (wrapped) the line-2 left caps. Yielded caps stay
-// silent exactly as they stay undrawn.
+// on screen. The status sentence is appended by helpText() itself (X4),
+// not repeated here.
+// Spoken set and order mirror the drawn bar (V4/X5): the painter records
+// which cap kinds its most recent draw actually showed (and on which
+// line), and this fold consumes that measured set — previous frame, so
+// at most one frame of lag after a state change. Only before the first
+// bar draw (no valid drawn set) does it fall back to the assembly-time
+// estimated decision below. Yielded unwrapped caps are not drawn and
+// stay silent; wrapped line-2 caps are drawn and spoken after line 1.
 std::wstring barHintText(const AppState& app) {
     const bool listVisibleNow = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
@@ -803,31 +816,37 @@ std::wstring barHintText(const AppState& app) {
         out += L".";
     };
     // Field order 0..4 = Del, Pin, Undo, Complete, Confirm (builder/draw
-    // order); 0..2 right = primary, Shift+Enter, more slot.
-    const auto leftShown = [&](std::size_t field) {
-        return !build.decisionValid || build.leftShownByField[field];
+    // order), cap kinds 3, 4, 5, 7, 8; 0..2 right = primary (1),
+    // Shift+Enter (6), more slot (2).
+    const auto drawnLine = [&](int kind) {
+        if (app.gfx == nullptr || !app.gfx->painter.has_value()) return -1;
+        return app.gfx->painter->drawnCapLine(kind);
+    };
+    const auto leftLine = [&](std::size_t field) {
+        constexpr int kKinds[5] = {3, 4, 5, 7, 8};
+        const int drawn = drawnLine(kKinds[field]);
+        if (drawn >= 0) return drawn;
+        if (!build.decisionValid || build.leftShownByField[field]) return 1;
+        return build.wrapped ? 2 : 0;
     };
     const auto rightShown = [&](std::size_t field) {
+        constexpr int kKinds[3] = {1, 6, 2};
+        const int drawn = drawnLine(kKinds[field]);
+        if (drawn >= 0) return drawn > 0;
         return !build.decisionValid || build.rightShownByField[field];
     };
-    const auto addLeftLine1 = [&]() {
-        if (leftShown(0)) add(bar.deleteKey, bar.deleteLabel);
-        if (leftShown(1)) add(bar.pinKey, bar.pinLabel);
-        if (leftShown(2)) add(bar.undoKey, bar.undoLabel);
-        if (leftShown(3)) add(bar.completeKey, bar.completeLabel);
-        if (leftShown(4)) add(bar.confirmKey, bar.confirmLabel);
+    const auto addLeftLine = [&](int line) {
+        if (leftLine(0) == line) add(bar.deleteKey, bar.deleteLabel);
+        if (leftLine(1) == line) add(bar.pinKey, bar.pinLabel);
+        if (leftLine(2) == line) add(bar.undoKey, bar.undoLabel);
+        if (leftLine(3) == line) add(bar.completeKey, bar.completeLabel);
+        if (leftLine(4) == line) add(bar.confirmKey, bar.confirmLabel);
     };
-    addLeftLine1();
+    addLeftLine(1);
     if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel);
     if (rightShown(1)) add(bar.shiftEnterKey, bar.shiftEnterLabel);
     if (bar.showMore && rightShown(2)) add(bar.moreKey, bar.moreLabel);
-    if (build.wrapped) {
-        if (!leftShown(0)) add(bar.deleteKey, bar.deleteLabel);
-        if (!leftShown(1)) add(bar.pinKey, bar.pinLabel);
-        if (!leftShown(2)) add(bar.undoKey, bar.undoLabel);
-        if (!leftShown(3)) add(bar.completeKey, bar.completeLabel);
-        if (!leftShown(4)) add(bar.confirmKey, bar.confirmLabel);
-    }
+    addLeftLine(2);
     return out;
 }
 
@@ -1051,6 +1070,11 @@ void draw(AppState& app) {
             rows[i].timestampLabel = timestamps[i];
             rows[i].tailEllipsis = entry->kind == clipboard::ClipboardKind::Link ||
                                    entry->kind == clipboard::ClipboardKind::Path;
+            // X2: Text/Code titles take a simple tail ellipsis too (the
+            // timestamp reserve above already keeps it off the stamp);
+            // Link/Path keep the tail-aware form. AT paths are unchanged.
+            rows[i].simpleTailEllipsis =
+                clipboard::UsesSimpleTailEllipsis(entry->kind);
         }
         rows[i].matched = result->matched;
         rows[i].matchedCount = result->matchedCount;
@@ -1088,9 +1112,11 @@ void draw(AppState& app) {
     gfx::render(*app.gfx, view, paced);
 }
 
-// The visible half of a failure (#77). `tapir.log` keeps the machine-readable
-// line (`paste::failureText`, or the Win32 error behind a refused launch); this
-// is the sentence the command bar shows. One line at a time: a new failure
+// The visible half of a status sentence (#77): failures, did-nothing
+// notices, confirmations and the clear-all arm prompt all share this
+// line. `tapir.log` keeps the machine-readable line (`paste::failureText`,
+// or the Win32 error behind a refused launch) for failures; this is the
+// sentence the command bar shows. One line at a time: a new sentence
 // replaces the old one instead of stacking.
 // Disarms the clear-all arm-and-confirm prompt. Every status-clearing
 // event funnels through clearStatus, so disarming there (and when a
@@ -1131,6 +1157,36 @@ void clearStatus(AppState& app) {
         // DESCRIPTIONCHANGE so AT clients drop the stale sentence.
         notifyAccessibleEvent(app, EVENT_OBJECT_DESCRIPTIONCHANGE, CHILDID_SELF);
         draw(app);
+    }
+}
+
+// X1: a capture invalidates the undo snapshot (clipboard.cpp Push), so a
+// status sentence promising "(Ctrl+Z to undo)" would lie until the next
+// status-clearing event, and an armed clear-all prompt would name a
+// stale count. Refresh both from the post-capture state (pure decision:
+// popup::captureStatusAction). Runs on every captured update, visible
+// or hidden; a re-arm updates the armed count before setStatus so the
+// fresh prompt is recognized as the live arm sentence, not a replacement.
+void refreshStatusAfterCapture(AppState& app) {
+    if (app.clipboard == nullptr) return;
+    std::size_t unpinned = 0;
+    for (const clipboard::Entry& entry : app.clipboard->Entries()) {
+        if (!entry.pinned) ++unpinned;
+    }
+    switch (popup::captureStatusAction(app.clearAllArmed, app.clearAllArmedCount,
+                                       unpinned, app.statusText,
+                                       app.clipboard->HasUndoSnapshot())) {
+    case popup::CaptureStatusAction::ClearStatus:
+    case popup::CaptureStatusAction::DisarmClearAll:
+        clearStatus(app);
+        break;
+    case popup::CaptureStatusAction::RearmClearAll:
+        app.clearAllArmed = true;
+        app.clearAllArmedCount = unpinned;
+        setStatus(app, status::clearAllArmSentence(unpinned));
+        break;
+    case popup::CaptureStatusAction::Keep:
+        break;
     }
 }
 
@@ -2431,9 +2487,23 @@ public:
         const float xDip = static_cast<float>(point.x) / scale;
         const float yDip = static_cast<float>(point.y) / scale;
         if (kind_ == Node::Root) {
-            if (yDip <= popup::searchRowHeightDip(render::textScaleFactor()) &&
-                xDip <= static_cast<float>(popupWidths(app_).listDip)) {
+            // X9: strict `<` boundaries, matching the UIA point query
+            // (a point exactly on the band edge belongs to neither band).
+            if (yDip < popup::searchRowHeightDip(render::textScaleFactor()) &&
+                xDip < static_cast<float>(popupWidths(app_).listDip)) {
                 pvarChild->lVal = kRootChildSearch;
+            } else if (detailsShown(app_) && !app_.moreMenuOpen &&
+                       xDip > static_cast<float>(popupWidths(app_).listDip) &&
+                       xDip < static_cast<float>(popupWidths(app_).listDip +
+                                                  popupWidths(app_).paneDip) &&
+                       app_.selected < app_.resultCount &&
+                       rowVisibleInViewport(app_, app_.selected)) {
+                // X9: one details mapping for both APIs — the pane shows
+                // the selected row. MSAA from Root can only return a
+                // direct child, so return Results (child 2); its own
+                // accHitTest maps the pane point to the selected row,
+                // matching the UIA point query's selected-row result.
+                pvarChild->lVal = kRootChildSecond;
             } else if (secondSlotVisible()) {
                 // Claim the second slot only inside its actual screen
                 // rect (W6): the command bar below the list/menu is the
@@ -2459,7 +2529,9 @@ public:
                        app_.selected < app_.resultCount &&
                        rowVisibleInViewport(app_, app_.selected)) {
                 // Pane region: the pane shows the selected entry, so point
-                // at its row rather than the Results container itself.
+                // at its row rather than the Results container itself —
+                // the same selected-row mapping the UIA point query uses
+                // (X9; from Root, MSAA returns this Results child first).
                 pvarChild->lVal = static_cast<long>(app_.selected + 1);
             } else {
                 pvarChild->lVal = CHILDID_SELF;
@@ -2820,9 +2892,27 @@ public:
                                 : 0.0f,
                             popup::menuTopGapDip(render::textScaleFactor()),
                             popup::menuRowPaddingDip(render::textScaleFactor()));
-                        result = item >= 0
-                                     ? second->childObject(item + 1)
-                                     : second;
+                        // X9: the Menu container fallback is gated to
+                        // the menu card rect. Points below/outside the
+                        // card (command bar, window edges) stay on the
+                        // Root instead of claiming the container for
+                        // every point under the search band.
+                        long cLeft = 0, cTop = 0, cWidth = 0, cHeight = 0;
+                        const bool inCard =
+                            second->nodeScreenRect(&cLeft, &cTop, &cWidth,
+                                                   &cHeight) &&
+                            screenX >= cLeft && screenX < cLeft + cWidth &&
+                            screenY >= cTop && screenY < cTop + cHeight;
+                        if (item >= 0) {
+                            if (AccessibleNode* obj =
+                                    second->childObject(item + 1)) {
+                                result = obj;
+                            } else if (inCard) {
+                                result = second;
+                            }
+                        } else if (inCard) {
+                            result = second;
+                        }
                     } else {
                         const int row = rowAtPoint(app_, point.x, point.y);
                         if (row >= 0) {
@@ -2844,7 +2934,6 @@ public:
                             }
                         }
                     }
-                    if (result == nullptr) result = second;
                 }
             }
         }
@@ -3265,7 +3354,14 @@ private:
                 if (!out.empty()) out += L" ";
                 out += summary;
             }
-            return out;
+            // X4 (partial by design): pull-model UIA clients (both the
+            // UIA_HelpTextPropertyId and MSAA get_accHelp paths route
+            // through here) can read the status sentence from the Search
+            // fold. The Root description keeps carrying it too — the
+            // duplication is intentional for pull clients. No live-region
+            // push is built; whether AT announces changes still needs a
+            // real AT probe (see ui-spec §4.5).
+            return popup::withStatusSentence(out, app_.statusText);
         }
         case Node::Row:
             return resultSubtitle(app_, index_);
@@ -4566,6 +4662,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_CLIPBOARDUPDATE:
         if (app != nullptr && !app->demoMode && app->clipboard != nullptr &&
             clipboard::CaptureUpdate(app->settings.history, *app->clipboard)) {
+            refreshStatusAfterCapture(*app);
             markHistoryChanged(*app);
             if (app->visible && !app->appsMode) onContentChanged(*app);
         }

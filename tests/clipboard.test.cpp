@@ -23,6 +23,7 @@ using tapir::clipboard::NormalizePreview;
 using tapir::clipboard::Privacy;
 using tapir::clipboard::PrivacyFacts;
 using tapir::clipboard::RelativeTime;
+using tapir::clipboard::UsesSimpleTailEllipsis;
 
 tapir::Settings::History Limits(std::size_t maxEntries, std::size_t maxEntryBytes) {
   tapir::Settings::History limits;
@@ -36,6 +37,14 @@ std::wstring PreviewOf(const History& history, std::size_t index) {
 }
 
 }  // namespace
+
+TEST_CASE("clipboard: X2 text/code titles ellipsize simply, link/path keep tail form") {
+  CHECK(UsesSimpleTailEllipsis(ClipboardKind::Text));
+  CHECK(UsesSimpleTailEllipsis(ClipboardKind::Code));
+  CHECK_FALSE(UsesSimpleTailEllipsis(ClipboardKind::Link));
+  CHECK_FALSE(UsesSimpleTailEllipsis(ClipboardKind::Path));
+  CHECK_FALSE(UsesSimpleTailEllipsis(ClipboardKind::Image));
+}
 
 TEST_CASE("clipboard: privacy gate blocks when the exclude format is present") {
   PrivacyFacts facts;

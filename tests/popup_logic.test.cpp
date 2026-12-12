@@ -505,6 +505,73 @@ TEST_CASE("clearAllConfirmed requires the armed count to be unchanged") {
     CHECK(clearAllConfirmed(true, 0, 0));
 }
 
+TEST_CASE("X1 capture refresh clears stale undo promises and re-arms with a fresh count") {
+    using tapir::popup::CaptureStatusAction;
+    CHECK(tapir::popup::statusPromisesUndo(L"Deleted \"x\" (Ctrl+Z to undo)"));
+    CHECK(tapir::popup::statusPromisesUndo(
+        L"Deleted 3 clipboard items (Ctrl+Z to undo)"));
+    CHECK_FALSE(tapir::popup::statusPromisesUndo(L"Restored \"x\""));
+    CHECK_FALSE(tapir::popup::statusPromisesUndo(L"Copied \"x\""));
+    CHECK_FALSE(tapir::popup::statusPromisesUndo(L""));
+    // Undo promise with no snapshot left (a capture invalidated it): clear.
+    CHECK(tapir::popup::captureStatusAction(false, 0, 4,
+                                             L"Deleted \"x\" (Ctrl+Z to undo)", false) ==
+          CaptureStatusAction::ClearStatus);
+    // Same promise while the snapshot still exists: keep.
+    CHECK(tapir::popup::captureStatusAction(false, 0, 4,
+                                             L"Deleted \"x\" (Ctrl+Z to undo)", true) ==
+          CaptureStatusAction::Keep);
+    // Non-undo sentences are untouched by a capture.
+    CHECK(tapir::popup::captureStatusAction(false, 0, 4, L"Copied \"x\"", false) ==
+          CaptureStatusAction::Keep);
+    // Armed: a changed count re-arms, zero disarms, unchanged keeps.
+    CHECK(tapir::popup::captureStatusAction(
+              true, 3, 4, L"Press Ctrl+Shift+Delete again to delete 3 unpinned items",
+              false) == CaptureStatusAction::RearmClearAll);
+    CHECK(tapir::popup::captureStatusAction(
+              true, 3, 0, L"Press Ctrl+Shift+Delete again to delete 3 unpinned items",
+              false) == CaptureStatusAction::DisarmClearAll);
+    CHECK(tapir::popup::captureStatusAction(
+              true, 3, 3, L"Press Ctrl+Shift+Delete again to delete 3 unpinned items",
+              false) == CaptureStatusAction::Keep);
+}
+
+TEST_CASE("X3 arm sentence floor protects through the count token") {
+    const std::wstring_view arm =
+        L"Press Ctrl+Shift+Delete again to delete 12k+ unpinned items";
+    CHECK_EQ(tapir::popup::statusFloorPrefix(arm),
+             L"Press Ctrl+Shift+Delete again to delete 12k+");
+    CHECK_EQ(tapir::popup::statusFloorText(arm),
+             L"Press Ctrl+Shift+Delete again to delete 12k+");
+    CHECK_EQ(tapir::popup::estimatedStatusFloorDip(arm, 1.0f),
+             doctest::Approx(static_cast<float>(
+                                 tapir::popup::statusFloorText(arm).size()) *
+                             5.82f));
+    CHECK_EQ(tapir::popup::statusFloorPrefix(
+                 L"Press Ctrl+Shift+Delete again to delete 1 unpinned item"),
+             L"Press Ctrl+Shift+Delete again to delete 1");
+    // Ordinary sentences still floor at the first word (+ tail).
+    CHECK_EQ(tapir::popup::statusFloorPrefix(L"Deleted \"x\" (Ctrl+Z to undo)"),
+             L"Deleted");
+}
+
+TEST_CASE("X11 status head fit breaks at a word boundary where one exists") {
+    CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(L"Deleted \"abcdef\"", 10U), 7U);
+    CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(L"Deleted \"abcdef\"", 6U), 6U);
+    CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(L"Deleted", 99U), 7U);
+    CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(L"", 5U), 0U);
+    CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(L"one two three", 7U), 3U);
+    CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(L"one two three", 8U), 7U);
+}
+
+TEST_CASE("X4 status sentence appends to the Search help fold") {
+    CHECK_EQ(tapir::popup::withStatusSentence(L"Del Delete.", L"Deleted \"x\""),
+             L"Del Delete. Deleted \"x\"");
+    CHECK_EQ(tapir::popup::withStatusSentence(L"", L"Deleted \"x\""), L"Deleted \"x\"");
+    CHECK_EQ(tapir::popup::withStatusSentence(L"hints", L""), L"hints");
+    CHECK_EQ(tapir::popup::withStatusSentence(L"", L""), L"");
+}
+
 TEST_CASE("forSelectedItemLabel trims and falls back on whitespace-only names") {
     CHECK_EQ(forSelectedItemLabel(L"Google Chrome"), L"For Google Chrome");
     CHECK_EQ(forSelectedItemLabel(L"  padded  "), L"For padded");
@@ -1067,6 +1134,10 @@ TEST_CASE("W10 glyph boxes scale with the text factor and are identical at 1.0")
     CHECK_EQ(tapir::popup::searchGlyphBoxDip(1.5f), 30.0f);
     CHECK_EQ(tapir::popup::searchGlyphBoxDip(2.0f), 40.0f);
     CHECK_EQ(tapir::popup::funnelGlyphBoxDip(1.5f), 30.0f);
+    // X8: the funnel advance scales with the glyph box (base 24 DIP).
+    CHECK_EQ(tapir::popup::funnelAdvanceDip(1.0f), 24.0f);
+    CHECK_EQ(tapir::popup::funnelAdvanceDip(1.5f), 36.0f);
+    CHECK_EQ(tapir::popup::funnelAdvanceDip(2.0f), 48.0f);
     CHECK_EQ(tapir::popup::headerTextOffsetDip(1.5f), 9.0f);
     CHECK_EQ(tapir::popup::headerTextOffsetDip(2.0f), 12.0f);
     CHECK_EQ(tapir::popup::pinMarkerWidthDip(1.5f), 24.0f);
@@ -1080,12 +1151,6 @@ TEST_CASE("W10 glyph boxes scale with the text factor and are identical at 1.0")
 }
 
 TEST_CASE("W2 single-line clipboard title reserves the timestamp width") {
-    // Timestamp estimate: label-tier chars at 5.35 DIP (factor 1).
-    CHECK_EQ(tapir::popup::estimatedTimestampWidthDip(L"2m ago", 1.0f),
-             doctest::Approx(6.0f * 5.35f));
-    CHECK_EQ(tapir::popup::estimatedTimestampWidthDip(L"2m ago", 2.0f),
-             doctest::Approx(12.0f * 5.35f));
-    CHECK_EQ(tapir::popup::estimatedTimestampWidthDip(L"", 1.0f), 0.0f);
     // On the title line: title width gives up stamp + 8 DIP gap.
     CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(500.0f, 60.0f, true),
              doctest::Approx(432.0f));

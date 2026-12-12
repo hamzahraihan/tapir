@@ -99,6 +99,10 @@ float emptyLabelHeightDip(float textScale) noexcept;
 // funnel box and the section-header text offset (W10).
 float searchGlyphBoxDip(float textScale) noexcept;
 float funnelGlyphBoxDip(float textScale) noexcept;
+// Funnel advance past its glyph box (base 24 DIP, X8): tracks the scaled
+// glyph box so the spelled-out "filter" word never overprints the glyph
+// at textScale > 1. Renderer, wrap estimator and bar builder share it.
+float funnelAdvanceDip(float textScale) noexcept;
 float headerTextOffsetDip(float textScale) noexcept;
 // Details-pane footer bands (bases: thirds row 24, stacked block 44, box
 // 18) and the result-row icon tile (base 32), scaled by the same factor.
@@ -110,6 +114,17 @@ float iconTileSizeDip(float textScale) noexcept;
 // any status-clearing event; a changed count re-arms instead).
 bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
                        std::size_t currentUnpinnedCount) noexcept;
+// X1: a status sentence promises undo when it carries the "(Ctrl+Z to
+// undo)" tail (the deleted-entry / cleared-unpinned forms).
+bool statusPromisesUndo(std::wstring_view status) noexcept;
+// What a clipboard capture (which invalidates the undo snapshot) must do
+// to a live status sentence/arm: clear a now-false undo promise, re-arm
+// the clear-all prompt at the fresh count, disarm it at zero, else keep.
+enum class CaptureStatusAction { Keep, ClearStatus, RearmClearAll, DisarmClearAll };
+CaptureStatusAction captureStatusAction(bool armed, std::size_t armedUnpinnedCount,
+                                        std::size_t currentUnpinnedCount,
+                                        std::wstring_view status,
+                                        bool hasUndoSnapshot) noexcept;
 // Confirm-cap visibility for the arm-and-confirm prompt (W3): the cap is
 // part of the command bar, so it shows exactly while armed and the bar is
 // drawn (Clipboard mode, More menu closed). The caller wires the cap's
@@ -125,6 +140,12 @@ std::wstring forSelectedItemLabel(std::wstring_view nameOrPreview);
 std::wstring accessibleRootDescription(std::wstring_view status,
                                        std::wstring_view emptyLabel,
                                        bool showEmptyState);
+// X4: the Search HelpText fold appends the status sentence (single-space
+// joined) so pull-model UIA/MSAA clients can read it there too. The Root
+// description keeps carrying it as well (intentional duplication for
+// pull clients; no live-region push is built).
+std::wstring withStatusSentence(std::wstring_view helpText,
+                                std::wstring_view status);
 // Menu-open announcement for assistive tech: names the target item (when
 // the menu names one) and how many actions are offered.
 std::wstring menuTargetAnnouncement(std::wstring_view itemName,
@@ -236,14 +257,23 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
 // decideBarLayout.
 float estimatedCapBlockDip(const BarCapText& cap, float textScale) noexcept;
 float estimatedStatusWidthDip(std::wstring_view status, float textScale) noexcept;
-// Tail-aware status floor estimate (W1): first word (with the ✕ prefix
-// for failures) plus the remedy tail, at the status per-char estimate.
-// The estimator form of statusFloorText's length.
+// Tail-aware status floor estimate (W1/X3): floor prefix (first word, ✕
+// prefix for failures, or through the count for the arm prompt) plus the
+// remedy tail, at the status per-char estimate. The estimator form of
+// statusFloorText's length.
 float estimatedStatusFloorDip(std::wstring_view status, float textScale) noexcept;
+// X11: length of the longest prefix of `text` within `fitChars` that ends
+// at a word boundary (last space/tab in the fitted run, excluded), or
+// `fitChars` itself when no boundary exists there (single long word).
+// Lets status-head ellipsization avoid a mid-word stub where possible.
+std::size_t wordBoundaryPrefixLength(std::wstring_view text,
+                                     std::size_t fitChars) noexcept;
 // The status sentence's floor prefix: "✕ " + first word for failure-marked
-// sentences, the first word otherwise. The renderer measures this prefix
-// with the real status format for its failure-color sniff; the floor
-// allocation itself is the tail-aware sum (see statusFloorText).
+// sentences, the first word otherwise — except the clear-all arm prompt,
+// whose floor runs through the count token (X3), so the count is
+// protected before the remedy-less prompt clips. The renderer measures
+// this prefix with the real status format for its failure-color sniff;
+// the floor allocation itself is the tail-aware sum (see statusFloorText).
 std::wstring_view statusFloorPrefix(std::wstring_view status) noexcept;
 // The status sentence's remedy tail: the trailing parenthetical
 // (" (Ctrl+Z to undo)") when present, else the em-dash prescription
@@ -348,11 +378,6 @@ bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexc
 // skipped, the letter is upper-cased, and an empty name falls back to '?'.
 wchar_t letterTileInitial(std::wstring_view name) noexcept;
 
-// Estimated timestamp width at the label tier (per-char DIP at factor 1,
-// scaled by `textScale`) — the estimator form of the renderer's measured
-// stamp width, for planning/tests (W2).
-float estimatedTimestampWidthDip(std::wstring_view timestampLabel,
-                                 float textScale) noexcept;
 // Gap kept between a title and a same-baseline timestamp (W2).
 inline constexpr float kTimestampTitleGapDip = 8.0f;
 // Title width after reserving a timestamp that rides the title baseline

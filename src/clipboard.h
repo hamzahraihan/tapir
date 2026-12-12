@@ -40,6 +40,10 @@ struct Entry {
 // clipboard, and none of them log payload text.
 // Plain-word label for a kind (details footer, accessibility subtitle).
 std::wstring_view KindLabel(ClipboardKind kind) noexcept;
+// X2: Text/Code previews are prose/code snippets whose titles take a
+// simple tail ellipsis. Link/Path keep their tail-aware (last-component)
+// form instead; Image titles are not free text.
+bool UsesSimpleTailEllipsis(ClipboardKind kind) noexcept;
 ClipboardKind Classify(std::wstring_view text) noexcept;
 std::wstring NormalizePreview(std::wstring_view text);
 std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime);

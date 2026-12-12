@@ -179,6 +179,10 @@ float funnelGlyphBoxDip(float textScale) noexcept {
     return scaledHeightDip(20.0f, textScale);
 }
 
+float funnelAdvanceDip(float textScale) noexcept {
+    return scaledHeightDip(24.0f, textScale);
+}
+
 float headerTextOffsetDip(float textScale) noexcept {
     return scaledHeightDip(6.0f, textScale);
 }
@@ -194,6 +198,27 @@ bool clearAllConfirmCapShown(bool armed, bool appsMode, bool moreMenuOpen) noexc
 bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
                        std::size_t currentUnpinnedCount) noexcept {
     return armed && armedUnpinnedCount == currentUnpinnedCount;
+}
+
+bool statusPromisesUndo(std::wstring_view status) noexcept {
+    return status.find(L"(Ctrl+Z to undo)") != std::wstring_view::npos;
+}
+
+CaptureStatusAction captureStatusAction(bool armed, std::size_t armedUnpinnedCount,
+                                        std::size_t currentUnpinnedCount,
+                                        std::wstring_view status,
+                                        bool hasUndoSnapshot) noexcept {
+    if (armed) {
+        if (currentUnpinnedCount == 0) return CaptureStatusAction::DisarmClearAll;
+        if (currentUnpinnedCount != armedUnpinnedCount) {
+            return CaptureStatusAction::RearmClearAll;
+        }
+        return CaptureStatusAction::Keep;
+    }
+    if (statusPromisesUndo(status) && !hasUndoSnapshot) {
+        return CaptureStatusAction::ClearStatus;
+    }
+    return CaptureStatusAction::Keep;
 }
 
 std::wstring forSelectedItemLabel(std::wstring_view nameOrPreview) {
@@ -221,6 +246,16 @@ std::wstring cappedFullText(std::wstring_view text) {
     std::wstring capped(text.substr(0, kMaxChars));
     capped.push_back(L'\u2026');
     return capped;
+}
+
+std::wstring withStatusSentence(std::wstring_view helpText,
+                                std::wstring_view status) {
+    if (status.empty()) return std::wstring(helpText);
+    if (helpText.empty()) return std::wstring(status);
+    std::wstring out(helpText);
+    out.push_back(L' ');
+    out.append(status);
+    return out;
 }
 
 std::wstring accessibleRootDescription(std::wstring_view status,
@@ -337,7 +372,29 @@ float estimatedStatusWidthDip(std::wstring_view status, float textScale) noexcep
   return static_cast<float>(status.size()) * kStatusCharDip * textScale;
 }
 
+std::size_t wordBoundaryPrefixLength(std::wstring_view text,
+                                     std::size_t fitChars) noexcept {
+  if (fitChars >= text.size()) return text.size();
+  const std::size_t space = text.substr(0, fitChars).find_last_of(L" \t");
+  if (space == std::wstring_view::npos || space == 0) return fitChars;
+  return space;
+}
+
 std::wstring_view statusFloorPrefix(std::wstring_view status) noexcept {
+  // X3: the clear-all arm prompt floors through its count token ("Press
+  // Ctrl+Shift+Delete again to delete 12k+"), so the count — the number
+  // the confirmation acts on — is protected before the prompt clips.
+  constexpr std::wstring_view kArmPrefix =
+      L"Press Ctrl+Shift+Delete again to delete ";
+  if (status.rfind(kArmPrefix, 0) == 0) {
+    std::size_t end = kArmPrefix.size();
+    while (end < status.size() &&
+           ((status[end] >= L'0' && status[end] <= L'9') || status[end] == L'k' ||
+            status[end] == L'+')) {
+      ++end;
+    }
+    return status.substr(0, end);
+  }
   // Failure-marked sentences floor at "✕ " + first word (keeps the ✕-sniff
   // and the verb visible); other sentences floor at their first word.
   std::size_t end = 0;
@@ -489,7 +546,7 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                      std::wstring_view status) noexcept {
   float leading = 16.0f; // left margin
   if (funnelShown) {
-    leading += 24.0f;
+    leading += funnelAdvanceDip(textScale);
     if (funnelLabelShown) {
       // The literal "filter" measured 22.1 DIP at 11pt (lowercase, narrow).
       leading += 22.1f * textScale + 8.0f;
@@ -690,11 +747,6 @@ bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexc
   if (completion.empty() || text.hasSelection() || text.caret() != text.value().size()) return false;
   text.assign(completion);
   return true;
-}
-
-float estimatedTimestampWidthDip(std::wstring_view timestampLabel,
-                                 float textScale) noexcept {
-  return static_cast<float>(timestampLabel.size()) * kLabelCharDip * textScale;
 }
 
 float titleWidthReservingTimestampDip(float baseTitleWidthDip,

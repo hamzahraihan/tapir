@@ -142,7 +142,12 @@ struct Painter::Impl {
     float modePillHeightDip = 0.0f;
     // Clickable command-bar cap rects (DIP, glyph+label) from the most
     // recent draw. Kinds: 1 primary, 2 Actions/Esc slot, 3 Del, 4 Pin,
-    // 5 Undo, 6 Shift+Enter, 7 ghost Complete.
+    // 5 Undo, 6 Shift+Enter, 7 ghost Complete, 8 clear-all Confirm.
+    // drawnCapLine[kind] (X5): line the kind was drawn on in that draw
+    // (0 not drawn, 1 line 1, 2 line 2); barDrawnValid is false until a
+    // command bar has actually been drawn.
+    std::array<int, 9> drawnCapLine{};
+    bool barDrawnValid = false;
     struct CapHit {
         float left = 0.0f;
         float top = 0.0f;
@@ -618,12 +623,45 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
     const bool onHighlight = highContrast && row.selected;
     ID2D1Brush* bodyBrush = onHighlight ? p.selectionForeground.Get() : p.foreground.Get();
     ID2D1Brush* matchBrush = onHighlight ? p.selectionForeground.Get() : p.accent.Get();
+    // Tail modes for the final segment: 0 plain, 1 path/URL-aware
+    // trimming (Link/Path), 2 simple measured prefix+ellipsis (X2,
+    // Text/Code — DirectWrite trimming does not engage under NO_WRAP,
+    // so the fit is measured here like fitToWidth does for the status).
     const auto drawPart = [&](tapir::util::TextFormatId id, ID2D1Brush* brush,
-                               std::wstring_view part, bool tail) {
+                               std::wstring_view part, int tailMode) {
         const float remaining = std::max(0.0f, maxW - used);
-        if (tail) {
+        if (tailMode == 1) {
             used += drawSegmentCustom(p, formatFor(p, id), brush, part, x + used, y,
                                        remaining, h, true, delimiter);
+        } else if (tailMode == 2) {
+            IDWriteTextFormat* format = formatFor(p, id);
+            if (format == nullptr || remaining <= 0.0f) return;
+            const float wide = 10000.0f;
+            if (textWidthCustom(p, format, part, wide, h) <= remaining) {
+                used += drawSegmentCustom(p, format, brush, part, x + used, y,
+                                           remaining, h, false);
+                return;
+            }
+            std::size_t lo = 0;
+            std::size_t hi = part.size();
+            while (lo < hi) {
+                const std::size_t mid = lo + (hi - lo + 1) / 2;
+                std::wstring probe(part.substr(0, mid));
+                probe.push_back(L'\u2026');
+                if (textWidthCustom(p, format, probe, wide, h) <= remaining) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            if (lo == 0 &&
+                textWidthCustom(p, format, L"\u2026", wide, h) > remaining) {
+                return; // below one ellipsis width: draw nothing (W9)
+            }
+            std::wstring fitted(part.substr(0, lo));
+            fitted.push_back(L'\u2026');
+            used += drawSegmentCustom(p, format, brush, fitted, x + used, y,
+                                       remaining, h, false);
         } else {
             used += drawSegment(p, id, brush, part, x + used, y, remaining, h);
         }
@@ -634,15 +672,16 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
         if (match < pos || match >= row.title.size()) continue;
         if (match > pos) {
             drawPart(tapir::util::TextFormatId::title, bodyBrush,
-                      row.title.substr(pos, match - pos), false);
+                      row.title.substr(pos, match - pos), 0);
         }
         drawPart(tapir::util::TextFormatId::titleStrong, matchBrush,
-                 row.title.substr(match, 1), false);
+                 row.title.substr(match, 1), 0);
         pos = match + 1;
     }
     if (pos < row.title.size() && used < maxW) {
+        const int tailMode = row.tailEllipsis ? 1 : (row.simpleTailEllipsis ? 2 : 0);
         drawPart(tapir::util::TextFormatId::title, bodyBrush,
-                 row.title.substr(pos), row.tailEllipsis);
+                 row.title.substr(pos), tailMode);
     }
     return used;
 }
@@ -995,9 +1034,11 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
 // Longest prefix of `text` (plus an ellipsis) that fits `maxW` at this
 // format, or the text unchanged when it fits. DirectWrite trimming does
 // not engage under NO_WRAP, so the status sentence ellipsizes manually
-// instead of hard-clipping mid-word.
+// instead of hard-clipping mid-word. With `wordBoundary` (status head
+// only, X11) the fitted prefix backs off to its last space where one
+// exists, so the ellipsis does not land mid-word ("Delet…").
 std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view text,
-                        float maxW, float h) {
+                        float maxW, float h, bool wordBoundary = false) {
     const float wide = 10000.0f;
     if (textWidthCustom(p, format, text, wide, h) <= maxW) return std::wstring(text);
     std::size_t lo = 0;
@@ -1012,6 +1053,7 @@ std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view te
             hi = mid - 1;
         }
     }
+    if (wordBoundary) lo = popup::wordBoundaryPrefixLength(text, lo);
     std::wstring fitted(text.substr(0, lo));
     fitted.push_back(L'\u2026');
     return fitted;
@@ -1021,8 +1063,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                     float y, float width, float height, float scale) {
     p.target->FillRectangle(D2D1::RectF(0.0f, y, width, y + scale), p.surface.Get());
     p.capCount = 0;
+    p.drawnCapLine.fill(0);
+    p.barDrawnValid = true;
     const float capH = popup::keycapHeightDip(p.textScale);
-    const auto storeCap = [&](float x, float y, float w, int kind) {
+    const auto storeCap = [&](float x, float y, float w, int kind, int line = 1) {
+        if (kind >= 1 && kind <= 8) p.drawnCapLine[static_cast<std::size_t>(kind)] = line;
         if (p.capCount < p.caps.size()) {
             p.caps[p.capCount++] = {x / scale, y / scale, w / scale, capH, kind};
         }
@@ -1039,7 +1084,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(),
                      std::wstring_view(&bar.filterGlyph, 1), left, y,
                      popup::funnelGlyphBoxDip(p.textScale) * scale, singleH);
-        left += 24.0f * scale;
+        left += popup::funnelAdvanceDip(p.textScale) * scale;
         // Always spell the glyph out (U8): a lone funnel glyph explains
         // nothing at narrow configured widths. The estimator mirrors this.
         {
@@ -1167,9 +1212,22 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                             scale);
             left += bw + 12.0f * scale;
         } else if (bar.wrapped) {
-            storeCap(left2, capY2, bw, leftCaps[i].kind);
-            drawActionBlock(p, leftCaps[i].key, leftCaps[i].label, left2, capY2, singleH,
-                            scale);
+            // X6: clamp line-2 extents into the bar rect — a cap that
+            // would run past the right margin draws (and hit-tests) only
+            // within the remaining bar width, clipped to its slot.
+            const float line2Right = width - 16.0f * scale;
+            const float avail2 = line2Right - left2;
+            if (avail2 > 0.0f) {
+                const float drawnBw = std::min(bw, avail2);
+                p.target->PushAxisAlignedClip(
+                    D2D1::RectF(left2, capY2, left2 + drawnBw,
+                                capY2 + capH * scale),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                storeCap(left2, capY2, drawnBw, leftCaps[i].kind, 2);
+                drawActionBlock(p, leftCaps[i].key, leftCaps[i].label, left2, capY2,
+                                singleH, scale);
+                p.target->PopAxisAlignedClip();
+            }
             left2 += bw + 12.0f * scale;
         }
     }
@@ -1235,12 +1293,25 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
             }
             const float drawnW = capW + (fitted.empty() ? 0.0f : 6.0f * scale + fittedW);
             xLine1 -= drawnW;
-            storeCap(xLine1, capY, drawnW, rightCaps[n].kind);
-            const float drawnCapW = keyCap(p, rightCaps[n].key, xLine1, capY, scale);
-            if (!fitted.empty()) {
-                drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), fitted,
-                             xLine1 + drawnCapW + 6.0f * scale, capY,
-                             fittedW + scale, capH * scale);
+            // X6: the keycap-alone width can still exceed the allocation
+            // beside the left caps/status at extreme narrow widths.
+            // Clamp the painted/hit extent to the allocation (right-
+            // anchored, clipped) so it never overpaints the left segment.
+            const float clampedW = std::min(drawnW, availPx);
+            if (clampedW > 0.0f) {
+                const float visibleLeft = xLine1 + (drawnW - clampedW);
+                p.target->PushAxisAlignedClip(
+                    D2D1::RectF(visibleLeft, capY, xLine1 + drawnW,
+                                capY + capH * scale),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                storeCap(visibleLeft, capY, clampedW, rightCaps[n].kind);
+                const float drawnCapW = keyCap(p, rightCaps[n].key, xLine1, capY, scale);
+                if (!fitted.empty()) {
+                    drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
+                                 fitted, xLine1 + drawnCapW + 6.0f * scale, capY,
+                                 fittedW + scale, capH * scale);
+                }
+                p.target->PopAxisAlignedClip();
             }
             bool shownBelow = false;
             for (std::size_t j = 0; j < n; ++j) {
@@ -1301,7 +1372,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                         const std::wstring_view head =
                             status.substr(0, status.size() - tail.size());
                         shown = fitToWidth(p, p.statusFormat.Get(), head,
-                                           headBudget, singleH);
+                                           headBudget, singleH, true);
                         shown.append(tail);
                         haveShown = true;
                     }
@@ -1405,6 +1476,12 @@ int Painter::capAt(float xDip, float yDip) const {
     return -1;
 }
 
+int Painter::drawnCapLine(int kind) const {
+    if (!impl_ || !impl_->barDrawnValid) return -1;
+    if (kind < 1 || kind > 8) return 0;
+    return impl_->drawnCapLine[static_cast<std::size_t>(kind)];
+}
+
 void Painter::setTarget(ComPtr<ID2D1RenderTarget> target) {
     if (!impl_ || !target) return;
     impl_->target = std::move(target);
@@ -1436,6 +1513,8 @@ void Painter::draw(const PaletteView& view) {
     // double-scale layout while glyphs stayed small.
     const float scale = 1.0f;
     p.capCount = 0;
+    p.drawnCapLine.fill(0);
+    p.barDrawnValid = false;
     // If the text-size factor moved without an applySettings recreation
     // (e.g. a settings broadcast that skipped it), recreate formats and
     // drop cached layouts here so no frame mixes old/new text metrics.
@@ -1512,9 +1591,9 @@ void Painter::draw(const PaletteView& view) {
         };
 
         if (view.showEmptyState) {
-            if (headerCount > 0 && view.sections != nullptr && view.sectionCount > 0) {
-                drawHeader(view.sections[0].text);
-            }
+            // No section header above the empty label: the window
+            // zeroes sectionCount in this state (headerCount is 0), so
+            // there is never a header to draw here (X10 dead draw).
             const float emptyLabelH = popup::emptyLabelHeightDip(textFactor);
             drawSegmentCustom(p, p.emptyLabelFormat.Get(), p.muted.Get(), view.emptyLabel,
                                0.0f, y + rowHeight * 0.5f - emptyLabelH * 0.5f * scale,
@@ -1567,12 +1646,14 @@ void Painter::draw(const PaletteView& view) {
                     D2D1::RectF(8.0f * scale, edgeTop + 2.0f * scale,
                                 listWidth - 8.0f * scale, edgeTop + rowHeight - 2.0f * scale),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                // X11: 3.0 DIP stroke (was 2.5) on the existing muted
+                // token so the edge cue reads at small sizes.
                 p.target->DrawLine(D2D1::Point2F(cx - 6.0f * scale, armY),
                                    D2D1::Point2F(cx, apexY), p.muted.Get(),
-                                   2.5f * scale);
+                                   3.0f * scale);
                 p.target->DrawLine(D2D1::Point2F(cx, apexY),
                                    D2D1::Point2F(cx + 6.0f * scale, armY),
-                                   p.muted.Get(), 2.5f * scale);
+                                   p.muted.Get(), 3.0f * scale);
                 p.target->PopAxisAlignedClip();
             }
 

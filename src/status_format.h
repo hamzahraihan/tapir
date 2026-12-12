@@ -8,14 +8,16 @@
 
 namespace tapir::status {
 
-// The visible half of a failure. `paste::failureText` stays the log format
-// (`tapir: paste failed - <reason>`); these strings are what the command bar
-// shows: one short sentence, the action and the reason, no codes, no paths.
-// Failure sentences carry a leading ✕ marker (successes and notices do not)
-// so severity reads at a glance. A failure is never silent: the same event
-// writes the log line and sets the status line, and the line clears via
-// clearStatus on query-changing edits (typing, Backspace/Delete repairs,
-// ghost completion), mode switch, Esc-clear or hide.
+// The visible half of the status sentences below. `paste::failureText`
+// stays the log format (`tapir: paste failed - <reason>`); these strings
+// are what the command bar shows: one short sentence, no codes, no paths.
+// Failure and did-nothing sentences carry a leading ✕ marker (see the
+// did-nothing group below); successes and the clear-all arm prompt do
+// not, so severity reads at a glance. A failure is never silent: the same
+// event writes the log line and sets the status line, and the line
+// clears via clearStatus on query-changing edits (typing,
+// Backspace/Delete repairs, ghost completion), mode switch, Esc-clear
+// or hide.
 std::wstring pasteFailure(paste::Failure failure);
 
 // ShellExecuteEx refused, or the launch target went away between index and
@@ -78,8 +80,9 @@ std::wstring ctrlZUnavailableInMenu();
 // the filter is what came up empty).
 std::wstring noActionMatchesFilter();
 // Failure sentences for the remaining silent paths, same cause +
-// prescription shape as the eight above: a paste with no item selected, a
-// refused removal, and a clear-all with nothing unpinned to remove.
+// prescription shape as the failure sentences above: a paste with no
+// item selected, a refused removal, and a clear-all with nothing
+// unpinned to remove.
 std::wstring pasteNothingSelected();
 std::wstring deleteFailure();
 std::wstring clearUnpinnedFailure();
@@ -88,6 +91,10 @@ std::wstring clearUnpinnedFailure();
 // abbreviates above 9999 ("12k+") so the sentence stays inside the
 // one-line budget at any history size.
 std::wstring clearAllArmSentence(std::size_t unpinnedCount);
+// Confirm-cap label while armed (leading space per the label convention):
+// ` Delete all (N)` with the same >9999 abbreviation as the arm prompt,
+// so the count survives even where the sentence itself truncates (X3).
+std::wstring clearAllConfirmLabel(std::size_t unpinnedCount);
 
 // Copy confirmations (`Copied …`), naming what was copied with the same
 // quoted-preview truncation: a clipboard entry by its preview, an app by

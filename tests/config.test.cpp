@@ -305,6 +305,20 @@ max_entries = 99999999999
     CHECK(parsed.diagnostics.size() == 2);
 }
 
+TEST_CASE("X6 window width floors at 320 DIP") {
+    const ParseResult narrow = tapir::config::parse("[window]\nwidth = 100\n");
+    REQUIRE(narrow.valid);
+    CHECK(narrow.settings.window.widthDip == 680);
+    CHECK(narrow.diagnostics.size() == 1);
+    const ParseResult floor = tapir::config::parse("[window]\nwidth = 320\n");
+    REQUIRE(floor.valid);
+    CHECK(floor.diagnostics.empty());
+    CHECK(floor.settings.window.widthDip == 320);
+    const ParseResult justBelow = tapir::config::parse("[window]\nwidth = 319\n");
+    REQUIRE(justBelow.valid);
+    CHECK(justBelow.settings.window.widthDip == 680);
+}
+
 TEST_CASE("warning messages do not echo configuration values") {
     const ParseResult parsed = tapir::config::parse("[history]\nmax_entries = \"SECRET-CLIPBOARD-TEXT\"\n");
     REQUIRE_FALSE(parsed.diagnostics.empty());

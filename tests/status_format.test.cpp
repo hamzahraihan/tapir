@@ -13,6 +13,7 @@ using tapir::status::copiedEntry;
 using tapir::status::copiedPath;
 using tapir::status::copiedText;
 using tapir::status::clearAllArmSentence;
+using tapir::status::clearAllConfirmLabel;
 using tapir::status::copyFailure;
 using tapir::status::ctrlZUnavailableInMenu;
 using tapir::status::ctrlZUnavailableOnApps;
@@ -200,6 +201,11 @@ TEST_CASE("the clear-all arm sentence is a plain prompt naming the live count") 
     CHECK(clearAllArmSentence(12345).size() <= 62);
     CHECK(clearAllArmSentence(9999).size() <= 62);
     CHECK(clearAllArmSentence(9999).find(L"9999") != std::wstring::npos);
+    // X3: the confirm cap label carries the same (abbreviated) count.
+    CHECK(clearAllConfirmLabel(1) == L" Delete all (1)");
+    CHECK(clearAllConfirmLabel(3) == L" Delete all (3)");
+    CHECK(clearAllConfirmLabel(12345) == L" Delete all (12k+)");
+    CHECK(clearAllConfirmLabel(9999) == L" Delete all (9999)");
 }
 
 TEST_CASE("a cut text is named by what was removed, truncated like the copy forms") {
