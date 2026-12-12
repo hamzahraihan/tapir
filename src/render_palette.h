@@ -8,10 +8,13 @@ namespace tapir::render {
 inline constexpr double kMinimumTextContrastRatio = 4.5;
 
 // Correction target for non-high-contrast text colors. They are drawn as a
-// 0.95-alpha tint over the DWM acrylic backdrop, so correcting to exactly
-// 4.5:1 against the solid surfaces could dip below 4.5:1 once composited;
-// correcting to 4.6:1 against the raw surfaces keeps the margin. The
-// high-contrast path keeps the 4.5:1 minimum unchanged.
+// tint at the configured backdrop opacity (default 0.95, range 0.0–1.0)
+// over the DWM acrylic backdrop, so correcting to exactly 4.5:1 against the
+// solid surfaces could dip below 4.5:1 once composited; correcting to
+// 4.6:1 against the raw surfaces keeps the margin. The guarantee assumes
+// backdrop_opacity at its default (0.95): below that, the composited
+// ground shifts toward the unknown backdrop and no ratio is guaranteed.
+// The high-contrast path keeps the 4.5:1 minimum unchanged.
 inline constexpr double kCorrectedTextContrastRatio = 4.6;
 
 struct PaletteColors {

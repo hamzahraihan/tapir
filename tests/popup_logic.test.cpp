@@ -37,6 +37,13 @@ using tapir::popup::selectionAnnounceable;
 using tapir::popup::slideVisibleRow;
 using tapir::popup::appKindLabel;
 using tapir::popup::cappedFullText;
+using tapir::popup::BarLayoutDecision;
+using tapir::popup::clearAllConfirmed;
+using tapir::popup::commandBarHeightDip;
+using tapir::popup::decideBarLayout;
+using tapir::popup::detailsFooterBandDip;
+using tapir::popup::detailsFooterBoxDip;
+using tapir::popup::iconTileSizeDip;
 using tapir::popup::ModeQueryBuffers;
 using tapir::popup::menuTargetAnnouncement;
 using tapir::popup::pageClampedIndex;
@@ -367,22 +374,130 @@ TEST_CASE("band heights scale with the text factor and are identical at 1.0") {
     }
 }
 
-TEST_CASE("wrapped bar keeps the primary cap on line 1 and wraps secondaries") {
+TEST_CASE("wrapped bar anchors every right cap on line 1; left remainder flows to line 2") {
+    // V1: line 2 must never hold Actions alone — right caps anchor on
+    // line 1 and yielded left caps flow to line 2 instead.
     using tapir::popup::BarCapText;
     const std::array<BarCapText, 3> right{BarCapText{L"Enter", L" Paste"},
                                           BarCapText{L"Shift+Enter", L" Copy"},
                                           BarCapText{L"Ctrl+K", L" Actions"}};
-    REQUIRE_EQ(tapir::popup::wrappedRightLine2Begin(right), 1U);
+    REQUIRE_EQ(tapir::popup::wrappedRightLine2Begin(right), 3U);
     CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 0));
-    CHECK(tapir::popup::rightCapWrapsToLine2(right, 1));
-    CHECK(tapir::popup::rightCapWrapsToLine2(right, 2));
-    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 3));
-    const std::array<BarCapText, 1> only{BarCapText{L"Enter", L" Open"}};
-    CHECK_EQ(tapir::popup::wrappedRightLine2Begin(only), 1U);
-    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(only, 0));
+    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 1));
+    CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(right, 2));
     const std::array<BarCapText, 0> none{};
     CHECK_EQ(tapir::popup::wrappedRightLine2Begin(none), 0U);
     CHECK_FALSE(tapir::popup::rightCapWrapsToLine2(none, 0));
+}
+
+TEST_CASE("decideBarLayout yields left caps in rank order before touching the right segment") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
+    const std::array<float, 3> leftW{80.0f, 70.0f, 60.0f};
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::array<float, 2> rightW{90.0f, 80.0f};
+    // Available starts at 208 < 300: Pin yields (rank 1, avail 290, still
+    // short), then Del yields (rank 2, avail 382) and the status fits.
+    const BarLayoutDecision d =
+        decideBarLayout(680.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true);
+    REQUIRE_EQ(d.leftCount, 3U);
+    CHECK_FALSE(d.leftShown[1]); // Pin (rank 1) yielded first
+    CHECK_FALSE(d.leftShown[0]); // Del (rank 2) yielded second
+    CHECK(d.leftShown[2]);       // Undo (rank 3) still shown
+    CHECK(d.rightShown[0]);
+    CHECK(d.rightShown[1]);
+    CHECK_FALSE(d.primaryEllipsized);
+    CHECK_FALSE(d.statusEllipsized);
+    CHECK_EQ(d.statusAllocatedDip, doctest::Approx(300.0f));
+}
+
+TEST_CASE("decideBarLayout ellipsizes the primary but never hides it or bare-ellipsizes status") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 1> left{BarCapText{L"Del", L" Delete", 2}};
+    const std::array<float, 1> leftW{80.0f};
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::array<float, 2> rightW{200.0f, 90.0f};
+    // 400 wide, status 300 with floor 200: after left + Actions yield,
+    // available is 400-16-12-16-200 = 156 < floor, so the primary
+    // ellipsizes and the status keeps its floor allocation.
+    const BarLayoutDecision d =
+        decideBarLayout(400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 200.0f, true);
+    CHECK_FALSE(d.leftShown[0]);
+    CHECK_FALSE(d.rightShown[1]); // Actions yielded before primary ellipsizes
+    CHECK(d.rightShown[0]);       // primary never hidden
+    CHECK(d.primaryEllipsized);
+    CHECK(d.statusEllipsized);
+    CHECK_EQ(d.statusAllocatedDip, doctest::Approx(200.0f));
+}
+
+TEST_CASE("estimated status floor keeps the failure prefix and first word") {
+    // 5.82 DIP/char at factor 1 (the documented status-tier estimate):
+    // a failure floors at "✕ " + first word so an ellipsized sentence
+    // still carries the ✕ the renderer sniffs for its failure color,
+    // and any other sentence floors at its first word.
+    CHECK_EQ(tapir::popup::estimatedStatusFloorDip(
+                 L"\u2715 Could not paste: the previous window went away", 1.0f),
+             doctest::Approx(7.0f * 5.82f));
+    CHECK_EQ(tapir::popup::estimatedStatusFloorDip(
+                 L"Deleted \"x\" (Ctrl+Z to undo)", 1.0f),
+             doctest::Approx(7.0f * 5.82f));
+    CHECK_EQ(tapir::popup::estimatedStatusFloorDip(
+                 L"\u2715 Could not paste", 2.0f),
+             doctest::Approx(14.0f * 5.82f));
+    CHECK_EQ(tapir::popup::estimatedStatusFloorDip(L"", 1.0f), 0.0f);
+    // The renderer measures this exact prefix for its floor allocation.
+    CHECK_EQ(tapir::popup::statusFloorPrefix(
+                 L"\u2715 Could not paste: the previous window went away"),
+             L"\u2715 Could");
+    CHECK_EQ(tapir::popup::statusFloorPrefix(L"Deleted \"x\" (Ctrl+Z to undo)"),
+             L"Deleted");
+    CHECK_EQ(tapir::popup::statusFloorPrefix(L"Copied"), L"Copied");
+    CHECK(tapir::popup::statusFloorPrefix(L"").empty());
+}
+
+TEST_CASE("decideBarLayout wrapped mode anchors right caps and flows left caps to line 2") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
+    const std::array<float, 3> leftW{80.0f, 70.0f, 60.0f};
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste \"x\" (offscreen)"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::array<float, 2> rightW{260.0f, 80.0f};
+    // Wrapped: right anchored (both shown on line 1); left caps flow out
+    // in rank order until the status (250) fits beside them.
+    const BarLayoutDecision d =
+        decideBarLayout(680.0f, true, 16.0f, left, leftW, right, rightW, 250.0f, 60.0f, true);
+    CHECK(d.rightShown[0]);
+    CHECK(d.rightShown[1]);
+    CHECK_FALSE(d.leftShown[1]); // Pin flowed to line 2 first
+    CHECK_FALSE(d.statusEllipsized);
+    CHECK_EQ(d.statusAllocatedDip, doctest::Approx(250.0f));
+}
+
+TEST_CASE("details footer and tile heights scale with the text factor") {
+    CHECK_EQ(detailsFooterBandDip(false, 1.0f), 24.0f);
+    CHECK_EQ(detailsFooterBandDip(true, 1.0f), 44.0f);
+    CHECK_EQ(detailsFooterBoxDip(1.0f), 18.0f);
+    CHECK_EQ(iconTileSizeDip(1.0f), 32.0f);
+    CHECK_EQ(detailsFooterBandDip(false, 1.5f), 36.0f);
+    CHECK_EQ(detailsFooterBandDip(true, 1.5f), 66.0f);
+    CHECK_EQ(detailsFooterBoxDip(1.5f), 27.0f);
+    CHECK_EQ(iconTileSizeDip(1.5f), 48.0f);
+    CHECK_EQ(detailsFooterBandDip(true, 2.0f), 88.0f);
+    CHECK_EQ(iconTileSizeDip(2.0f), 64.0f);
+}
+
+TEST_CASE("clearAllConfirmed requires the armed count to be unchanged") {
+    CHECK_FALSE(clearAllConfirmed(false, 3, 3));
+    CHECK(clearAllConfirmed(true, 3, 3));
+    CHECK_FALSE(clearAllConfirmed(true, 3, 2));
+    CHECK_FALSE(clearAllConfirmed(true, 3, 4));
+    CHECK(clearAllConfirmed(true, 0, 0));
 }
 
 TEST_CASE("forSelectedItemLabel trims and falls back on whitespace-only names") {
@@ -607,19 +722,20 @@ TEST_CASE("wrap estimator: ordinary delete fits one line at 680") {
     // (then it fits), so the estimator must not wrap.
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
                                          BarCapText{L"Ctrl+P", L" Pin", 1},
-                                         BarCapText{L"Ctrl+Z", L" Undo", 0}};
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
     const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     const std::wstring_view sentence =
         L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
     REQUIRE(sentence.size() == 51);
     CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
-    // At 600 DIP the post-yield estimate sits 8 DIP under the width —
-    // inside the estimator's documented error band — so the safety margin
-    // intentionally wraps there (a wasted line beats a vanished sentence);
-    // at 560 it wraps outright. 680 stays one line (the pass-7 invariant).
-    CHECK(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
-    CHECK(commandBarWraps(560.0f, 1.0f, false, false, left, right, sentence));
+    // The unified decision now models the renderer's full yield chain
+    // (Pin, Del, Undo, Complete) before wrapping: at 600/560 the left caps
+    // yield in rank order and the sentence + right segment still fit one
+    // line, so no wrap — only a right-segment sacrifice or an ellipsized
+    // primary/status wraps (see the triple-state case).
+    CHECK_FALSE(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
+    CHECK_FALSE(commandBarWraps(560.0f, 1.0f, false, false, left, right, sentence));
 }
 
 TEST_CASE("wrap estimator: triple state wraps at 680") {
@@ -628,7 +744,7 @@ TEST_CASE("wrap estimator: triple state wraps at 680") {
     // after Pin and Del yield it still overflows, so it wraps.
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
                                          BarCapText{L"Ctrl+P", L" Pin", 1},
-                                         BarCapText{L"Ctrl+Z", L" Undo", 0}};
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
     const std::array<BarCapText, 2> right{
         BarCapText{L"Enter", L" Paste \"abcdefghijklmnopqrstuvwx\" (offscreen)"},
         BarCapText{L"Ctrl+K", L" Actions"}};

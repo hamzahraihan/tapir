@@ -452,6 +452,13 @@ TEST_CASE("clipboard: classification separates links, code, paths and plain text
 
   CHECK(Classify(L"just some ordinary text") == ClipboardKind::Text);
   CHECK(Classify(L"") == ClipboardKind::Text);
+  // Trimmed-start semantics: a URL mid-sentence is not a Link, and
+  // leading whitespace does not defeat classification.
+  CHECK(Classify(L"curl https://example.com") == ClipboardKind::Text);
+  CHECK(Classify(L"  https://example.com") == ClipboardKind::Link);
+  CHECK(Classify(L"\n\thttps://example.com") == ClipboardKind::Link);
+  CHECK(Classify(L"  {\"a\": 1}") == ClipboardKind::Code);
+  CHECK(Classify(L"  C:\\Users\\asep\\file.txt") == ClipboardKind::Path);
 
   CHECK(ClipboardKind::Image != ClipboardKind::Text);
   CHECK(Classify(L"a picture of a cat") == ClipboardKind::Text);

@@ -82,6 +82,11 @@ std::wstring noActionMatchesFilter();
 std::wstring pasteNothingSelected();
 std::wstring deleteFailure();
 std::wstring clearUnpinnedFailure();
+// Clear-all arm prompt (first invocation): a plain confirmation prompt,
+// deliberately unmarked — neither a failure nor a success. The count
+// abbreviates above 9999 ("12k+") so the sentence stays inside the
+// one-line budget at any history size.
+std::wstring clearAllArmSentence(std::size_t unpinnedCount);
 
 // Copy confirmations (`Copied …`), naming what was copied with the same
 // quoted-preview truncation: a clipboard entry by its preview, an app by

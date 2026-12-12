@@ -122,6 +122,12 @@ struct AppState {
     // nothing has failed; replaced, never stacked; cleared on the next
     // keystroke, mode switch or hide.
     std::wstring statusText;
+    // Clear-all arm-and-confirm: the first invocation arms with the live
+    // unpinned count and shows the arm sentence; a second invocation at
+    // the same count executes (popup::clearAllConfirmed). Any
+    // status-clearing event disarms (see clearStatus in window.cpp).
+    bool clearAllArmed = false;
+    std::size_t clearAllArmedCount = 0;
     input::TextBuffer moreFilter;
     std::size_t moreSelected = 0;
     std::size_t moreCount = 0;

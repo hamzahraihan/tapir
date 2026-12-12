@@ -255,6 +255,13 @@ std::wstring_view KindLabel(ClipboardKind kind) noexcept {
 }
 
 ClipboardKind Classify(std::wstring_view text) noexcept {
+  // Trimmed-start semantics: classification keys off the first real
+  // character, so leading whitespace/newlines (common in copied text) do
+  // not defeat it, and a scheme mentioned mid-sentence is not a Link.
+  while (!text.empty() && (text.front() == L' ' || text.front() == L'\t' ||
+                           text.front() == L'\r' || text.front() == L'\n')) {
+    text.remove_prefix(1);
+  }
   if (text.empty()) return ClipboardKind::Text;
 
   if (StartsWithIgnoreCase(text, L"http://") ||

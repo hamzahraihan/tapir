@@ -397,6 +397,15 @@ struct CommandBarBuild {
     render::CommandBarView view;
     std::wstring offscreenLabel;
     bool wrapped = false;
+    // Post-yield shown-set for the spoken bar hints (barHintText), per
+    // field in builder order — Del/Pin/Undo/Complete, primary/Shift+Enter/
+    // more slot. Filled from the same decideBarLayout verdict the wrap
+    // decision uses (estimates at assembly time; the renderer re-decides
+    // with measured widths). True for absent caps (their keys are empty,
+    // so the hint builder skips them regardless).
+    bool leftShownByField[4] = {true, true, true, true};
+    bool rightShownByField[3] = {true, true, true};
+    bool decisionValid = false;
 };
 CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState);
 
@@ -585,17 +594,15 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // cap lives exactly as long as its snapshot does — including the empty
     // state right after a clear-all.
     // Suppressed while the named offscreen primary label is shown (triple
-    // state at 680 DIP), and while any status sentence shows (the sentence
-    // keeps its full width before this cap does — same precedence as the
-    // undo cap below). The named label / sentence takes precedence.
+    // state at 680 DIP). Against a status sentence it is decided by
+    // measurement below (decideBarLayout): the cap yields only when the
+    // sentence would actually clip beside it, not merely for showing.
     build.view.shiftEnterKey =
-        (!app.appsMode && !showEmptyState && !app.moreMenuOpen && !selectionOffscreen &&
-         app.statusText.empty())
+        (!app.appsMode && !showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
             ? L"Shift+Enter"
             : L"";
     build.view.shiftEnterLabel =
-        (!app.appsMode && !showEmptyState && !app.moreMenuOpen && !selectionOffscreen &&
-         app.statusText.empty())
+        (!app.appsMode && !showEmptyState && !app.moreMenuOpen && !selectionOffscreen)
             ? L" Copy"
             : L"";
     // The undo cap shows for exactly as long as its snapshot does (the
@@ -617,31 +624,109 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         const float listW = static_cast<float>(popupWidths(app).listDip);
         const float factor = render::textScaleFactor();
         std::array<popup::BarCapText, 4> leftCaps{};
+        std::array<std::size_t, 4> leftField{};
         std::size_t leftCount = 0;
         const auto addLeft = [&](std::wstring_view key, std::wstring_view label,
-                                 int yieldRank) {
-            if (!key.empty()) leftCaps[leftCount++] = {key, label, yieldRank};
+                                 int yieldRank, std::size_t field) {
+            if (!key.empty()) {
+                leftField[leftCount] = field;
+                leftCaps[leftCount++] = {key, label, yieldRank};
+            }
         };
-        // Yield ranks mirror the renderer's precedence: Pin first, Del second.
-        addLeft(build.view.deleteKey, build.view.deleteLabel, 2);
-        addLeft(build.view.pinKey, build.view.pinLabel, 1);
-        addLeft(build.view.undoKey, build.view.undoLabel, 0);
-        addLeft(build.view.completeKey, build.view.completeLabel, 0);
+        // Yield ranks mirror the renderer's precedence chain (decideBarLayout):
+        // Pin first, then Del, Undo, Complete. Field order: Del, Pin, Undo,
+        // Complete (the builder/draw order).
+        addLeft(build.view.deleteKey, build.view.deleteLabel, 2, 0);
+        addLeft(build.view.pinKey, build.view.pinLabel, 1, 1);
+        addLeft(build.view.undoKey, build.view.undoLabel, 3, 2);
+        addLeft(build.view.completeKey, build.view.completeLabel, 4, 3);
         std::array<popup::BarCapText, 3> rightCaps{};
+        std::array<std::size_t, 3> rightField{};
         std::size_t rightCount = 0;
-        const auto addRight = [&](std::wstring_view key, std::wstring_view label) {
-            if (!key.empty()) rightCaps[rightCount++] = {key, label};
+        const auto rebuildRightCaps = [&]() {
+            rightCount = 0;
+            const auto addRight = [&](std::wstring_view key, std::wstring_view label,
+                                      std::size_t field) {
+                if (!key.empty()) {
+                    rightField[rightCount] = field;
+                    rightCaps[rightCount++] = {key, label};
+                }
+            };
+            addRight(build.view.primaryKey, build.view.primaryLabel, 0);
+            addRight(build.view.shiftEnterKey, build.view.shiftEnterLabel, 1);
+            if (build.view.showMore) {
+                addRight(build.view.moreKey, build.view.moreLabel, 2);
+            }
         };
-        addRight(build.view.primaryKey, build.view.primaryLabel);
-        addRight(build.view.shiftEnterKey, build.view.shiftEnterLabel);
-        addRight(build.view.moreKey, build.view.moreLabel);
+        rebuildRightCaps();
         // The funnel word always draws beside the glyph (U8), at any width.
-        build.wrapped = popup::commandBarWraps(
-            listW, factor, build.view.showFilter, true,
-            std::span<const popup::BarCapText>(leftCaps.data(), leftCount),
-            std::span<const popup::BarCapText>(rightCaps.data(), rightCount),
-            app.statusText);
+        const std::span<const popup::BarCapText> leftSpan(leftCaps.data(), leftCount);
+        const bool hasStatus = !app.statusText.empty();
+        // Same 10 DIP safety margin commandBarWraps applies with a status
+        // sentence (kept in sync there; the renderer decides measured).
+        const float effectiveW = hasStatus ? listW - 10.0f : listW;
+        float leading = 16.0f;
+        if (build.view.showFilter) leading += 24.0f + 22.1f * factor + 8.0f;
+        const auto estimatedWidths = [&](std::span<const popup::BarCapText> caps,
+                                         std::array<float, popup::kMaxBarCaps>& out) {
+            for (std::size_t i = 0; i < caps.size(); ++i) {
+                out[i] = popup::estimatedCapBlockDip(caps[i], factor);
+            }
+        };
+        // Shift+Enter yields measured, not by status presence — and it is
+        // dropped BEFORE the wrap decision, so build.wrapped reflects the
+        // post-drop caps the renderer will actually draw (the drop itself
+        // must not flip the bar into two lines).
+        if (!build.view.shiftEnterKey.empty() && hasStatus) {
+            std::array<float, popup::kMaxBarCaps> leftW{};
+            std::array<float, popup::kMaxBarCaps> rightW{};
+            estimatedWidths(leftSpan, leftW);
+            const std::span<const popup::BarCapText> rightSpan0(rightCaps.data(),
+                                                                rightCount);
+            estimatedWidths(rightSpan0, rightW);
+            std::size_t shiftIdx = rightCount;
+            for (std::size_t i = 0; i < rightCount; ++i) {
+                if (rightCaps[i].key == L"Shift+Enter") shiftIdx = i;
+            }
+            const popup::BarLayoutDecision single = popup::decideBarLayout(
+                effectiveW, false, leading, leftSpan,
+                std::span<const float>(leftW.data(), leftCount), rightSpan0,
+                std::span<const float>(rightW.data(), rightCount),
+                popup::estimatedStatusWidthDip(app.statusText, factor),
+                popup::estimatedStatusFloorDip(app.statusText, factor), true);
+            if (shiftIdx < single.rightCount && !single.rightShown[shiftIdx]) {
+                build.view.shiftEnterKey = L"";
+                build.view.shiftEnterLabel = L"";
+                rebuildRightCaps();
+            }
+        }
+        const std::span<const popup::BarCapText> rightSpan(rightCaps.data(), rightCount);
+        build.wrapped = popup::commandBarWraps(listW, factor, build.view.showFilter, true,
+                                               leftSpan, rightSpan, app.statusText);
         build.view.wrapped = build.wrapped;
+        // Final shown-set verdict in the bar's own wrap mode, for the
+        // spoken hints: yielded caps are not spoken (V4), and in wrapped
+        // mode the yielded left caps are spoken after line 1 (line 2).
+        {
+            std::array<float, popup::kMaxBarCaps> leftW{};
+            std::array<float, popup::kMaxBarCaps> rightW{};
+            estimatedWidths(leftSpan, leftW);
+            estimatedWidths(rightSpan, rightW);
+            const popup::BarLayoutDecision decision = popup::decideBarLayout(
+                effectiveW, build.wrapped, leading, leftSpan,
+                std::span<const float>(leftW.data(), leftCount), rightSpan,
+                std::span<const float>(rightW.data(), rightCount),
+                hasStatus ? popup::estimatedStatusWidthDip(app.statusText, factor) : 0.0f,
+                hasStatus ? popup::estimatedStatusFloorDip(app.statusText, factor) : 0.0f,
+                hasStatus);
+            for (std::size_t i = 0; i < decision.leftCount; ++i) {
+                build.leftShownByField[leftField[i]] = decision.leftShown[i];
+            }
+            for (std::size_t i = 0; i < decision.rightCount; ++i) {
+                build.rightShownByField[rightField[i]] = decision.rightShown[i];
+            }
+            build.decisionValid = true;
+        }
     }
     return build;
 }
@@ -651,6 +736,10 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
 // when no bar is drawn (compact-collapsed list), so AT hears only what is
 // on screen. The status sentence itself already reaches AT as the Root
 // description (accessibleRootDescription) and is not repeated here.
+// Spoken set and order mirror the drawn bar (V4): only caps the layout
+// decision shows are spoken, in drawn order — line-1 left caps, then the
+// right segment, then (wrapped) the line-2 left caps. Yielded caps stay
+// silent exactly as they stay undrawn.
 std::wstring barHintText(const AppState& app) {
     const bool listVisibleNow = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
@@ -671,13 +760,30 @@ std::wstring barHintText(const AppState& app) {
         }
         out += L".";
     };
-    add(bar.completeKey, bar.completeLabel);
-    add(bar.deleteKey, bar.deleteLabel);
-    add(bar.pinKey, bar.pinLabel);
-    add(bar.undoKey, bar.undoLabel);
-    add(bar.primaryKey, bar.primaryLabel);
-    add(bar.shiftEnterKey, bar.shiftEnterLabel);
-    if (bar.showMore) add(bar.moreKey, bar.moreLabel);
+    // Field order 0..3 = Del, Pin, Undo, Complete (builder/draw order);
+    // 0..2 right = primary, Shift+Enter, more slot.
+    const auto leftShown = [&](std::size_t field) {
+        return !build.decisionValid || build.leftShownByField[field];
+    };
+    const auto rightShown = [&](std::size_t field) {
+        return !build.decisionValid || build.rightShownByField[field];
+    };
+    const auto addLeftLine1 = [&]() {
+        if (leftShown(0)) add(bar.deleteKey, bar.deleteLabel);
+        if (leftShown(1)) add(bar.pinKey, bar.pinLabel);
+        if (leftShown(2)) add(bar.undoKey, bar.undoLabel);
+        if (leftShown(3)) add(bar.completeKey, bar.completeLabel);
+    };
+    addLeftLine1();
+    if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel);
+    if (rightShown(1)) add(bar.shiftEnterKey, bar.shiftEnterLabel);
+    if (bar.showMore && rightShown(2)) add(bar.moreKey, bar.moreLabel);
+    if (build.wrapped) {
+        if (!leftShown(0)) add(bar.deleteKey, bar.deleteLabel);
+        if (!leftShown(1)) add(bar.pinKey, bar.pinLabel);
+        if (!leftShown(2)) add(bar.undoKey, bar.undoLabel);
+        if (!leftShown(3)) add(bar.completeKey, bar.completeLabel);
+    }
     return out;
 }
 
@@ -686,6 +792,10 @@ std::wstring barHintText(const AppState& app) {
 // resolved absolutely so an offscreen selection still summarizes. Empty
 // when the pane is closed or nothing is selected.
 std::wstring detailsSummaryText(const AppState& app) {
+    // While the More menu is open the Search node's HelpText belongs to
+    // the menu context; the pane summary would describe the entry under
+    // the menu, so it joins the hints only with the menu closed.
+    if (app.moreMenuOpen) return {};
     if (app.appsMode || app.clipboard == nullptr) return {};
     if (popupWidths(app).paneDip <= 0) return {};
     const int index = popup::detailsEntryIndex(app.selected, app.resultCount);
@@ -938,8 +1048,23 @@ void draw(AppState& app) {
 // line (`paste::failureText`, or the Win32 error behind a refused launch); this
 // is the sentence the command bar shows. One line at a time: a new failure
 // replaces the old one instead of stacking.
+// Disarms the clear-all arm-and-confirm prompt. Every status-clearing
+// event funnels through clearStatus, so disarming there (and when a
+// different sentence replaces the arm prompt) covers typed characters,
+// mode switches, Esc-clear, hide and query-changing edits alike.
+void disarmClearAll(AppState& app) noexcept {
+    app.clearAllArmed = false;
+    app.clearAllArmedCount = 0;
+}
+
 void setStatus(AppState& app, std::wstring_view text) {
     if (text.empty()) return;
+    // A sentence other than the live arm prompt ends the arm: the prompt
+    // the user would confirm is no longer on screen.
+    if (app.clearAllArmed &&
+        text != status::clearAllArmSentence(app.clearAllArmedCount)) {
+        disarmClearAll(app);
+    }
     // A repeated identical sentence is not a no-op: it stays on screen
     // until a typed character, mode switch or hide clears it, so dropping
     // the repeat would leave that keypress with no fresh repaint and no
@@ -954,6 +1079,7 @@ void setStatus(AppState& app, std::wstring_view text) {
 }
 
 void clearStatus(AppState& app) {
+    disarmClearAll(app);
     if (app.statusText.empty()) return;
     app.statusText.clear();
     if (app.popup != nullptr && app.visible) draw(app);
@@ -3361,12 +3487,22 @@ bool undoLastDelete(AppState& app) {
 
 // Shared clear-all path (Ctrl+Shift+Delete and the menu item): removes
 // every unpinned entry through the same snapshot/undo and sentence flow.
+// Arm-and-confirm: the first invocation only arms (a changed count
+// re-arms); a second invocation at the unchanged count executes.
 void clearUnpinnedWithSentence(AppState& app) {
     if (app.demoMode || app.clipboard == nullptr) return;
     std::size_t unpinned = 0;
     for (const clipboard::Entry& entry : app.clipboard->Entries()) {
         if (!entry.pinned) ++unpinned;
     }
+    if (unpinned > 0 &&
+        !popup::clearAllConfirmed(app.clearAllArmed, app.clearAllArmedCount, unpinned)) {
+        app.clearAllArmed = true;
+        app.clearAllArmedCount = unpinned;
+        setStatus(app, status::clearAllArmSentence(unpinned));
+        return;
+    }
+    disarmClearAll(app);
     if (app.clipboard->ClearUnpinned()) {
         markHistoryChanged(app);
         setStatus(app, status::clearedUnpinned(unpinned));
@@ -4028,8 +4164,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             // of the viewport, hover only inspects: it moves the hover
             // highlight/fill, never the selection (click still selects +
             // activates). Keyboard navigation clears hover (T8).
-            // rowAtPoint is -1 while the menu is open, where hover only
-            // tracks the pointer for the cursor.
+            // (rowAtPoint −1 here means the pointer is outside the rows or
+            // the list is hidden; the menu-open case returned above.)
             const std::size_t absolute =
                 row >= 0 ? app->scrollOffset + static_cast<std::size_t>(row) : app->selected;
             const bool selectedVisible =

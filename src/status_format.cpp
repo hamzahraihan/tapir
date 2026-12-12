@@ -190,6 +190,14 @@ std::wstring clearUnpinnedFailure() {
         L"Could not clear: nothing unpinned \u2014 pinned items kept");
 }
 
+std::wstring clearAllArmSentence(std::size_t unpinnedCount) {
+    std::wstring shown =
+        unpinnedCount > 9999 ? std::to_wstring(unpinnedCount / 1000) + L"k+"
+                             : std::to_wstring(unpinnedCount);
+    return L"Press Ctrl+Shift+Delete again to delete " + shown +
+           (unpinnedCount == 1 ? L" unpinned item" : L" unpinned items");
+}
+
 std::wstring copiedEntry(std::wstring_view preview) {
     if (preview.empty()) return L"Copied clipboard item";
     return L"Copied " + quotedPreview(preview);

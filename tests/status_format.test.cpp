@@ -12,6 +12,7 @@ using tapir::status::clearedUnpinned;
 using tapir::status::copiedEntry;
 using tapir::status::copiedPath;
 using tapir::status::copiedText;
+using tapir::status::clearAllArmSentence;
 using tapir::status::copyFailure;
 using tapir::status::ctrlZUnavailableInMenu;
 using tapir::status::ctrlZUnavailableOnApps;
@@ -182,6 +183,23 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
     CHECK(ctrlZUnavailableOnApps() == L"\u2715 Ctrl+Z is unavailable in Apps");
     CHECK(ctrlZUnavailableInMenu() == L"\u2715 Ctrl+Z is unavailable in menu");
     CHECK(noActionMatchesFilter() == L"\u2715 No action matches the filter");
+}
+
+TEST_CASE("the clear-all arm sentence is a plain prompt naming the live count") {
+    // No ✕: an arm prompt is neither a failure nor a success.
+    CHECK(clearAllArmSentence(1) ==
+          L"Press Ctrl+Shift+Delete again to delete 1 unpinned item");
+    CHECK(clearAllArmSentence(2) ==
+          L"Press Ctrl+Shift+Delete again to delete 2 unpinned items");
+    CHECK(clearAllArmSentence(500) ==
+          L"Press Ctrl+Shift+Delete again to delete 500 unpinned items");
+    CHECK(clearAllArmSentence(500).size() <= 62);
+    // Large counts abbreviate so the sentence stays inside the budget.
+    CHECK(clearAllArmSentence(12345) ==
+          L"Press Ctrl+Shift+Delete again to delete 12k+ unpinned items");
+    CHECK(clearAllArmSentence(12345).size() <= 62);
+    CHECK(clearAllArmSentence(9999).size() <= 62);
+    CHECK(clearAllArmSentence(9999).find(L"9999") != std::wstring::npos);
 }
 
 TEST_CASE("a cut text is named by what was removed, truncated like the copy forms") {

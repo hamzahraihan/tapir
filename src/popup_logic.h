@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -92,6 +93,16 @@ float keycapHeightDip(float textScale) noexcept;
 float pillHeightDip(float textScale) noexcept;
 float pinGlyphHeightDip(float textScale) noexcept;
 float emptyLabelHeightDip(float textScale) noexcept;
+// Details-pane footer bands (bases: thirds row 24, stacked block 44, box
+// 18) and the result-row icon tile (base 32), scaled by the same factor.
+float detailsFooterBandDip(bool stacked, float textScale) noexcept;
+float detailsFooterBoxDip(float textScale) noexcept;
+float iconTileSizeDip(float textScale) noexcept;
+// Clear-all arm-and-confirm: the second invocation executes only while
+// still armed with the identical unpinned count (the caller disarms on
+// any status-clearing event; a changed count re-arms instead).
+bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
+                       std::size_t currentUnpinnedCount) noexcept;
 // Menu naming-band label for a selected row: "For <name>", trimmed, with
 // a plain fallback when the name/preview is empty or whitespace-only (so
 // the band never renders as a bare "For ").
@@ -163,12 +174,54 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                      std::span<const BarCapText> leftCaps,
                      std::span<const BarCapText> rightCaps,
                      std::wstring_view status) noexcept;
-// Wrapped-bar line assignment: the primary cap (first right cap) stays
-// anchored on line 1; every later right cap wraps to line 2. Returns the
-// index where line 2 begins (rightCaps.size() when nothing wraps).
+// Wrapped-bar line assignment (superseded by decideBarLayout below):
+// right caps anchor on line 1 in both modes — line 2 carries yielded left
+// caps — so no right cap ever wraps. Kept for callers not yet migrated;
+// returns rightCaps.size() (nothing wraps).
 std::size_t wrappedRightLine2Begin(std::span<const BarCapText> rightCaps) noexcept;
 bool rightCapWrapsToLine2(std::span<const BarCapText> rightCaps,
                           std::size_t index) noexcept;
+
+// The single bar-layout decision shared by the wrap estimator, the
+// renderer and the spoken bar hints: given measured (or estimated) block
+// widths, decide which caps show on line 1, how the status sentence is
+// allocated, and whether the primary cap must ellipsize. Yield order
+// mirrors the renderer precedence: Pin (rank 1), Del (2), Undo (3),
+// Complete (4), then — unwrapped only — secondary right caps in order.
+// The primary is never hidden: when nothing else can give, it ellipsizes
+// and the status keeps at least its floor (✕ + first word for failures).
+// In wrapped mode right caps stay anchored on line 1 and caps not shown
+// on line 1 flow to line 2 instead of vanishing. Widths are block widths
+// excluding inter-cap gaps; `leadingWidthDip` covers margins + funnel.
+inline constexpr std::size_t kMaxBarCaps = 8;
+struct BarLayoutDecision {
+    std::array<bool, kMaxBarCaps> leftShown{};
+    std::size_t leftCount = 0;
+    std::array<bool, kMaxBarCaps> rightShown{};
+    std::size_t rightCount = 0;
+    bool primaryEllipsized = false;
+    bool statusEllipsized = false;
+    float statusAllocatedDip = 0.0f;
+};
+BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
+                                  float leadingWidthDip,
+                                  std::span<const BarCapText> leftCaps,
+                                  std::span<const float> leftWidthsDip,
+                                  std::span<const BarCapText> rightCaps,
+                                  std::span<const float> rightWidthsDip,
+                                  float statusWidthDip, float statusFloorDip,
+                                  bool hasStatus) noexcept;
+// Per-character width estimates (DIP at textScale 1) shared by the wrap
+// estimator and callers that need the same estimates to feed
+// decideBarLayout.
+float estimatedCapBlockDip(const BarCapText& cap, float textScale) noexcept;
+float estimatedStatusWidthDip(std::wstring_view status, float textScale) noexcept;
+float estimatedStatusFloorDip(std::wstring_view status, float textScale) noexcept;
+// The status sentence's floor prefix: "✕ " + first word for failure-marked
+// sentences, the first word otherwise. The renderer measures this prefix
+// with the real status format for its floor allocation; the estimator
+// widths above are its per-char estimate of the same prefix.
+std::wstring_view statusFloorPrefix(std::wstring_view status) noexcept;
 // One mode pill's hit rect (DIPs, search-row band) and the mode it selects
 // (0 = Apps, 1 = Clipboard).
 struct ModePillHit {
