@@ -182,18 +182,20 @@ TEST_CASE("collapseSelection collapses to caret end") {
     CHECK(b.caret() == 2);
 }
 
-TEST_CASE("surrogate pairs are treated as code units without crashing") {
+TEST_CASE("AE8 surrogate pairs step as one code point, never split") {
+    // Supersedes the old code-unit stepping expectation: backspace and
+    // forward-delete remove the whole pair (one code point).
     TextBuffer b;
-    b.assign(std::wstring{L"\xD83D\xDE00"}); // 2 code units
+    b.assign(std::wstring{L"\xD83D\xDE00"}); // 2 code units, 1 code point
     CHECK(b.value().size() == 2);
     b.backspace();
-    CHECK(b.value().size() == 1);
-    CHECK(b.caret() == 1);
+    CHECK(b.value().size() == 0);
+    CHECK(b.caret() == 0);
     b.clear();
     b.assign(std::wstring{L"\xD83D\xDE00"});
     b.moveHome(false);
     b.deleteForward();
-    CHECK(b.value().size() == 1);
+    CHECK(b.value().size() == 0);
 }
 
 TEST_CASE("insert replaces current selection") {
@@ -318,6 +320,63 @@ TEST_CASE("programmatic assign reset cannot resurrect via undo (AA7.6)") {
     CHECK_FALSE(b.hasUndo());
     CHECK_FALSE(b.undo());
     CHECK(b.value().empty());
+}
+
+TEST_CASE("AE8: motion and deletion step by code point, never splitting a surrogate pair") {
+    const std::wstring emoji = L"\U0001F600"; // one code point, two code units
+    CHECK(emoji.size() == 2);
+
+    TextBuffer b;
+    b.assign(L"a" + emoji);
+    CHECK(b.caret() == 3);
+    b.backspace();
+    CHECK(b.value() == L"a");
+    CHECK(b.caret() == 1);
+
+    b.assign(emoji + L"b");
+    b.moveHome(false);
+    b.deleteForward();
+    CHECK(b.value() == L"b");
+    CHECK(b.caret() == 0);
+
+    // Arrows step over the whole pair in both directions.
+    b.assign(L"a" + emoji + L"b");
+    b.moveLeft(false); // over "b"
+    CHECK(b.caret() == 3);
+    b.moveLeft(false); // over the pair
+    CHECK(b.caret() == 1);
+    b.moveRight(false);
+    CHECK(b.caret() == 3);
+
+    // A selection spanning the pair deletes it whole.
+    b.moveHome(false);
+    b.moveRight(true); // "a"
+    b.moveRight(true); // + pair
+    CHECK(b.selectedText() == L"a" + emoji);
+    b.backspace();
+    CHECK(b.value() == L"b");
+    CHECK(b.caret() == 0);
+    CHECK_FALSE(b.hasSelection());
+}
+
+TEST_CASE("AE8: snap and placeCaret never land mid-pair; BMP stepping unchanged") {
+    const std::wstring text = L"a\U0001F600z"; // units: a, hi, lo, z
+    CHECK(tapir::input::snapCodePointBoundary(text, 2) == 1);
+    CHECK(tapir::input::snapCodePointBoundary(text, 0) == 0);
+    CHECK(tapir::input::snapCodePointBoundary(text, 4) == 4);
+    CHECK(tapir::input::snapCodePointBoundary(text, 99) == 4);
+
+    TextBuffer b;
+    b.assign(text);
+    b.placeCaret(2); // mid-pair snaps back to the pair start
+    CHECK(b.caret() == 1);
+    CHECK_FALSE(b.hasSelection());
+    b.placeCaret(99); // clamps to end
+    CHECK(b.caret() == 4);
+    b.moveLeft(false);
+    CHECK(b.caret() == 3);
+    b.moveLeft(false);
+    CHECK(b.caret() == 1);
 }
 
 TEST_CASE("extend flag controls anchor on movement") {

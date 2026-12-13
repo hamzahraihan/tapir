@@ -458,8 +458,14 @@ std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
     const wchar_t* month = (when.wMonth >= 1 && when.wMonth <= 12)
                                ? kMonths[when.wMonth - 1]
                                : L"???";
-    swprintf_s(buffer, L"%u %s %u:%02u %s", when.wDay, month, hour12, when.wMinute,
-               meridiem);
+    if (when.wYear != now.wYear) {
+      swprintf_s(buffer, L"%u %s %u %u:%02u %s", when.wDay, month,
+                 static_cast<unsigned>(when.wYear), hour12, when.wMinute,
+                 meridiem);
+    } else {
+      swprintf_s(buffer, L"%u %s %u:%02u %s", when.wDay, month, hour12, when.wMinute,
+                 meridiem);
+    }
   }
   return buffer;
 }
@@ -562,9 +568,14 @@ bool IsIgnored(std::wstring_view executableName,
   return false;
 }
 
+bool History::IsOversized(std::wstring_view text) const noexcept {
+  return maxEntryBytes_ > 0 &&
+         text.size() * sizeof(wchar_t) > maxEntryBytes_;
+}
+
 bool History::Push(std::wstring text, std::uint64_t filetime) {
   if (text.empty()) return false;
-  if (maxEntryBytes_ > 0 && text.size() * sizeof(wchar_t) > maxEntryBytes_) {
+  if (IsOversized(text)) {
     return false;
   }
 
@@ -788,26 +799,35 @@ void clearOwnWriteMarker() noexcept {
   ownWritePending = false;
 }
 
-bool CaptureUpdate(const Settings::History& limits, History& out) {
+CaptureOutcome CaptureUpdateOutcome(const Settings::History& limits, History& out) {
   if (ownWritePending) {
     ownWritePending = false;
-    return false;
+    return CaptureOutcome::NoChange;
   }
 
   ClipboardScope clipboard;
-  if (!clipboard.TryOpen()) return false;
+  if (!clipboard.TryOpen()) return CaptureOutcome::NoChange;
 
-  if (EvaluatePrivacy(InspectPrivacy()) == Privacy::Block) return false;
+  // Privacy-blocked copies stay silent (fail-closed): no notice of any kind.
+  if (EvaluatePrivacy(InspectPrivacy()) == Privacy::Block)
+    return CaptureOutcome::NoChange;
 
   // The ignore list affects capture only and only when the source is readable.
   if (!limits.ignoreProcesses.empty()) {
     const std::wstring name = SourceExecutableName();
-    if (!name.empty() && IsIgnored(name, limits.ignoreProcesses)) return false;
+    if (!name.empty() && IsIgnored(name, limits.ignoreProcesses))
+      return CaptureOutcome::NoChange;
   }
 
   std::wstring text = ReadUnicodeText();
-  if (text.empty()) return false;
-  return out.Push(std::move(text), NowFileTime());
+  if (text.empty()) return CaptureOutcome::NoChange;
+  if (out.IsOversized(text)) return CaptureOutcome::TooLarge;
+  return out.Push(std::move(text), NowFileTime()) ? CaptureOutcome::Changed
+                                                  : CaptureOutcome::NoChange;
+}
+
+bool CaptureUpdate(const Settings::History& limits, History& out) {
+  return CaptureUpdateOutcome(limits, out) == CaptureOutcome::Changed;
 }
 
 }  // namespace tapir::clipboard

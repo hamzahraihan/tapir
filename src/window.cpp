@@ -34,6 +34,7 @@
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
+#include <imm.h> // AE5: composition-state probe (ImmGetContext)
 
 #include <algorithm>
 #include <array>
@@ -64,7 +65,7 @@ void snapShow(AppState& app);
 // Declared before the event helpers so they can name nodes; the concrete
 // AccessibleNode class is defined further down, after the layout helpers it
 // reuses.
-enum class Node { Root = 0, Search = 1, Results = 2, Row = 3, Menu = 4, MenuItem = 5 };
+enum class Node { Root = 0, Search = 1, Results = 2, Row = 3, Menu = 4, MenuItem = 5, Details = 6, Status = 7 };
 
 // Root child slots: 1 = Search, 2 = Results (list) or Menu.
 constexpr long kRootChildSearch = 1;
@@ -272,11 +273,16 @@ void ensureMonitors() {
     if (g_monitors.empty()) refreshMonitors();
 }
 
+// AE3: rows that fit the monitor work area (defined below with the
+// height helpers; forward-declared for the target predicates here).
+std::size_t fittingRowCount(const AppState& app) noexcept;
+
 bool detailsShown(const AppState& app) noexcept {
     return !app.appsMode && app.detailsOpen &&
            popup::effectiveTargetIndex(app.hoveredRow, app.scrollOffset,
                                        app.selected, app.resultCount,
-                                       app.moreMenuOpen) >= 0;
+                                       app.moreMenuOpen,
+                                       fittingRowCount(app)) >= 0;
 }
 
 // Y7.3/AC8/AD1: the one effective target (popup::effectiveTargetIndex):
@@ -292,11 +298,64 @@ bool detailsShown(const AppState& app) noexcept {
 int actionTargetIndex(const AppState& app) noexcept {
     return popup::effectiveTargetIndex(app.hoveredRow, app.scrollOffset,
                                        app.selected, app.resultCount,
-                                       app.moreMenuOpen);
+                                       app.moreMenuOpen,
+                                       fittingRowCount(app));
 }
 
 int detailsDisplayIndex(const AppState& app) noexcept {
     return actionTargetIndex(app);
+}
+
+// AE2: the details pane's FULL entry text (the visual pane scrolls the
+// whole 1 MB-capped entry; AT previously got only the 4096-char row
+// subtitle). Resolved through the displayed entry so hover previews and
+// offscreen selections read the same text the pane paints.
+std::wstring detailsFullText(const AppState& app) {
+    const int index = detailsDisplayIndex(app);
+    if (index < 0 || app.clipboard == nullptr ||
+        static_cast<std::size_t>(index) >= app.results.size()) {
+        return {};
+    }
+    const clipboard::Entry* entry =
+        app.clipboard->EntryAt(app.results[static_cast<std::size_t>(index)].index);
+    return entry != nullptr ? entry->text : std::wstring{};
+}
+
+// AE2/AE7: Root child slots in tree order — 1 Search, 2 Results/Menu
+// (when shown), then the details-pane node (when the pane shows), then
+// the status node (whenever the command bar draws). Ids are computed
+// from the live state both by the node factory and by the status
+// raise funnel, so they never disagree.
+struct RootSlots {
+    bool second = false;
+    bool details = false;
+    bool status = false;
+    long detailsId = 0;
+    long statusId = 0;
+    long count = 1;
+};
+
+RootSlots rootSlotsFor(const AppState& app) noexcept {
+    RootSlots slots;
+    const bool listShown =
+        popup::listVisible(app.settings.window.compact, app.appsMode,
+                           app.text.value());
+    const bool barDrawn = app.moreMenuOpen || listShown;
+    long next = 2; // 1 is always the Search edit
+    if (barDrawn) {
+        slots.second = true;
+        ++next;
+    }
+    if (detailsShown(app)) {
+        slots.details = true;
+        slots.detailsId = next++;
+    }
+    if (barDrawn) {
+        slots.status = true;
+        slots.statusId = next++;
+    }
+    slots.count = next - 1;
+    return slots;
 }
 
 details_layout::Widths popupWidths(const AppState& app) noexcept {
@@ -526,7 +585,11 @@ std::size_t menuVisibleCountFor(const AppState& app,
     const float scale = render::textScaleFactor();
     float barLines = 1.0f;
     try {
-        barLines = buildCommandBar(app, false).wrapped ? 2.0f : 1.0f;
+        const CommandBarBuild build = buildCommandBar(app, false);
+        barLines = build.view.barLines > 0
+                       ? static_cast<float>(build.view.barLines)
+                       : (build.wrapped ? 2.0f : 1.0f) +
+                             (!app.statusText.empty() ? 1.0f : 0.0f);
     } catch (...) {
     }
     const float fixed = popup::searchRowHeightDip(scale) +
@@ -546,6 +609,54 @@ std::size_t menuVisibleCountFor(const AppState& app,
                                       totalRows);
 }
 
+// AE3: how many result rows fit the monitor work area once the fixed
+// bands (search row, section headers, command bar at its AE6 line
+// count) are reserved — the list twin of the menu viewport above, so
+// at text scales > 1 the popup shrinks its row count instead of
+// leaving the work area. Draw, hit-testing and the AE1 visible bound
+// all consume this one count (the painter clips to the surface, but
+// rowAtPoint must never name a row the window cannot paint).
+std::size_t fittingRowCount(const AppState& app) noexcept {
+    const std::size_t wanted = app::visibleRowCount(app);
+    if (wanted == 0) return 0;
+    // Re-entrancy guard: this count feeds buildCommandBar's bar-lines
+    // estimate below, and buildCommandBar resolves its target through
+    // actionTargetIndex/detailsShown/popupWidths -- all of which call
+    // back into fittingRowCount for their visible-row bound. Without
+    // the guard that cycle recurses until the stack blows (and the
+    // catch(...) below converts the overflow into a busy freeze on the
+    // first draw with any result). A nested call resolves against the
+    // unshrunk wanted count; only the outermost call pays for the
+    // bar-lines estimate. The bound only revalidates stale hovers, and
+    // outermost callers (draw, hit-testing, activation) still get the
+    // full fitting count.
+    static thread_local bool computing = false;
+    if (computing) return wanted;
+    struct FittingGuard {
+        bool& flag;
+        ~FittingGuard() { flag = false; }
+    };
+    const FittingGuard guard{computing};
+    computing = true;
+    const float scale = render::textScaleFactor();
+    float barLines = 1.0f;
+    try {
+        const CommandBarBuild build = buildCommandBar(app, false);
+        barLines = build.view.barLines > 0
+                       ? static_cast<float>(build.view.barLines)
+                       : (build.wrapped ? 2.0f : 1.0f) +
+                             (!app.statusText.empty() ? 1.0f : 0.0f);
+    } catch (...) {
+    }
+    const float fixed = popup::searchRowHeightDip(scale) +
+                        static_cast<float>(sectionHeaderCount(app)) *
+                            popup::sectionHeaderHeightDip(scale) +
+                        popup::commandBarHeightDip(scale) * barLines;
+    return popup::rowsFittingWorkArea(
+        static_cast<float>(monitorWorkHeightDip(app)), fixed,
+        popup::resultRowHeightDip(scale), wanted);
+}
+
 int desiredHeightDip(const AppState& app) noexcept {
     // Row/bar heights follow the text-scale factor so window sizing grows
     // with the scaled text tiers instead of clipping them.
@@ -556,7 +667,11 @@ int desiredHeightDip(const AppState& app) noexcept {
     const float headerBand = popup::sectionHeaderHeightDip(scale);
     const auto barLines = [&app](bool emptyState) {
         try {
-            return buildCommandBar(app, emptyState).wrapped ? 2.0f : 1.0f;
+            const CommandBarBuild build = buildCommandBar(app, emptyState);
+            if (build.view.barLines > 0)
+                return static_cast<float>(build.view.barLines);
+            return (build.wrapped ? 2.0f : 1.0f) +
+                   (!app.statusText.empty() ? 1.0f : 0.0f);
         } catch (...) {
             return 1.0f;
         }
@@ -577,17 +692,21 @@ int desiredHeightDip(const AppState& app) noexcept {
     const bool listVisible = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
     if (!listVisible) return static_cast<int>(searchHeight);
-    const int rows = static_cast<int>(app::visibleRowCount(app));
-    const int shown = rows > 0 ? rows : 1; // the empty state still occupies one row
+    // AE3: rows are the work-area-fitting count (draw/hit-test agree);
+    // the empty state still occupies one row.
+    const int rows = static_cast<int>(fittingRowCount(app));
+    const int shown = rows > 0 ? rows : 1;
     // The empty state shows no section header (mirrors the sectionCount
     // suppression in draw()).
     const int headerCount = rows > 0 ? sectionHeaderCount(app) : 0;
-    return static_cast<int>(searchHeight +
-                             static_cast<float>(headerCount) * headerBand +
-                             static_cast<float>(shown) * resultHeight +
-                             commandBarHeight *
-                                 barLines(popup::needsEmptyState(listVisible,
-                                                                   app.resultCount)));
+    return popup::clampToWorkAreaDip(
+        static_cast<int>(searchHeight +
+                         static_cast<float>(headerCount) * headerBand +
+                         static_cast<float>(shown) * resultHeight +
+                         commandBarHeight *
+                             barLines(popup::needsEmptyState(listVisible,
+                                                               app.resultCount))),
+        monitorWorkHeightDip(app));
 }
 
 int maxHeightDip(const AppState& app) noexcept {
@@ -597,13 +716,15 @@ int maxHeightDip(const AppState& app) noexcept {
     const float commandBarHeight = popup::commandBarHeightDip(scale);
     const int rows = std::max(1, app.settings.window.maxVisibleRows);
     const int headerCount = sectionHeaderCount(app, true);
-    // Reserve two bar lines in both caps: the wrap can appear in either
-    // state after a status sentence lands.
-    const int listHeight = static_cast<int>(
-        searchHeight +
-        static_cast<float>(headerCount) * popup::sectionHeaderHeightDip(scale) +
-        static_cast<float>(rows) * resultHeight +
-        commandBarHeight * 2.0f);
+    // AE6: reserve up to three bar lines in the cap (status own line +
+    // two caps lines); AE3 clamps the list cap to the work area too.
+    const int listHeight = popup::clampToWorkAreaDip(
+        static_cast<int>(
+            searchHeight +
+            static_cast<float>(headerCount) *
+                popup::sectionHeaderHeightDip(scale) +
+            static_cast<float>(rows) * resultHeight + commandBarHeight * 3.0f),
+        monitorWorkHeightDip(app));
     // AD10: the menu cap clamps to the work area too (the viewport
     // scrolls the overflow instead of sizing the window past it).
     const int menuHeight = popup::clampToWorkAreaDip(
@@ -880,10 +1001,10 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         // The funnel word always draws beside the glyph (U8), at any width.
         std::span<const popup::BarCapText> leftSpan(leftCaps.data(), leftCount);
         const bool hasStatus = !app.statusText.empty();
-        // Same scaled safety margin commandBarWraps applies with a status
-        // sentence (W7; the renderer decides measured at draw time).
-        const float effectiveW =
-            hasStatus ? listW - popup::wrapSafetyMarginDip(factor) : listW;
+        // AE6: the spoken/estimated decision is caps-only at the full
+        // list width — identical with or without a status sentence, so
+        // cap homes never migrate when a sentence lands.
+        const float effectiveW = listW;
         float leading = popup::commandBarMarginDip(factor);
         if (build.view.showFilter) {
             leading += popup::funnelAdvanceDip(factor) + 22.1f * factor + 8.0f;
@@ -992,6 +1113,11 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             for (std::size_t i = 0; i < decision.rightCount; ++i) {
                 build.rightShownByField[rightField[i]] = decision.rightShown[i];
             }
+            // AE6: builder-sized total lines (caps + status own line)
+            // for the painter height and desiredHeightDip. The Z2
+            // signature already carries the status text + every cap
+            // label, so a status flip is a new measured verdict.
+            build.view.barLines = decision.barLines;
             build.decisionValid = true;
         }
     }
@@ -1001,8 +1127,10 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
 // Command-bar hints folded into the Search node's HelpText (U2): the same
 // assembled caps sighted users see, spoken as "Key Verb." units. Empty
 // when no bar is drawn (compact-collapsed list), so AT hears only what is
-// on screen. The status sentence is appended by helpText() itself (X4),
-// not repeated here.
+// on screen. The status sentence is not repeated here: since AE7 it
+// rides its own Status AT node (name = the sentence only; the Root
+// description still carries it for pull clients), raised by
+// notifyStatusChanged — helpText() no longer folds it in.
 // Spoken set and order mirror the drawn bar (V4/X5): the painter records
 // which cap kinds its most recent draw actually showed (and on which
 // line), and this fold consumes that measured set — previous frame, so
@@ -1090,62 +1218,9 @@ std::wstring barHintText(const AppState& app) {
     return out;
 }
 
-// Details-pane summary folded into the Search node's HelpText (U2): the
-// pane footer line (kind, absolute time, size) for the pane's DISPLAY
-// entry (detailsDisplayIndex: the hovered row while hovering, else
-// the selected entry), resolved absolutely so an
-// offscreen selection still summarizes. Empty when the pane is closed
-// or nothing is selected.
-std::wstring detailsSummaryText(const AppState& app) {
-    // While the More menu is open the Search node's HelpText belongs to
-    // the menu context; the pane summary would describe the entry under
-    // the menu, so it joins the hints only with the menu closed.
-    if (app.moreMenuOpen) return {};
-    if (app.appsMode || app.clipboard == nullptr) return {};
-    if (popupWidths(app).paneDip <= 0) return {};
-    const int index = detailsDisplayIndex(app);
-    if (index < 0 || static_cast<std::size_t>(index) >= app.results.size()) return {};
-    const clipboard::Entry* entry =
-        app.clipboard->EntryAt(app.results[index].index);
-    if (entry == nullptr) return {};
-    std::wstring_view kind = L"Text";
-    switch (entry->kind) {
-    case clipboard::ClipboardKind::Link:
-        kind = L"Link";
-        break;
-    case clipboard::ClipboardKind::Code:
-        kind = L"Code";
-        break;
-    case clipboard::ClipboardKind::Path:
-        kind = L"Path";
-        break;
-    case clipboard::ClipboardKind::Image:
-        kind = L"Image";
-        break;
-    default:
-        break;
-    }
-    FILETIME nowFiletime{};
-    GetSystemTimeAsFileTime(&nowFiletime);
-    const std::uint64_t nowTicks =
-        (static_cast<std::uint64_t>(nowFiletime.dwHighDateTime) << 32) |
-        static_cast<std::uint64_t>(nowFiletime.dwLowDateTime);
-    // Y7.6: omit empty slots cleanly (a zero timestamp yields no time
-    // part instead of an empty ", ," slot); Y7.5 whitespace-only counts 0.
-    std::wstring out = L"Details: ";
-    out += kind;
-    const std::wstring when = clipboard::AbsoluteTime(entry->filetime, nowTicks);
-    if (!when.empty()) {
-        out += L", ";
-        out += when;
-    }
-    out += L", ";
-    out += std::to_wstring(popup::isWhitespaceOnlyText(entry->text)
-                                ? std::size_t{0}
-                                : entry->text.size());
-    out += L" chars.";
-    return out;
-}
+// AE2/AE7: the pane summary no longer folds into the Search HelpText —
+// the pane's full text rides the Details node and the status sentence
+// rides the Status node, so this summary helper is gone with the fold.
 
 void stopCompactTimer(AppState& app);
 
@@ -1316,7 +1391,10 @@ void draw(AppState& app) {
     }
 
     std::array<render::ResultRowView, kMaxResults> rows{};
-    const std::size_t visible = std::min(app::visibleRowCount(app), rows.size());
+    // AE3: paint only the work-area-fitting rows (desiredHeightDip and
+    // rowAtPoint share this count at text scales > 1).
+    const std::size_t visible =
+        std::min(fittingRowCount(app), rows.size());
     for (std::size_t i = 0; i < visible; ++i) {
         const fuzzy::Result* result = app::resultAtRow(app, i);
         if (result == nullptr) continue;
@@ -1906,7 +1984,7 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
     // absolute result indices, so keep only the headers inside the drawn
     // window, rebased on scrollOffset (W4 — the same pure planning the
     // height reserve and the renderer use).
-    const std::size_t rowCount = std::min(app::visibleRowCount(app), kMaxResults);
+    const std::size_t rowCount = std::min(fittingRowCount(app), kMaxResults);
     std::array<std::size_t, 2> firstRows{};
     const std::size_t sectionCount = sectionFirstRows(plan, firstRows);
     std::array<std::size_t, 2> headerRows{};
@@ -2161,36 +2239,50 @@ bool copyToClipboard(HWND hwnd, const std::wstring& text) {
             return false;
         }
         wchar_t* dest = static_cast<wchar_t*>(GlobalLock(memory));
-        if (dest != nullptr) {
-            memcpy(dest, text.c_str(), bytes);
-            GlobalUnlock(memory);
+        if (dest == nullptr) {
+            GlobalFree(memory);
+            CloseClipboard();
+            return false;
         }
-        SetClipboardData(CF_UNICODETEXT, memory);
+        memcpy(dest, text.c_str(), bytes);
+        GlobalUnlock(memory);
+        // AE12: a refused SetClipboardData is a failure the callers
+        // already report (copyFailure) — never claim success, and free
+        // the block the clipboard did not take ownership of.
+        if (SetClipboardData(CF_UNICODETEXT, memory) == nullptr) {
+            GlobalFree(memory);
+            CloseClipboard();
+            return false;
+        }
         CloseClipboard();
         return true;
     }
     return false;
 }
 
-std::wstring pasteFromClipboard(HWND hwnd) {
+// AE12: distinguishes "clipboard unavailable" (locked after retries,
+// no CF_UNICODETEXT format, or unreadable data — std::nullopt, the
+// edit is a NO-OP with a failure sentence) from genuinely empty text
+// (a present format holding "" — the replace-with-empty stands).
+std::optional<std::wstring> pasteFromClipboard(HWND hwnd) {
     for (int attempt = 0; attempt < 5; ++attempt) {
         if (!OpenClipboard(hwnd)) {
             Sleep(30);
             continue;
         }
         HANDLE data = GetClipboardData(CF_UNICODETEXT);
-        std::wstring result;
+        std::optional<std::wstring> result;
         if (data != nullptr) {
             const wchar_t* src = static_cast<const wchar_t*>(GlobalLock(data));
             if (src != nullptr) {
-                result = src;
+                result = std::wstring(src);
                 GlobalUnlock(data);
             }
         }
         CloseClipboard();
         return result;
     }
-    return {};
+    return std::nullopt;
 }
 
 constexpr DWORD kFocusPollSliceMs = 16;
@@ -2635,8 +2727,10 @@ bool childIdFromVariant(const VARIANT& var, long* id) noexcept {
 //   ├─ Edit "Search apps"         ROLE_SYSTEM_TEXT, Value pattern, child 1
 //   ├─ List "Search results"      ROLE_SYSTEM_LIST (child 2 while the list shows)
 //   │  └─ ListItem "Visual Studio Code"   ROLE_SYSTEM_LISTITEM, simple children
-//   └─ Menu "More actions"        ROLE_SYSTEM_MENUPOPUP (child 2 while the menu is open)
-//      └─ MenuItem "Open"         ROLE_SYSTEM_MENUITEM, Invoke only
+//   ├─ Menu "More actions"        ROLE_SYSTEM_MENUPOPUP (child 2 while the menu is open)
+//   │  └─ MenuItem "Open"         ROLE_SYSTEM_MENUITEM, Invoke only
+//   ├─ Document "Details"         ROLE_SYSTEM_DOCUMENT (AE2: full pane text)
+//   └─ StaticText <status>        ROLE_SYSTEM_STATICTEXT (AE7: status sentence only)
 //
 // Every node is the same AccessibleNode class, parameterised by `kind_`. Real
 // objects (Root, Search, Results/Menu) are handed out from `get_accChild`;
@@ -2806,6 +2900,11 @@ public:
         *pszValue = nullptr;
         AccessibleNode* target = nodeFromVariant(varChild);
         if (target == nullptr) return E_INVALIDARG;
+        // AE2: the Details document node exposes the pane's full text
+        // as its value (the row subtitle keeps its 4096-char cap).
+        if (target->kind_ == Node::Details) {
+            return setBstr(pszValue, detailsFullText(app_));
+        }
         if (target->kind_ != Node::Search) return setBstr(pszValue, std::wstring_view{});
         return setBstr(pszValue, target->valueText());
     }
@@ -3055,7 +3154,7 @@ public:
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
                 popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
-                moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app_.moreScrollOffset);
+                moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app_.moreScrollOffset, menuVisibleCountFor(app_, app_.moreCount));
             if (item >= 0) {
                 pvarChild->lVal = item + 1;
                 return S_OK;
@@ -3224,6 +3323,7 @@ public:
                 return setBstrV(pRetVal, helpText());
             }
             if (kind_ == Node::Row) return setBstrV(pRetVal, resultSubtitle(app_, index_));
+            if (kind_ == Node::Details) return setBstrV(pRetVal, detailsFullText(app_));
             return S_OK;
         case UIA_ClassNamePropertyId:
             if (kind_ == Node::Root) return setBstrV(pRetVal, kAppName);
@@ -3293,6 +3393,9 @@ public:
             return S_OK; // VT_EMPTY: not supplied by this provider
         case UIA_ValueValuePropertyId:
             if (kind_ == Node::Search) return setBstrV(pRetVal, valueText());
+            // AE2: pull clients read the pane's full text here (no
+            // Value/Text pattern is advertised — structure only).
+            if (kind_ == Node::Details) return setBstrV(pRetVal, detailsFullText(app_));
             return S_OK; // VT_EMPTY: not supplied by this provider
         default:
             // Not supplied by this provider: VT_EMPTY + S_OK lets UIA ask
@@ -3424,7 +3527,7 @@ public:
                                 : 0.0f,
                             popup::menuTopGapDip(render::textScaleFactor()),
                             popup::menuRowPaddingDip(render::textScaleFactor()),
-                            app_.moreScrollOffset);
+                            app_.moreScrollOffset, menuVisibleCountFor(app_, app_.moreCount));
                         // X9: the Menu container fallback is gated to
                         // the menu card rect. Points below/outside the
                         // card (command bar, window edges) stay on the
@@ -3638,9 +3741,22 @@ public:
     // creates and caches children, so it is const and the cache is mutable.
     AccessibleNode* childObject(long childId) const {
         if (kind_ == Node::Root) {
-            if (childId == kRootChildSearch) return ensureSearch();
-            if (childId == kRootChildSecond) return secondSlotObject();
-            return nullptr;
+            // AE2/AE7: slots resolved live (rootSlotsFor); the cached
+            // node's parentChildId_ is refreshed on every access so a
+            // slot shift (list/pane appearing) never strands a stale id.
+            const RootSlots slots = rootSlotsFor(app_);
+            AccessibleNode* node = nullptr;
+            if (childId == kRootChildSearch) {
+                node = ensureSearch();
+            } else if (slots.second && childId == kRootChildSecond) {
+                node = secondSlotObject();
+            } else if (slots.details && childId == slots.detailsId) {
+                node = ensureDetails();
+            } else if (slots.status && childId == slots.statusId) {
+                node = ensureStatus();
+            }
+            if (node != nullptr) node->parentChildId_ = childId;
+            return node;
         }
         if (kind_ == Node::Results && childId - 1 < rowCount()) {
             if (rows_.size() < static_cast<std::size_t>(childId)) {
@@ -3693,6 +3809,32 @@ private:
         return search_.Get();
     }
 
+    // AE2: the read-only details-pane document node (full entry text).
+    AccessibleNode* ensureDetails() const {
+        if (details_ == nullptr) {
+            AccessibleNode* node =
+                new (std::nothrow) AccessibleNode(app_, Node::Details, 0);
+            if (node != nullptr) {
+                node->parent_ = const_cast<AccessibleNode*>(this);
+                details_.Attach(node);
+            }
+        }
+        return details_.Get();
+    }
+
+    // AE7: the dedicated status node (only the current sentence).
+    AccessibleNode* ensureStatus() const {
+        if (status_ == nullptr) {
+            AccessibleNode* node =
+                new (std::nothrow) AccessibleNode(app_, Node::Status, 0);
+            if (node != nullptr) {
+                node->parent_ = const_cast<AccessibleNode*>(this);
+                status_.Attach(node);
+            }
+        }
+        return status_.Get();
+    }
+
     AccessibleNode* secondSlotObject() const {
         if (app_.moreMenuOpen) {
             if (menu_ == nullptr) {
@@ -3735,14 +3877,13 @@ private:
 
     bool validRootChild(long id) const noexcept {
         if (id == kRootChildSearch) return true;
-        if (id == kRootChildSecond) return secondSlotVisible();
-        return false;
+        return id >= 1 && id <= rootSlotsFor(app_).count;
     }
 
     long childCount() const noexcept {
         switch (kind_) {
         case Node::Root:
-            return kRootChildSearch + (secondSlotVisible() ? 1 : 0);
+            return rootSlotsFor(app_).count;
         case Node::Results:
             return static_cast<long>(rowCount());
         case Node::Menu:
@@ -3883,6 +4024,11 @@ private:
         }
         case Node::MenuItem:
             return std::wstring(menuItemName());
+        case Node::Details:
+            return L"Details";
+        case Node::Status:
+            // AE7: the status node carries ONLY the current sentence.
+            return app_.statusText;
         }
         return {};
     }
@@ -3895,6 +4041,8 @@ private:
         case Node::Row: return ROLE_SYSTEM_LISTITEM;
         case Node::Menu: return ROLE_SYSTEM_MENUPOPUP;
         case Node::MenuItem: return ROLE_SYSTEM_MENUITEM;
+        case Node::Details: return ROLE_SYSTEM_DOCUMENT;
+        case Node::Status: return ROLE_SYSTEM_STATICTEXT;
         }
         return ROLE_SYSTEM_CLIENT;
     }
@@ -3906,9 +4054,12 @@ public:
         switch (kind_) {
         case Node::Search: {
             // Edit spec: while the field is empty the cue banner is the
-            // HelpText. U2 folds the drawn command-bar hints (and the
-            // details-pane summary when open) in after it, so AT users get
-            // the same affordances sighted users see in the bar.
+            // HelpText. U2 folds the drawn command-bar hints in after
+            // it, so AT users get the same affordances sighted users
+            // see in the bar. AE7: the fold stops there — the status
+            // sentence lives on its own Status node (no more fold
+            // flood duplicating it into every Search read), and the
+            // pane's full text lives on the Details node (AE2).
             std::wstring out =
                 valueText().empty() ? std::wstring(placeholderText()) : std::wstring{};
             const std::wstring hints = barHintText(app_);
@@ -3916,21 +4067,11 @@ public:
                 if (!out.empty()) out += L" ";
                 out += hints;
             }
-            const std::wstring summary = detailsSummaryText(app_);
-            if (!summary.empty()) {
-                if (!out.empty()) out += L" ";
-                out += summary;
-            }
-            // X4/Z1: pull-model UIA clients (both the
-            // UIA_HelpTextPropertyId and MSAA get_accHelp paths route
-            // through here) can read the status sentence from the Search
-            // fold. The Root description keeps carrying it too — the
-            // duplication is intentional for pull clients. Z1 raises
-            // property-changed for both from setStatus/clearStatus
-            // (notifyStatusChanged); whether AT announces those raises
-            // unprompted still needs a real AT probe (see ui-spec §4.5).
-            return popup::withStatusSentence(out, app_.statusText);
+            return out;
         }
+        case Node::Details:
+            // AE2: full pane text (accHelp + UIA HelpText route here).
+            return detailsFullText(app_);
         case Node::Row:
             return resultSubtitle(app_, index_);
         default:
@@ -3983,6 +4124,8 @@ private:
         case Node::Row: return UIA_ListItemControlTypeId;
         case Node::Menu: return UIA_MenuControlTypeId;
         case Node::MenuItem: return UIA_MenuItemControlTypeId;
+        case Node::Details: return UIA_DocumentControlTypeId;
+        case Node::Status: return UIA_TextControlTypeId;
         }
         return UIA_CustomControlTypeId;
     }
@@ -4120,6 +4263,34 @@ private:
                 static_cast<long>(std::lround(popup::menuRowHeightDip(render::textScaleFactor()) * scale));
             return true;
         }
+        case Node::Details: {
+            // AE2: the pane band right of the list, below the search row.
+            RECT rect{};
+            if (!GetClientRect(app_.popup, &rect)) return false;
+            const float paneDip = static_cast<float>(widths.paneDip);
+            if (paneDip <= 0.0f) return false;
+            const float topDip = popup::searchRowHeightDip(render::textScaleFactor());
+            *pxLeft = origin.x + static_cast<long>(std::lround(listW * scale));
+            *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
+            *pcxWidth = static_cast<long>(std::lround(paneDip * scale));
+            *pcyHeight = std::max(0L, (rect.bottom - rect.top) -
+                                         static_cast<long>(std::lround(topDip * scale)));
+            return true;
+        }
+        case Node::Status: {
+            // AE7/AE6: the status sentence's own line — the bar's last
+            // line at the window bottom, spanning the list width.
+            RECT rect{};
+            if (!GetClientRect(app_.popup, &rect)) return false;
+            const float barH =
+                popup::commandBarHeightDip(render::textScaleFactor());
+            *pxLeft = origin.x;
+            *pyTop = origin.y + (rect.bottom - rect.top) -
+                     static_cast<long>(std::lround(barH * scale));
+            *pcxWidth = static_cast<long>(std::lround(listW * scale));
+            *pcyHeight = static_cast<long>(std::lround(barH * scale));
+            return true;
+        }
         }
         return false;
     }
@@ -4139,6 +4310,8 @@ private:
     mutable Microsoft::WRL::ComPtr<AccessibleNode> search_;
     mutable Microsoft::WRL::ComPtr<AccessibleNode> results_;
     mutable Microsoft::WRL::ComPtr<AccessibleNode> menu_;
+    mutable Microsoft::WRL::ComPtr<AccessibleNode> details_;
+    mutable Microsoft::WRL::ComPtr<AccessibleNode> status_;
     mutable std::vector<Microsoft::WRL::ComPtr<AccessibleNode>> rows_;
     mutable std::vector<Microsoft::WRL::ComPtr<AccessibleNode>> menuItems_;
 };
@@ -4206,18 +4379,24 @@ void notifyMenuClosed(AppState& app) noexcept {
                             UIA_MenuClosedEventId);
 }
 
-// Z1: push a status-sentence change to UIA clients. The Search node's
-// HelpText fold carries the sentence (withStatusSentence); the Root's
-// description carries it too, but accDescription has no UIA mapping, so
-// the Root raises/supplies the same text as UIA HelpText (see
-// GetPropertyValue). Old value is VT_EMPTY (the live fold is read on
-// demand by clients; we do not track the previous fold). No-op until an
-// AT client has caused WM_GETOBJECT to create the root, mirroring
-// notifySelectionEvent's provider discipline (raw provider, no AddRef —
-// raises are synchronous on the UI thread like the selection/menu ones).
+// Z1 + AE7: push a status-sentence change. The dedicated Status node
+// (carrying ONLY the sentence) is the raise target — UIA Name property
+// + the MSAA name-change WinEvent on its slot. The Search fold no
+// longer contains the sentence, so Search is not raised. The Root's
+// description keeps carrying it for pull clients (accDescription has
+// no UIA mapping, so the Root raises/supplies the same text as UIA
+// HelpText — one raise per node, no doubles). Old value is VT_EMPTY
+// (the live text is read on demand by clients; we do not track the
+// previous sentence). No-op until an AT client has caused
+// WM_GETOBJECT to create the root, mirroring notifySelectionEvent's
+// provider discipline (raw provider, no AddRef — raises are
+// synchronous on the UI thread like the selection/menu ones). Whether
+// AT announces these raises unprompted still needs a real AT probe
+// (see ui-spec §4.5) — structure only is claimed.
 void notifyStatusChanged(AppState& app) noexcept {
     if (!app.visible || !g_accessibleRoot) return;
-    const auto raise = [](AccessibleNode* node, const std::wstring& value) noexcept {
+    const auto raise = [](AccessibleNode* node, PROPERTYID property,
+                          const std::wstring& value) noexcept {
         if (node == nullptr) return;
         VARIANT oldValue{};
         VariantInit(&oldValue);
@@ -4227,14 +4406,21 @@ void notifyStatusChanged(AppState& app) noexcept {
         newValue.bstrVal = SysAllocString(value.c_str());
         if (newValue.bstrVal != nullptr) {
             UiaRaiseAutomationPropertyChangedEvent(
-                static_cast<IRawElementProviderSimple*>(node),
-                UIA_HelpTextPropertyId, oldValue, newValue);
+                static_cast<IRawElementProviderSimple*>(node), property,
+                oldValue, newValue);
             SysFreeString(newValue.bstrVal);
         }
     };
-    AccessibleNode* search = accessibleSlotObject(app, 1);
-    if (search != nullptr) raise(search, search->helpText());
-    raise(g_accessibleRoot.Get(), g_accessibleRoot->descriptionText());
+    const RootSlots slots = rootSlotsFor(app);
+    if (slots.status) {
+        AccessibleNode* statusNode = accessibleSlotObject(app, slots.statusId);
+        if (statusNode != nullptr) {
+            raise(statusNode, UIA_NamePropertyId, app.statusText);
+        }
+        notifyAccessibleEvent(app, EVENT_OBJECT_NAMECHANGE, slots.statusId);
+    }
+    raise(g_accessibleRoot.Get(), UIA_HelpTextPropertyId,
+          g_accessibleRoot->descriptionText());
 }
 
 void ensureAccessibleRoot(AppState& app) {
@@ -4553,6 +4739,21 @@ void switchMode(AppState& app, bool toApps) {
     app.text.assign(live);
 }
 
+// AE5: true while an IME composition owns the pending Enter. The
+// START/END composition messages maintain the flag; the context probe
+// covers compositions that began before tracking (or TSF paths that
+// skip the messages): a non-empty composition string means composing.
+bool imeIsComposing(HWND hwnd, const AppState& app) noexcept {
+    if (app.composing) return true;
+    if (hwnd == nullptr) return false;
+    HIMC context = ImmGetContext(hwnd);
+    if (context == nullptr) return false;
+    const LONG length = ImmGetCompositionStringW(context, GCS_COMPSTR,
+                                                 nullptr, 0);
+    ImmReleaseContext(hwnd, context);
+    return length > 0;
+}
+
 bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
     if (!app.moreMenuOpen) return false;
     switch (key) {
@@ -4595,7 +4796,22 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         app.moreFilter.backspace();
         return true;
     case VK_RETURN:
+        // AE5: Enter confirms an IME composition first; it must never
+        // execute the highlighted action mid-composition.
+        if (imeIsComposing(hwnd, app)) return true;
         if (app.moreCount > 0) {
+            // AE10 scroll-first (the list's AA4 funnel, mirrored): a
+            // wheel-stranded offscreen highlight scrolls into view on
+            // the first Enter instead of executing undrawn; the second
+            // Enter executes. Clicks are slice-bounded by the hit-test.
+            const std::size_t visible = menuVisibleCountFor(app, app.moreCount);
+            if (!popup::menuSelectionInViewport(app.moreSelected,
+                                                app.moreScrollOffset, visible)) {
+                app.moreScrollOffset = popup::ensureSelectionVisible(
+                    app.moreSelected, app.moreScrollOffset, visible,
+                    app.moreCount);
+                return true;
+            }
             executeMoreAction(hwnd, app, app.moreItems[app.moreSelected].action);
         } else if (app.moreFilter.value().empty()) {
             // Z8.7: no filter was typed — there are simply no actions
@@ -4671,7 +4887,12 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         return true;
     case 'V':
         if (GetKeyState(VK_CONTROL) & 0x8000) {
-            app.moreFilter.replace(pasteFromClipboard(hwnd));
+            if (const std::optional<std::wstring> pasted =
+                    pasteFromClipboard(hwnd)) {
+                app.moreFilter.replace(*pasted);
+            } else {
+                setStatus(app, status::pasteUnavailable());
+            }
         }
         return true;
     case 'P':
@@ -4890,14 +5111,26 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         } else return false;
         break;
     case 'V':
-        if (ctrl) app.text.replace(pasteFromClipboard(hwnd));
-        else return false;
+        if (ctrl) {
+            if (const std::optional<std::wstring> pasted =
+                    pasteFromClipboard(hwnd)) {
+                app.text.replace(*pasted);
+            } else {
+                // AE12: unavailable is a no-op + sentence, never a
+                // silent deletion of the current selection.
+                setStatus(app, status::pasteUnavailable());
+            }
+        } else return false;
         break;
     case VK_TAB:
         switchMode(app, !app.appsMode);
         // dispatchEditing emits NAMECHANGE + FOCUS after draw.
         break;
     case VK_RETURN: {
+        // AE5: while an IME composition is in flight, Enter confirms
+        // the composition (the IME/WM_CHAR flow owns the key) — never
+        // launch/paste/copy pre-commit.
+        if (imeIsComposing(hwnd, app)) break;
         const popup::EnterAction action = popup::enterAction(app.appsMode, shift);
         // AA4: first Enter on an offscreen selection only scrolls it
         // into view (dispatchEditing redraws); the second activates.
@@ -5208,6 +5441,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         break;
+    case WM_IME_STARTCOMPOSITION:
+        // AE5: track the composition (see imeIsComposing); the IME
+        // keeps the default candidate UI handling via DefWindowProc
+        // for the notify paints — we only record state here.
+        if (app) app->composing = true;
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    case WM_IME_ENDCOMPOSITION:
+        if (app) app->composing = false;
+        return DefWindowProcW(hwnd, message, wParam, lParam);
     case WM_SETCURSOR: {
         if (app && app->popup == reinterpret_cast<HWND>(wParam)) {
             POINT pt{};
@@ -5236,7 +5478,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                                                    : 0.0f,
                            popup::menuTopGapDip(render::textScaleFactor()),
                            popup::menuRowPaddingDip(render::textScaleFactor()),
-                           app->moreScrollOffset) >= 0;
+                           app->moreScrollOffset,
+                            menuVisibleCountFor(*app, app->moreCount)) >= 0;
             }
             if (!hand) {
                 hand = rowAtPoint(*app, pt.x, pt.y) >= 0;
@@ -5255,7 +5498,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
                 popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
-                moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset);
+                moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset, menuVisibleCountFor(*app, app->moreCount));
             if (item >= 0 && static_cast<std::size_t>(item) != app->moreSelected) {
                 app->moreSelected = static_cast<std::size_t>(item);
                 draw(*app);
@@ -5269,15 +5512,37 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             // details-pane preview, NEVER the selection — but since AD1
             // it BINDS Del/Pin/caps/Enter to the hovered row while the
             // mouse is over it (mouse-leave restores keyboard targeting).
-            // Clicking a visible row still selects + activates
-            // (WM_LBUTTONDOWN). Keyboard navigation clears hover (T8).
+            // AE4: clicking a row binds first, activates on the second
+            // click (WM_LBUTTONDOWN). Keyboard navigation clears hover (T8).
             // Hover changes never raise selection events (AC9a).
             // (rowAtPoint −1 here means the pointer is outside the rows or
             // the list is hidden; the menu-open case returned above.)
             if (row != app->hoveredRow) {
                 app->hoveredRow = row;
+                if (row >= 0) {
+                    // AE1: arm leave tracking so WM_MOUSELEAVE clears
+                    // the hover when the pointer exits the window —
+                    // otherwise a stale hoveredRow keeps binding
+                    // Del/Pin/caps/Enter after the mouse is gone.
+                    TRACKMOUSEEVENT track{};
+                    track.cbSize = sizeof(track);
+                    track.dwFlags = TME_LEAVE;
+                    track.hwndTrack = hwnd;
+                    TrackMouseEvent(&track);
+                }
                 draw(*app);
             }
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE: {
+        // AE1: the pointer left the window — drop the hover binding so
+        // targeting reverts to the keyboard selection (spec mouse-leave
+        // rule). Silent like every hover transition (AC9a): no
+        // selection events, just the redraw.
+        if (app && app->hoveredRow >= 0) {
+            app->hoveredRow = -1;
+            draw(*app);
         }
         return 0;
     }
@@ -5311,28 +5576,59 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const int menuRow = popup::moreMenuRowAtPoint(
                     xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
                     popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
-                    moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset);
+                    moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset, menuVisibleCountFor(*app, app->moreCount));
                 if (menuRow >= 0) {
                     app->moreSelected = static_cast<std::size_t>(menuRow);
                     draw(*app);
+                    // AE11: Help entries are explanations, not actions —
+                    // a click only moves the highlight (like hover);
+                    // Enter/Esc/cap closes, as before.
+                    if (app->moreMenuHelp) {
+                        notifyMenuItemSelected(*app);
+                        return 0;
+                    }
                     executeMoreAction(hwnd, *app, app->moreItems[app->moreSelected].action);
                     return 0;
                 }
             }
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             if (row >= 0) {
+                // AE4: judged BEFORE this click rebinds anything — the
+                // first click on a row selects + binds the hover
+                // inspect; a second click on the already-bound row
+                // (hover + selection agree) activates.
+                const bool activate = popup::rowClickActivates(
+                    app->hoveredRow, app->selected, app->scrollOffset, row);
                 const int before = popup::slideVisibleRow(app->selected, app->scrollOffset);
                 const std::size_t beforeSelected = app->selected;
                 app->selected = app->scrollOffset + static_cast<std::size_t>(row);
+                app->hoveredRow = row;
                 draw(*app);
                 if (app->selected != beforeSelected) notifyAccessibleSelection(*app);
                 if (before >= 0) {
                     beginSelectionSlide(*app, static_cast<std::size_t>(before),
                                         static_cast<std::size_t>(row));
                 }
-                activateSelected(*app, false);
+                if (activate) activateSelected(*app, false);
             } else {
-                SetFocus(hwnd);
+                // AE4: a click in the query field places the caret at
+                // the point (painter metrics, surrogate-snapped) —
+                // the menu-open filter field included.
+                int caretIdx = -1;
+                if (app->gfx != nullptr && app->gfx->painter) {
+                    caretIdx = app->gfx->painter->caretIndexAt(xDip, yDip);
+                }
+                if (caretIdx >= 0) {
+                    if (app->moreMenuOpen) {
+                        app->moreFilter.placeCaret(static_cast<std::size_t>(caretIdx));
+                    } else {
+                        app->text.placeCaret(static_cast<std::size_t>(caretIdx));
+                    }
+                    SetFocus(hwnd);
+                    draw(*app);
+                } else {
+                    SetFocus(hwnd);
+                }
             }
         }
         return 0;
@@ -5344,6 +5640,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const std::size_t beforeSelected = app->selected;
                 app->selected = app->scrollOffset + static_cast<std::size_t>(row);
                 app->hoveredRow = row;
+                // AE1: same leave arming as the hover path.
+                TRACKMOUSEEVENT track{};
+                track.cbSize = sizeof(track);
+                track.dwFlags = TME_LEAVE;
+                track.hwndTrack = hwnd;
+                TrackMouseEvent(&track);
                 draw(*app);
                 if (app->selected != beforeSelected) notifyAccessibleSelection(*app);
                 openMoreMenu(*app);
@@ -5557,7 +5859,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             // see the invalidation — the transition itself is the signal.
             const bool hadUndoSnapshotBefore =
                 app->clipboard->HasUndoSnapshot();
-            if (clipboard::CaptureUpdate(app->settings.history, *app->clipboard)) {
+            const clipboard::CaptureOutcome captureOutcome =
+                clipboard::CaptureUpdateOutcome(app->settings.history,
+                                                *app->clipboard);
+            if (captureOutcome == clipboard::CaptureOutcome::TooLarge) {
+                // AE13: an oversized copy is not saved; say so once —
+                // now while visible, stashed via pendingStatusOnShow
+                // while hidden (consumed by the next show, AD8 pattern).
+                // Privacy-blocked copies never reach here (silent).
+                if (app->visible) {
+                    setStatus(*app, status::copyTooLarge());
+                } else {
+                    app->pendingStatusOnShow = status::copyTooLarge();
+                }
+            }
+            if (captureOutcome == clipboard::CaptureOutcome::Changed) {
                 refreshStatusAfterCapture(*app);
                 if (!app->visible && hadUndoSnapshotBefore &&
                     !app->clipboard->HasUndoSnapshot()) {
@@ -5828,10 +6144,6 @@ void show(AppState& app) {
     // (docs/research/appsfolder-notifications.md section 5), so the index can go
     // stale without any trigger. Refresh after the first frame is up: the cached
     // snapshot already drew, and kIndexReadyMessage repaints when the build lands.
-    // Packaged (MSIX) installs are not reliably reported by shell notifications
-    // (docs/research/appsfolder-notifications.md section 5), so the index can go
-    // stale without any trigger. Refresh after the first frame is up: the cached
-    // snapshot already drew, and kIndexReadyMessage repaints when the build lands.
     if (!app.demoMode && app.appIndex != nullptr && !app.indexRebuildTimerActive) {
         const auto age = app.appIndex->SnapshotAge();
         const std::uint64_t ageSeconds =
@@ -5852,6 +6164,14 @@ void hide(AppState& app) {
     // text itself is retained in both buffers).
     app.text.clearUndo();
     app.moreFilter.clearUndo();
+    app.composing = false; // AE5: a hide cancels any live composition
+    // AE1: hover does not survive hide/show. The pointer is gone while
+    // hidden, and show()'s refreshResults can cache-hit with the query
+    // and revision unchanged, skipping its own hover clears — a stale
+    // hoveredRow would keep binding Enter/caps and drawing hover fill
+    // until the next mouse/keyboard navigation. Silent like every hover
+    // transition (AC9a): no selection events.
+    app.hoveredRow = -1;
     closeMoreMenu(app);
     stopSelectionTimer(app);
     app.selectionAnimation.reset();

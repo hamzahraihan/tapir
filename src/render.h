@@ -137,9 +137,13 @@ struct CommandBarView {
     bool showMore = true;
     bool showFilter = false;
     wchar_t filterGlyph = 0;
-    // True when the bar needs a second line (caps + status overflow);
+    // True when the caps need a second line (caps-only overflow, AE6);
     // assembly and window height share this one builder-computed flag.
     bool wrapped = false;
+    // AE6: total bar lines the builder sized for — caps lines (1, or 2
+    // when wrapped) plus the status sentence's own line when present.
+    // 0 = unset (legacy/manual views derive from `wrapped`).
+    int barLines = 0;
 };
 
 struct DetailsView {
@@ -208,6 +212,11 @@ public:
     // Mode (0=Apps, 1=Clipboard) whose search-row pill contains the DIP
     // point, or -1. Rects are those of the most recent draw.
     int modePillAt(float xDip, float yDip) const;
+    // AE4: caret index (code units, surrogate-snapped) for a click in
+    // the search/query text area of the most recent draw, or -1 when
+    // the point is outside the text box / search band. Uses the same
+    // metrics and caret-window as the painted caret.
+    int caretIndexAt(float xDip, float yDip) const;
     // Command-bar cap at the DIP point, or -1: 1 primary (Enter/Esc slot),
     // 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete,
     // 8 clear-all Confirm, 9 Details.

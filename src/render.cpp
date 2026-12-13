@@ -140,6 +140,13 @@ struct Painter::Impl {
     std::size_t modePillCount = 0;
     float modePillTopDip = 0.0f;
     float modePillHeightDip = 0.0f;
+    // AE4 caret-at-point geometry from the most recent search-row draw.
+    std::wstring caretText;
+    std::size_t caretFirstVisible = 0;
+    float caretTextXDip = 0.0f;
+    float caretTextWDip = 0.0f;
+    float caretSearchHeightDip = 0.0f;
+    bool caretGeomValid = false;
     // Clickable command-bar cap rects (DIP, glyph+label) from the most
     // recent draw. Kinds: 1 primary, 2 Actions/Esc slot, 3 Del, 4 Pin,
     // 5 Undo, 6 Shift+Enter, 7 ghost Complete, 8 clear-all Confirm,
@@ -504,19 +511,23 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // AC5: the pill measure box scales with the text factor (120 DIP
     // base) so it cannot saturate and under-measure at 1.5x-2x text.
     const float pillMeasure = popup::pillMeasureBoxDip(p.textScale) * scale;
+    // AE3: pill/key paddings scale with the text factor (same rounding
+    // the popup estimators use), byte-identical at factor 1.0.
     const float activeW = active.empty()
                               ? 0.0f
                               : textWidthCustom(p, p.modeFormat.Get(), active,
                                                 pillMeasure, pillH * scale) +
-                                    16.0f * scale;
+                                    scaledTextBoxDip(16.0f, p.textScale) * scale;
     const float inactiveW = inactive.empty()
                                 ? 0.0f
                                 : textWidth(p, tapir::util::TextFormatId::label, inactive,
-                                            pillMeasure, pillH * scale) + 12.0f * scale;
+                                            pillMeasure, pillH * scale) +
+                                      scaledTextBoxDip(12.0f, p.textScale) * scale;
     const float keyW = modeKey.empty()
                            ? 0.0f
                            : textWidth(p, tapir::util::TextFormatId::key, modeKey,
-                                       80.0f * scale, capH * scale) + 12.0f * scale;
+                                       80.0f * scale, capH * scale) +
+                                 scaledTextBoxDip(12.0f, p.textScale) * scale;
     // AD11: mode pills occupy FIXED slots (Apps left, Clipboard right)
     // in both modes, so a mode switch restyles a slot instead of
     // swapping pill positions. Slot widths measure each label in the
@@ -528,7 +539,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                    ? 0.0f
                    : textWidthCustom(p, p.modeFormat.Get(), label,
                                      pillMeasure, pillH * scale) +
-                         16.0f * scale;
+                         scaledTextBoxDip(16.0f, p.textScale) * scale;
     };
     const float appsSlotW =
         modePair ? fixedSlotW(view.activeModeIndex == 0 ? active : inactive)
@@ -545,6 +556,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // Y7.8: clear last draw's pill rects BEFORE the early return below,
     // so a too-narrow frame cannot leave stale pills clickable.
     p.modePillCount = 0;
+    p.caretGeomValid = false;
     if (textW <= 0.0f || width <= 0.0f || height <= 0.0f) return;
 
     if (view.glyph != 0) {
@@ -598,6 +610,15 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                                                           idx - firstVisible)),
                            textW);
     };
+
+    // AE4: remember the painted text geometry so a click in the query
+    // field can be mapped back to a caret index with the same metrics.
+    p.caretText.assign(view.text);
+    p.caretFirstVisible = firstVisible;
+    p.caretTextXDip = textX / scale;
+    p.caretTextWDip = textW / scale;
+    p.caretSearchHeightDip = height / scale;
+    p.caretGeomValid = true;
 
     if (view.text.empty()) {
         drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(), view.placeholder,
@@ -889,7 +910,9 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         drawKindGlyph(p, row.kind, tile, scale);
     }
 
-    const float titleLeftDip = tileLeftDip + tileDip + 12.0f;
+    // AE3: the tile→title gap scales with the text tier like the tile.
+    const float titleLeftDip =
+        tileLeftDip + tileDip + scaledTextBoxDip(12.0f, p.textScale);
     const float textX = titleLeftDip * scale;
     const float textW =
         std::max(1.0f, width - textX - popup::resultRowRightInsetDip(p.textScale) * scale);
@@ -967,7 +990,8 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
                      row.timestampLabel,
                      stampRightDip * scale - stampW,
                      stampY, stampW + scale, subBoxH * scale);
-        subtitleW = std::max(1.0f, textW - stampW - 8.0f * scale);
+        subtitleW = std::max(1.0f, textW - stampW -
+                                       scaledTextBoxDip(8.0f, factor) * scale);
     }
     if (!row.subtitle.empty()) {
         if (row.tailEllipsis) {
@@ -988,10 +1012,13 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
     const float labelW = textWidth(p, tapir::util::TextFormatId::key, label,
                                     popup::keycapMeasureBoxDip(p.textScale) * scale,
                                     capHeight);
-    const float capW = labelW + 12.0f * scale;
+    // AE3: keycap padding/gap scale with the text factor (the estimator
+    // mirrors these exact terms — see estimatedCapBlockDip).
+    const float capW = labelW + scaledTextBoxDip(12.0f, p.textScale) * scale;
     fillRounded(p, D2D1::RectF(x, y, x + capW, y + capHeight), 4.0f * scale, p.surface.Get());
     drawSegment(p, tapir::util::TextFormatId::key, p.key.Get(), label,
-                 x + 6.0f * scale, y, labelW + scale, capHeight);
+                 x + scaledTextBoxDip(6.0f, p.textScale) * scale, y, labelW + scale,
+                 capHeight);
     return capW;
 }
 
@@ -1257,11 +1284,16 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     p.drawnCapLine.fill(0);
     p.barDrawnValid = true;
     const float capH = popup::keycapHeightDip(p.textScale);
-    // Two-line layout when wrapped: every right cap anchors on line 1
-    // with the status sentence; left caps the decision yields flow to
-    // line 2 instead of vanishing (V1 — Actions never sits alone there).
-    // `height` is the full (possibly doubled) bar.
-    const float singleH = bar.wrapped ? height * 0.5f : height;
+    // AE6 stable cap homes: caps lines sit at the TOP of the bar in
+    // every state (line 1, plus line 2 when the caps alone overflow);
+    // the status sentence owns its line BELOW them when present, so a
+    // sentence arriving never moves a cap. `height` is the full bar
+    // (barLines builder-sized lines).
+    const bool hasStatusTop = !status.empty();
+    const int barLinesTotal =
+        bar.barLines > 0 ? bar.barLines
+                         : (bar.wrapped ? 2 : 1) + (hasStatusTop ? 1 : 0);
+    const float singleH = height / static_cast<float>(barLinesTotal);
     // AC11: the hit band is the FULL line height, not the keycap-only
     // 22 DIP box — the whole line the cap sits on is clickable.
     const auto storeCap = [&](float x, float w, int kind, int line = 1) {
@@ -1297,22 +1329,25 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         // that box would saturate fixed).
         const float capW = textWidth(p, tapir::util::TextFormatId::key, key,
                                       popup::commandCapKeyMeasureDip(p.textScale) * scale,
-                                      capH * scale) + 12.0f * scale;
+                                      capH * scale) +
+                           scaledTextBoxDip(12.0f, p.textScale) * scale;
         const float labelW = textWidth(p, tapir::util::TextFormatId::label,
                                         trimLeading(label),
                                         popup::commandCapLabelMeasureDip(p.textScale) * scale,
                                         singleH);
-        return capW + 6.0f * scale + labelW;
+        return capW + scaledTextBoxDip(6.0f, p.textScale) * scale + labelW;
     };
 
     // The single measured bar decision (popup::decideBarLayout): caps
-    // yield in rank order — Pin, Del, Undo, Complete, then (unwrapped
-    // only) the secondary right caps — until the status sentence fits;
-    // the primary never hides (it ellipsizes below) and the sentence
-    // keeps at least its tail-aware floor (✕ + first word + remedy tail,
-    // W1). The confirm cap (rank 0) never yields: while armed it IS the
-    // mouse confirm path. In wrapped mode every right cap anchors on
-    // line 1 and yielded left caps flow to line 2.
+    // compete only with the caps (AE6) — they yield in rank order —
+    // Pin, Del, Undo, Complete, then (unwrapped only) the secondary
+    // right caps — until the caps fit; the primary never hides (it
+    // ellipsizes below). The status sentence never enters the caps
+    // fit: it owns its own line below the caps lines (drawn at the end
+    // of this function, middle-shortened there with its remedy tail
+    // kept, W1/X3). The confirm cap (rank 0) never yields: while armed
+    // it IS the mouse confirm path. In wrapped mode every right cap
+    // anchors on caps line 1 and yielded left caps flow to caps line 2.
     // Widths here are MEASURED with the real formats (the estimator's
     // per-char estimates feed the same decision at assembly time).
     const bool hasStatus = !status.empty();
@@ -1399,13 +1434,13 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // Z2: record this MEASURED verdict for the window's height feedback.
     p.drawnBarWrapped = popup::barLayoutNeedsWrap(decision) ? 1 : 0;
 
-    // Left-segment hints on line 1 in builder order; caps the decision
-    // yields flow to line 2 (from the left margin) when wrapped — they
-    // stay visible and clickable (V1/V2, AA1 wrap-on-yield). An
-    // unwrapped first-frame yield is corrected by the window's Z2
-    // measured-verdict redraw before it settles. The status
-    // sentence draws after the line-1 caps and clips before the
-    // right-hand blocks, so the three never collide at sane widths.
+    // Left-segment hints on caps line 1 in builder order; caps the
+    // decision yields flow to caps line 2 (from the left margin) when
+    // wrapped — they stay visible and clickable (V1/V2, AA1
+    // wrap-on-yield). An unwrapped first-frame yield is corrected by
+    // the window's Z2 measured-verdict redraw before it settles. The
+    // status sentence draws last, on its own line below the caps lines
+    // (AE6), so it can never collide with either caps line.
     float left2 = barMargin;
     for (std::size_t i = 0; i < leftCount; ++i) {
         const bool shown =
@@ -1467,9 +1502,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         }
         if (anyOther) otherExtent += 12.0f * scale; // gap after the primary
         // AC11 B(h): the right reserve is the scaled bar margin, the
-        // same edge the decision reserved and the caps anchor to.
-        primaryAvailPx = width - barMargin - 12.0f * scale - leftLine1End -
-                         decision.statusAllocatedDip * scale - otherExtent;
+        // same edge the decision reserved and the caps anchor to. AE6:
+        // no status term — the sentence is on its own line below.
+        primaryAvailPx =
+            width - barMargin - 12.0f * scale - leftLine1End - otherExtent;
     }
     for (std::size_t n = rightCount; n-- > 0;) {
         if (n < decision.rightCount && !decision.rightShown[n]) continue;
@@ -1484,16 +1520,17 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                                          rightCaps[n].key,
                                          popup::keycapMeasureBoxDip(p.textScale) * scale,
                                          capH * scale) +
-                               12.0f * scale;
+                               scaledTextBoxDip(12.0f, p.textScale) * scale;
             const float availPx =
                 popup::clampedAllocationDip(primaryAvailPx, primaryAvailPx);
             const float minPrimaryPx =
                 popup::ellipsizedPrimaryMinWidthDip(rightCaps[n].key,
                                                     p.textScale) *
                 scale;
-            const float labelAvail = availPx >= minPrimaryPx
-                                         ? availPx - capW - 6.0f * scale
-                                         : -1.0f;
+            const float labelAvail =
+                availPx >= minPrimaryPx
+                    ? availPx - capW - scaledTextBoxDip(6.0f, p.textScale) * scale
+                    : -1.0f;
             std::wstring fitted;
             float fittedW = 0.0f;
             if (labelAvail > 0.0f) {
@@ -1510,7 +1547,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                                         capH * scale);
                 }
             }
-            const float drawnW = capW + (fitted.empty() ? 0.0f : 6.0f * scale + fittedW);
+            const float drawnW =
+                capW + (fitted.empty()
+                            ? 0.0f
+                            : scaledTextBoxDip(6.0f, p.textScale) * scale + fittedW);
             xLine1 -= drawnW;
             // X6: the keycap-alone width can still exceed the allocation
             // beside the left caps/status at extreme narrow widths.
@@ -1527,8 +1567,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 const float drawnCapW = keyCap(p, rightCaps[n].key, xLine1, capY, scale);
                 if (!fitted.empty()) {
                     drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
-                                 fitted, xLine1 + drawnCapW + 6.0f * scale, capY,
-                                 fittedW + scale, capH * scale);
+                                 fitted,
+                                 xLine1 + drawnCapW +
+                                     scaledTextBoxDip(6.0f, p.textScale) * scale,
+                                 capY, fittedW + scale, capH * scale);
                 }
                 p.target->PopAxisAlignedClip();
             }
@@ -1551,27 +1593,21 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         }
         if (shownBelow) xLine1 -= 12.0f * scale;
     }
-    const float x = xLine1;
-
-    // The status sentence shares line 1 with the hints: caps yield
-    // (above) before the sentence ellipsizes, and it is allocated at
-    // least its tail-aware floor — `✕` + first word for failures, plus
-    // the remedy tail (`(Ctrl+Z to undo)`, `— try again`, …) — so the
-    // ✕-sniff below still paints it in the failure color. When the caps
-    // plus sentence still exceed the width the bar wraps instead (the
-    // window already grew by one bar-line height; see buildCommandBar).
-    // When even the wrapped line cannot hold the whole sentence, the
-    // MIDDLE gives (quoted preview / cause shortens, ellipsis before
-    // the tail) so the remedy tail survives (W1); below one ellipsis
-    // width nothing draws rather than a bare `…` (W9).
+    // AE6: the status sentence owns the line BELOW the caps lines when
+    // present, with the full bar width (minus margins) to itself — caps
+    // never yield for it and never move when it arrives. When the
+    // sentence exceeds even that width, the MIDDLE gives (quoted
+    // preview / cause shortens, ellipsis before the tail) so the
+    // remedy tail survives (W1/X3 floor intact on its own line);
+    // below one ellipsis width nothing draws rather than a bare `…` (W9).
     if (!status.empty()) {
-        // x is the line-1 right segment's left edge (every right cap is
-        // on line 1 in both modes); the decision's allocation is clamped
-        // to the actual gap between the shown left caps and that edge.
-        const float gapAvailable = x - 12.0f * scale - leftLine1End;
-        const float allocated = decision.statusAllocatedDip * scale;
-        const float available =
-            popup::clampedAllocationDip(allocated, gapAvailable);
+        // Own line BELOW the caps lines: offset by the caps-line count
+        // (barLinesTotal minus the status line itself), never keyed on
+        // the wrapped flag — unwrapped+status still reserves its line.
+        const float capsLines = static_cast<float>(
+            std::max(0, barLinesTotal - (hasStatusTop ? 1 : 0)));
+        const float statusY = y + capsLines * singleH;
+        const float available = std::max(0.0f, width - 2.0f * barMargin);
         if (available > 0.0f) {
             const float ellipsisW =
                 textWidthCustom(p, p.statusFormat.Get(), L"\u2026",
@@ -1611,7 +1647,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                     shown.front() == L'\u2715' ? p.failureText.Get()
                                                : p.statusText.Get();
                 drawSegmentCustom(p, p.statusFormat.Get(), statusBrush, shown,
-                                  leftLine1End, y, available, singleH);
+                                  barMargin, statusY, available, singleH);
             }
         }
     }
@@ -1679,6 +1715,41 @@ std::optional<Painter> Painter::create(ComPtr<ID2D1RenderTarget> target,
     return Painter(std::move(impl));
 }
 
+int Painter::caretIndexAt(float xDip, float yDip) const {
+    if (!impl_ || !impl_->caretGeomValid) return -1;
+    const Impl& p = *impl_;
+    if (yDip < 0.0f || yDip >= p.caretSearchHeightDip) return -1;
+    if (xDip < p.caretTextXDip || xDip >= p.caretTextXDip + p.caretTextWDip)
+        return -1;
+    const std::wstring_view text(p.caretText);
+    const std::size_t lo = p.caretFirstVisible;
+    if (text.empty()) return 0;
+    const float relDip = xDip - p.caretTextXDip;
+    if (relDip <= 0.0f) return static_cast<int>(lo);
+    // Binary search: largest index whose painted prefix (from the
+    // caret window start) fits within the click offset — the inverse
+    // of drawSearchRow's relX, with the same text metrics.
+    Impl& mp = const_cast<Impl&>(p);
+    IDWriteTextFormat* textFormat =
+        formatFor(mp, tapir::util::TextFormatId::text);
+    if (textFormat == nullptr) return static_cast<int>(lo);
+    const float h = p.caretSearchHeightDip;
+    const auto widthOf = [&](std::size_t from, std::size_t count) {
+        return textWidthCustom(mp, textFormat, text.substr(from, count),
+                               10000.0f, h);
+    };
+    std::size_t first = lo, last = text.size();
+    while (first < last) {
+        const std::size_t mid = first + (last - first + 1) / 2;
+        if (widthOf(lo, mid - lo) <= relDip) {
+            first = mid;
+        } else {
+            last = mid - 1;
+        }
+    }
+    return static_cast<int>(popup::snapToCodePointBoundary(text, first));
+}
+
 int Painter::modePillAt(float xDip, float yDip) const {
     if (!impl_) return -1;
     return popup::modePillAt(xDip, yDip, impl_->modePillTopDip, impl_->modePillHeightDip,
@@ -1744,6 +1815,7 @@ void Painter::draw(const PaletteView& view) {
     // double-scale layout while glyphs stayed small.
     const float scale = 1.0f;
     p.capCount = 0;
+    p.caretGeomValid = false;
     p.drawnCapLine.fill(0);
     p.barDrawnValid = false;
     p.drawnBarWrapped = -1;
@@ -1763,8 +1835,15 @@ void Painter::draw(const PaletteView& view) {
     const float searchHeight = view.search.heightDip * scale;
     const float rowHeight = popup::resultRowHeightDip(textFactor) * scale;
     const float headerHeight = popup::sectionHeaderHeightDip(textFactor) * scale;
-    const float barHeight = popup::commandBarHeightDip(textFactor) * scale *
-                            (view.commands.wrapped ? 2.0f : 1.0f);
+    // AE6: builder-sized line count (caps lines + status own line);
+    // manual views without it derive from the wrapped flag + status.
+    const float barLinesDraw =
+        view.commands.barLines > 0
+            ? static_cast<float>(view.commands.barLines)
+            : (view.commands.wrapped ? 2.0f : 1.0f) +
+                  (!view.status.empty() ? 1.0f : 0.0f);
+    const float barHeight =
+        popup::commandBarHeightDip(textFactor) * scale * barLinesDraw;
     const bool listVisible = view.listVisible;
     const float shownRows = view.rowCount > 0 ? static_cast<float>(view.rowCount)
                                                : (view.showEmptyState ? 1.0f : 0.0f);

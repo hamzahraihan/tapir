@@ -104,7 +104,12 @@ int detailsEntryIndex(std::size_t selected, std::size_t totalCount) noexcept;
 // construction, so the AD4 scroll-first funnel activates it directly.
 int effectiveTargetIndex(int hoveredRow, std::size_t scrollOffset,
                          std::size_t selected, std::size_t totalCount,
-                         bool menuOpen) noexcept;
+                         bool menuOpen,
+                         // AE1: visible-row bound for revalidation — a
+                         // hovered row at/past it is stale (scrolled or
+                         // shrunk away) and never binds. Default unbounded.
+                         std::size_t visibleRows =
+                             static_cast<std::size_t>(-1)) noexcept;
 // AD2: forward-delete would change nothing (non-empty query, collapsed
 // selection, caret at the end) — the handler explains instead of no-oping.
 bool deleteForwardWouldNoOp(std::wstring_view query, std::size_t caret,
@@ -298,31 +303,32 @@ std::size_t snapToCodePointBoundary(std::wstring_view text,
                                     std::size_t offset) noexcept;
 
 // One command-bar cap block's texts for the wrap estimator below.
-// `yieldRank` mirrors the renderer's measured precedence net: when a
-// status sentence is present and the bar overflows, the Pin cap yields
-// first (rank 1), then Del (rank 2); rank 0 caps never yield.
+// `yieldRank` mirrors the renderer's measured precedence net: when the
+// CAPS alone overflow their line, the Pin cap yields first (rank 1),
+// then Del (rank 2); rank 0 caps never yield. A status sentence never
+// triggers a yield (AE6: it owns its own line below the caps).
 struct BarCapText {
     std::wstring_view key;
     std::wstring_view label;
     int yieldRank = 0;
 };
-// Whether the command bar needs a second line at `listWidthDip`: the
-// estimated total of margins, funnel extent, cap blocks and the status
-// sentence (per-char estimates for the 11pt key/label tiers and the 12pt
-// semibold status tier, all scaled by `textScale`) exceeds the list width
-// minus the scaled safety margin (wrapSafetyMarginDip) — after the
-// precedence yields in decideBarLayout. Y2 wrap-on-yield: when ANY left
-// cap yields to make the sentence fit, the bar wraps so the yielded caps
-// flow to line 2 instead of vanishing unwrapped (an ordinary delete at
-// 680 DIP wraps under the ESTIMATE — Pin yields, sentence fits whole on
-// line 1; Z2's measured feedback decides the drawn height).
+// Whether the command bar needs a second CAPS line at `listWidthDip`:
+// AE6 — caps only. The estimated total of margins, funnel extent and
+// cap blocks (per-char estimates for the 11pt key/label tiers, scaled
+// by `textScale`) exceeds the list width — after the precedence yields
+// in decideBarLayout. The status sentence never enters this estimate
+// (identical verdict with or without one; its own line below the caps
+// is added by the builder's barLines, not by wrapping). Y2
+// wrap-on-yield: when ANY left cap yields so the caps fit, the bar
+// wraps so the yielded caps flow to caps line 2 instead of vanishing
+// unwrapped (Z2's measured feedback decides the drawn height).
 // This is an
 // assembly-time ESTIMATE: the per-char constants are DirectWrite averages
 // for the Segoe UI formats and assume those metrics (a configured
-// theme.font can differ), and the status floor is the tail-aware estimate
-// below. desiredHeightDip shares this estimate via buildCommandBar; the
-// renderer re-decides with measured widths at draw time, and Z2 feeds
-// that measured verdict back into the window height (one bounded
+// theme.font can differ). desiredHeightDip shares this estimate via
+// buildCommandBar (plus the status line from barLines); the renderer
+// re-decides with measured widths at draw time, and Z2 feeds that
+// measured verdict back into the window height (one bounded
 // redraw/reposition when the verdicts disagree — see barLayoutNeedsWrap),
 // so a custom theme.font is covered by construction.
 bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
@@ -337,20 +343,21 @@ float wrapSafetyMarginDip(float textScale) noexcept;
 
 // The single bar-layout decision shared by the wrap estimator, the
 // renderer and the spoken bar hints: given measured (or estimated) block
-// widths, decide which caps show on line 1, how the status sentence is
-// allocated, and whether the primary cap must ellipsize. Yield order
-// mirrors the renderer precedence: Pin (rank 1), Del (2), Undo (3),
-// Complete (4), then — unwrapped only — secondary right caps in order.
-// The primary is never hidden: when nothing else can give, it ellipsizes
-// and the status keeps at least its floor (✕ + first word for failures,
-// plus the remedy tail where the sentence carries one — W1). The caller
-// passes that tail-aware floor (statusFloorText measured, or
-// estimatedStatusFloorDip); a layout whose room falls below the floor
-// ellipsizes the primary to grant it, and the estimator wraps on the
-// ellipsized flags instead of declaring a fitting one-line layout that
-// clips the tail. Allocations are never negative. In wrapped mode right
-// caps stay anchored on line 1 and caps not shown on line 1 flow to
-// line 2 instead of vanishing. Widths are block widths excluding
+// widths, decide which caps show on caps line 1, how the status
+// sentence is allocated, and whether the primary cap must ellipsize.
+// AE6 stable cap homes: caps compete ONLY with the caps — the status
+// sentence never enters the caps fit; when present it owns its own
+// line below the caps lines (statusOwnLine, counted in barLines), so
+// no cap changes line or home because a sentence appeared. Yield
+// order mirrors the renderer precedence: Pin (rank 1), Del (2), Undo
+// (3), Complete (4), then — unwrapped only — secondary right caps in
+// order. The primary is never hidden: when the caps alone still
+// overflow after every yield, it ellipsizes. The status allocation is
+// its wanted width clamped to the bar width on its own line (the
+// renderer middle-shortens it there, remedy tail kept — W1/X3).
+// Allocations are never negative. In wrapped mode right caps stay
+// anchored on caps line 1 and caps not shown there flow to caps line
+// 2 instead of vanishing. Widths are block widths excluding
 // inter-cap gaps; `leadingWidthDip` covers margins + funnel.
 inline constexpr std::size_t kMaxBarCaps = 8;
 struct BarLayoutDecision {
@@ -372,6 +379,12 @@ struct BarLayoutDecision {
     // order. Rank-0 caps never yield, so they never appear here.
     std::array<std::size_t, kMaxBarCaps> line2Order{};
     std::size_t line2Count = 0;
+    // AE6: the status sentence owns its line below the caps lines
+    // whenever present; caps placement never depends on it.
+    bool statusOwnLine = false;
+    // AE6: total bar lines = (statusOwnLine ? 1 : 0) + caps lines
+    // (2 when caps overflow line 1, else 1).
+    int barLines = 1;
 };
 BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   float leadingWidthDip,
@@ -392,10 +405,12 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   // window.cpp, the painter in render.cpp);
                                   // the factor-1.0 unit tests pass 16.0f.
                                   float rightReserveDip) noexcept;
-// Z2: whether a (measured or estimated) decision needs the two-line bar:
-// any left cap yielded off line 1, the primary or the status ellipsizes,
-// or a right cap is hidden. The painter records this verdict from its
-// measured decision; the window compares it with the height verdict.
+// Z2: whether a (measured or estimated) decision needs the second caps
+// line: any left cap yielded off caps line 1, the primary ellipsizes,
+// or a right cap is hidden. A too-wide status sentence never wraps
+// anything (AE6: it owns its line below the caps and middle-shortens
+// there). The painter records this verdict from its measured decision;
+// the window compares it with the height verdict.
 bool barLayoutNeedsWrap(const BarLayoutDecision& decision) noexcept;
 // Z2: height verdict (estimated, sizes the window) vs drawn verdict
 // (measured by the painter) disagree — the bounded feedback case.
@@ -481,7 +496,13 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
                        float searchHeightDip, float menuRowHeightDip,
                        float headerHeightDip = 0.0f, float topGapDip = 8.0f,
                        float rowPaddingDip = 6.0f,
-                       std::size_t scrollOffset = 0) noexcept;
+                       std::size_t scrollOffset = 0,
+                       // AE10: rows actually painted in the viewport
+                       // (menuVisibleCountFor). Points below the painted
+                       // slice hit nothing, exactly like the AT rects;
+                       // the default (unbounded) keeps older callers.
+                       std::size_t visibleCount =
+                           static_cast<std::size_t>(-1)) noexcept;
 // AD10: how many menu rows fit in `availableDip` of row band (floor,
 // at least 1 when rows exist, never more than the total). A degenerate
 // row height returns the total (no viewport constraint).
@@ -490,6 +511,17 @@ std::size_t menuVisibleRowCount(float availableDip, float rowHeightDip,
 // AD10: window height clamped to the monitor work area (<= 0 work area
 // means unbounded — no live geometry supplied).
 int clampToWorkAreaDip(int desiredDip, int workAreaDip) noexcept;
+// AE3: rows fitting the work area after the fixed bands (see the
+// definition; the list twin of menuVisibleRowCount).
+std::size_t rowsFittingWorkArea(float workAreaDip, float fixedDip,
+                                float rowHeightDip,
+                                std::size_t wanted) noexcept;
+// AE4: first click binds, second click on the bound row activates.
+bool rowClickActivates(int hoveredRow, std::size_t selected,
+                       std::size_t scrollOffset, int clickedRow) noexcept;
+// AE10: menu selection inside the painted viewport slice.
+bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
+                             std::size_t visibleCount) noexcept;
 // Length of the leading run of rows that were launched before. Empty-query
 // ranking puts launched apps first, so the Frequent group - ranked by launch
 // count, not by any timestamp - is always a prefix of the rows in display order.

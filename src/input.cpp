@@ -5,6 +5,33 @@
 namespace tapir::input {
 namespace {
 
+bool isHighSurrogate(wchar_t c) noexcept {
+    const auto v = static_cast<std::uint16_t>(c);
+    return v >= 0xD800 && v <= 0xDBFF;
+}
+
+bool isLowSurrogate(wchar_t c) noexcept {
+    const auto v = static_cast<std::uint16_t>(c);
+    return v >= 0xDC00 && v <= 0xDFFF;
+}
+
+// AE8: previous/next code-point boundary stepping (one UTF-16 code
+// point = one BMP unit, or a surrogate pair for astral characters).
+std::size_t prevCodePointBoundary(std::wstring_view text, std::size_t pos) noexcept {
+    if (pos == 0) return 0;
+    if (pos > text.size()) pos = text.size();
+    std::size_t p = pos - 1;
+    if (p > 0 && isLowSurrogate(text[p]) && isHighSurrogate(text[p - 1])) --p;
+    return p;
+}
+
+std::size_t nextCodePointBoundary(std::wstring_view text, std::size_t pos) noexcept {
+    if (pos >= text.size()) return text.size();
+    std::size_t p = pos + 1;
+    if (p < text.size() && isHighSurrogate(text[p - 1]) && isLowSurrogate(text[p])) ++p;
+    return p;
+}
+
 bool isSeparator(wchar_t c) noexcept {
     if (c <= 0x20) return true;
     return (c >= L'!' && c <= L'/') ||
@@ -14,6 +41,14 @@ bool isSeparator(wchar_t c) noexcept {
 }
 
 } // namespace
+
+std::size_t snapCodePointBoundary(std::wstring_view text, std::size_t offset) noexcept {
+    if (offset > text.size()) offset = text.size();
+    if (offset == 0 || offset >= text.size()) return offset;
+    if (isHighSurrogate(text[offset - 1]) && isLowSurrogate(text[offset]))
+        return offset - 1;
+    return offset;
+}
 
 std::wstring_view TextBuffer::value() const noexcept { return text_; }
 std::size_t TextBuffer::caret() const noexcept { return caret_; }
@@ -102,8 +137,9 @@ void TextBuffer::backspace() {
     }
     if (caret_ == 0) return;
     pushUndoState();
-    text_.erase(caret_ - 1, 1);
-    --caret_;
+    const std::size_t prev = prevCodePointBoundary(text_, caret_);
+    text_.erase(prev, caret_ - prev);
+    caret_ = prev;
     anchor_ = caret_;
 }
 
@@ -114,18 +150,24 @@ void TextBuffer::deleteForward() {
     }
     if (caret_ >= text_.size()) return;
     pushUndoState();
-    text_.erase(caret_, 1);
+    const std::size_t next = nextCodePointBoundary(text_, caret_);
+    text_.erase(caret_, next - caret_);
     anchor_ = caret_;
 }
 
 void TextBuffer::moveLeft(bool extend) {
-    if (caret_ > 0) --caret_;
+    caret_ = prevCodePointBoundary(text_, caret_);
     if (!extend) anchor_ = caret_;
 }
 
 void TextBuffer::moveRight(bool extend) {
-    if (caret_ < text_.size()) ++caret_;
+    caret_ = nextCodePointBoundary(text_, caret_);
     if (!extend) anchor_ = caret_;
+}
+
+void TextBuffer::placeCaret(std::size_t pos) {
+    caret_ = snapCodePointBoundary(text_, pos);
+    anchor_ = caret_;
 }
 
 void TextBuffer::moveWordLeft(bool extend) {

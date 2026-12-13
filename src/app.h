@@ -113,6 +113,11 @@ struct AppState {
     std::size_t selected = 0;
     std::size_t scrollOffset = 0;
     int hoveredRow = -1;
+    // AE5: an IME composition is in flight in the query/filter field
+    // (WM_IME_STARTCOMPOSITION..ENDCOMPOSITION). While composing,
+    // Enter confirms the composition instead of activating — the
+    // activation chords are suppressed until ENDCOMPOSITION.
+    bool composing = false;
     float detailsScrollDip = 0;
     // Y5: measured maximum details-pane scroll (DIP) from the last draw;
     // the wheel handler clamps the stored offset to it.

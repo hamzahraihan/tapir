@@ -49,7 +49,8 @@ ClipboardKind Classify(std::wstring_view text) noexcept;
 std::wstring NormalizePreview(std::wstring_view text);
 std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime);
 // Absolute local label for a FILETIME entry timestamp: "HH:MM" when it
-// falls on the same local day as `nowFiletime`, else "DD Mon HH:MM".
+// falls on the same local day as `nowFiletime`, else "DD Mon HH:MM"
+// (plus the year when it is not `nowFiletime`'s year, AE minors).
 // Empty for a zero timestamp. Converts FILETIME to local time; reads no
 // clipboard state and logs nothing.
 std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime);
@@ -91,6 +92,10 @@ class History {
   // the newest entry. A repeat copies to the top. Returns true when the history
   // changed (the caller refreshes the visible list).
   bool Push(std::wstring text, std::uint64_t filetime = 0);
+  // AE13: true when `text` exceeds the per-entry byte cap Push enforces
+  // (a zero cap means unbounded). Capture uses it to tell a too-large
+  // copy (surfaced in the status line) from an ordinary no-change.
+  bool IsOversized(std::wstring_view text) const noexcept;
   bool SetPinned(std::size_t index, bool pinned);
   bool Remove(std::size_t index);
   bool ClearUnpinned();
@@ -150,5 +155,12 @@ void clearOwnWriteMarker() noexcept;
 // ignore list, and stores the text in `out` when allowed. Returns true when the
 // history changed. A locked clipboard after brief retries is skipped (false).
 bool CaptureUpdate(const Settings::History& limits, History& out);
+
+// AE13: outcome-aware capture. Privacy-blocked and ignored copies stay
+// NoChange (silent, fail-closed); a copy over the per-entry cap is
+// TooLarge so the window layer can surface one status notice instead
+// of the copy vanishing silently.
+enum class CaptureOutcome { NoChange, Changed, TooLarge };
+CaptureOutcome CaptureUpdateOutcome(const Settings::History& limits, History& out);
 
 }  // namespace tapir::clipboard

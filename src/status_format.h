@@ -56,17 +56,6 @@ std::wstring restoredCleared(std::size_t restored);
 std::wstring pinnedEntry(std::wstring_view preview);
 std::wstring unpinnedEntry(std::wstring_view preview);
 
-// NOTE (AD4 residue): retained for its tests — production no longer
-// calls this; the offscreen primary label is popup::primaryCapLabel's
-// `Scroll to entry` cue.
-// Primary-action label while the selection is wheel-scrolled offscreen:
-// leading space per the label convention, e.g. ` Open "Google Chrome"
-// (offscreen)`. The name truncates at 24 chars; in the triple state
-// (clipboard + offscreen + undo snapshot) assembly additionally suppresses
-// the Shift+Enter cap so the named block stays clear of the left segment
-// and leaves room for the status sentence at 680 DIP.
-std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view name);
-
 // Actions that used to be silent, now one short sentence each through the
 // same status line: Shift+Enter has no Apps-mode action, a pin was refused
 // because the pinned-size budget (ADR-0005) is full, a clipboard write was
@@ -80,14 +69,25 @@ std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view nam
 std::wstring shiftEnterUnavailableOnApps();
 std::wstring pinSizeLimitReached();
 std::wstring copyFailure();
-// Did-nothing sentences: the "Nothing…" family plus the mode-unavailable
-// notices. All carry the ✕ failure marking (via `failureSentence`) so the
-// accent failure color selected by the ✕ prefix at draw covers them too.
+// AE9 uniform severity rule: ✕ marks a FAILED INVOCATION — the action
+// could not be performed (a failure with a remedy, a chord unavailable
+// in this mode/context, or nothing to act on). Plain sentences are
+// notices: confirmations, prompts, cancellations, and no-op location
+// explanations (`Nothing after the cursor`). The did-nothing "Nothing…"
+// family (selected/copy/cut/to-undo) and the mode-unavailable notices
+// carry ✕ via `failureSentence`, so the accent failure color selected
+// by the ✕ prefix at draw covers them too.
+// AE12: Ctrl+V found no usable clipboard text (locked, or no
+// CF_UNICODETEXT) — the edit is a no-op and this sentence says why.
+std::wstring pasteUnavailable();
+// AE13: a copy exceeded the per-entry cap and was not saved.
+std::wstring copyTooLarge();
 // AD2: Delete at the caret end of a non-empty query deleted nothing.
 // A notice (no ✕), like the capture-invalidation sentence.
 std::wstring nothingAfterCursor();
-// AD6: Ctrl+D (and the details toggle) is Clipboard-only. Plain notice
-// in Apps; the menu-open form mirrors the pin-in-menu failure sentence.
+// AD6: Ctrl+D (and the details toggle) is Clipboard-only. In Apps the
+// chord is unavailable in this mode, so under the AE9 rule it carries
+// ✕ like pinUnavailableOnApps; the menu-open form mirrors it.
 std::wstring detailsClipboardOnly();
 std::wstring detailsUnavailableInMenu();
 // AD11: typing disarmed a live clear-all arm.

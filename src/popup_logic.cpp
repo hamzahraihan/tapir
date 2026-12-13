@@ -169,10 +169,12 @@ int detailsEntryIndex(std::size_t selected, std::size_t totalCount) noexcept {
 
 int effectiveTargetIndex(int hoveredRow, std::size_t scrollOffset,
                          std::size_t selected, std::size_t totalCount,
-                         bool menuOpen) noexcept {
+                         bool menuOpen, std::size_t visibleRows) noexcept {
     // AD1: hover binds only with the menu closed (openMoreMenu clears the
     // hover anyway; the gate keeps the pure rule honest for any caller).
-    if (hoveredRow >= 0 && !menuOpen) {
+    // AE1: activation revalidates the hovered row is still visible.
+    if (hoveredRow >= 0 && !menuOpen &&
+        static_cast<std::size_t>(hoveredRow) < visibleRows) {
         const std::size_t absoluteHover =
             scrollOffset + static_cast<std::size_t>(hoveredRow);
         const int hoverIndex = detailsEntryIndex(absoluteHover, totalCount);
@@ -525,18 +527,9 @@ bool captureFollowKeyNeedsDerivation(bool alreadyPending, bool hadSelection,
 
 std::size_t snapToCodePointBoundary(std::wstring_view text,
                                     std::size_t offset) noexcept {
-  if (offset > text.size()) offset = text.size();
-  if (offset == 0 || offset >= text.size()) return offset;
-  const auto isHigh = [](wchar_t ch) noexcept {
-    const auto v = static_cast<std::uint16_t>(ch);
-    return v >= 0xD800 && v <= 0xDBFF;
-  };
-  const auto isLow = [](wchar_t ch) noexcept {
-    const auto v = static_cast<std::uint16_t>(ch);
-    return v >= 0xDC00 && v <= 0xDFFF;
-  };
-  if (isHigh(text[offset - 1]) && isLow(text[offset])) return offset - 1;
-  return offset;
+  // AE8: the canonical boundary rule lives in input (standalone); this
+  // shared name delegates so every consumer snaps identically.
+  return input::snapCodePointBoundary(text, offset);
 }
 
 namespace {
@@ -564,17 +557,18 @@ float capWidthAt(std::span<const float> widths, std::size_t i) noexcept {
 } // namespace
 
 float estimatedCapBlockDip(const BarCapText& cap, float textScale) noexcept {
-  // AD10c: the painter's key padding (12 DIP) and key/label gap (6 DIP)
-  // are FIXED in DIP space (render draw runs at scale 1.0), so the
-  // estimator matches painter truth instead of scaling them (the AB9e
-  // scaling overstated widths at factor > 1 and erred toward wrapping;
-  // Z2's measured feedback also masked it). Only char terms scale.
+  // AE3 supersedes AB9e/AD10c: the painter's key padding (12 DIP) and
+  // key/label gap (6 DIP) now scale with the text factor (via
+  // scaledHeightDip), so the estimator scales them identically —
+  // estimator and painter agree at every factor (Z2's signature covers
+  // the factor bits). At factor 1.0 both are byte-identical to before.
   const float keyW =
-      static_cast<float>(cap.key.size()) * kKeyCharDip * textScale + 12.0f;
+      static_cast<float>(cap.key.size()) * kKeyCharDip * textScale +
+      scaledHeightDip(12.0f, textScale);
   std::wstring_view label = cap.label;
   if (!label.empty() && label.front() == L' ') label.remove_prefix(1);
   const float labelW = static_cast<float>(label.size()) * kLabelCharDip * textScale;
-  return keyW + 6.0f + labelW;
+  return keyW + scaledHeightDip(6.0f, textScale) + labelW;
 }
 
 float estimatedStatusWidthDip(std::wstring_view status, float textScale) noexcept {
@@ -664,12 +658,14 @@ float clampedAllocationDip(float wantedDip, float availableDip) noexcept {
 }
 
 float ellipsizedPrimaryMinWidthDip(std::wstring_view key, float textScale) noexcept {
-  // Estimator conventions (see estimatedCapBlockDip / AD10c): char widths
-  // scale with the factor; the 12 DIP key padding / 6 DIP gap are fixed
-  // painter DIP; the ellipsis is one label-tier character.
+  // Estimator conventions (see estimatedCapBlockDip): char widths and
+  // the 12 DIP key padding / 6 DIP gap all scale with the factor (AE3);
+  // the ellipsis is one label-tier character.
   const float keyW =
-      static_cast<float>(key.size()) * kKeyCharDip * textScale + 12.0f;
-  return std::max(0.0f, keyW + 6.0f + kLabelCharDip * textScale);
+      static_cast<float>(key.size()) * kKeyCharDip * textScale +
+      scaledHeightDip(12.0f, textScale);
+  return std::max(0.0f, keyW + scaledHeightDip(6.0f, textScale) +
+                            kLabelCharDip * textScale);
 }
 
 float wrapSafetyMarginDip(float textScale) noexcept {
@@ -715,14 +711,16 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
            rightExtent;
   };
 
-  // Yield left caps in rank order (Pin, Del, Undo, Complete) until the
-  // status fits; unwrapped, secondary right caps yield next. Wrapped,
-  // right caps stay anchored and yielded left caps flow to line 2.
+  // AE6 stable cap homes: caps compete ONLY with the caps. Yield left
+  // caps in rank order (Pin, Del, Undo, Complete) until the caps fit;
+  // unwrapped, secondary right caps yield next. Wrapped, right caps
+  // stay anchored and yielded left caps flow to line 2. The status
+  // sentence never enters available() — it owns its own line below.
   // AB3: a rank yields AS A GROUP — the check runs once per rank, so
   // Pin and Details (both rank 1) flow to line 2 together instead of
   // Pin orphaning alone while Details stays on line 1.
   for (int rank = 1; rank <= 4; ++rank) {
-    if (available() >= wantedStatusDip) break;
+    if (available() >= 0.0f) break;
     for (std::size_t i = 0; i < decision.leftCount; ++i) {
       if (leftCaps[i].yieldRank == rank) {
         decision.leftShown[i] = false;
@@ -731,7 +729,7 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
   }
   if (!wrapped) {
     for (std::size_t i = 1; i < decision.rightCount; ++i) {
-      if (available() < wantedStatusDip) decision.rightShown[i] = false;
+      if (available() < 0.0f) decision.rightShown[i] = false;
     }
   }
   // Y2: record any left-cap yield so the estimator can wrap on it.
@@ -755,24 +753,28 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
   }
 
   const float room = available();
-  if (!hasStatus && wantedStatusDip <= 0.0f) {
-    decision.statusAllocatedDip = 0.0f;
-    decision.primaryEllipsized = room < 0.0f && decision.rightCount > 0;
-    return decision;
-  }
-  if (room >= wantedStatusDip) {
-    decision.statusAllocatedDip = wantedStatusDip;
-  } else if (room >= floorDip) {
-    decision.statusAllocatedDip = room;
-    decision.statusEllipsized = true;
+  // AE6: the primary ellipsizes only when the CAPS alone still overflow
+  // after every yield (never because of the status sentence).
+  decision.primaryEllipsized = room < 0.0f && decision.rightCount > 0;
+  // AE6: the status owns its line below the caps, so it is allocated
+  // its wanted width clamped to the full bar width; ellipsized only
+  // when the sentence itself is wider than the bar (the renderer
+  // middle-shortens it there, remedy tail kept — W1).
+  decision.statusOwnLine = hasStatus;
+  if (hasStatus) {
+    decision.statusAllocatedDip =
+        std::min(wantedStatusDip, std::max(0.0f, listWidthDip));
+    decision.statusEllipsized = wantedStatusDip > listWidthDip;
   } else {
-    // Grant the (tail-aware) floor and ellipsize the primary (never hide
-    // it, never bare-ellipsis the status) — the renderer shrinks the
-    // primary to match, shortening the sentence's middle before its tail.
-    decision.statusAllocatedDip = floorDip;
-    decision.statusEllipsized = true;
-    decision.primaryEllipsized = decision.rightCount > 0;
+    decision.statusAllocatedDip = 0.0f;
+    decision.statusEllipsized = false;
   }
+  (void)floorDip; // AE6: the floor no longer gates caps; kept for API shape.
+  bool capsOverflow = decision.primaryEllipsized || decision.leftCapYielded;
+  for (std::size_t i = 0; i < decision.rightCount; ++i) {
+    if (!decision.rightShown[i]) capsOverflow = true;
+  }
+  decision.barLines = (hasStatus ? 1 : 0) + (capsOverflow ? 2 : 1);
   return decision;
 }
 
@@ -797,11 +799,13 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
   for (std::size_t i = 0; i < rightCaps.size() && i < kMaxBarCaps; ++i) {
     rightWidths[i] = estimatedCapBlockDip(rightCaps[i], textScale);
   }
-  const bool hasStatus = !status.empty();
-  const float statusW = hasStatus ? estimatedStatusWidthDip(status, textScale) : 0.0f;
-  const float floorW = hasStatus ? estimatedStatusFloorDip(status, textScale) : 0.0f;
-  const float effectiveWidth =
-      hasStatus ? listWidthDip - wrapSafetyMarginDip(textScale) : listWidthDip;
+  // AE6: the estimator decides CAPS ONLY — identical with or without a
+  // status sentence (stable homes). The sentence's own line is added
+  // by the builder's barLines, not by wrapping the caps.
+  (void)status;
+  const float statusW = 0.0f;
+  const float floorW = 0.0f;
+  const float effectiveWidth = listWidthDip;
   const BarLayoutDecision decision =
       decideBarLayout(effectiveWidth, false, leading, leftCaps,
                       std::span<const float>(leftWidths.data(),
@@ -811,7 +815,7 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                       std::span<const float>(rightWidths.data(),
                                              rightCaps.size() < kMaxBarCaps ? rightCaps.size()
                                                                              : kMaxBarCaps),
-                      statusW, floorW, hasStatus,
+                      statusW, floorW, false,
                       commandBarMarginDip(textScale));
   // Y2 wrap-on-yield + Z2: the shared needs-wrap verdict (a yielded left
   // cap flows to line 2 when wrapped, so wrap instead of vanishing
@@ -820,7 +824,9 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
 }
 
 bool barLayoutNeedsWrap(const BarLayoutDecision& decision) noexcept {
-  if (decision.primaryEllipsized || decision.statusEllipsized) return true;
+  // AE6: wrap = caps overflow line 1. A too-wide status sentence no
+  // longer wraps anything (it owns its line and middle-shortens there).
+  if (decision.primaryEllipsized) return true;
   if (decision.leftCapYielded) return true;
   for (std::size_t i = 0; i < decision.rightCount; ++i) {
     if (!decision.rightShown[i]) return true;
@@ -889,7 +895,8 @@ std::size_t ensureSelectionVisible(std::size_t selected, std::size_t scrollOffse
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip,
                        float headerHeightDip, float topGapDip,
-                       float rowPaddingDip, std::size_t scrollOffset) noexcept {
+                       float rowPaddingDip, std::size_t scrollOffset,
+                       std::size_t visibleCount) noexcept {
   constexpr float kMenuLeftDip = 16.0f;
   constexpr float kMenuCardSidePaddingDip = 32.0f;
   constexpr float kMenuRowInsetDip = 4.0f;
@@ -902,9 +909,14 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   // AC10/AD10: no fixed row-count cap — the help list hit-tests by the
   // same geometry as the action lists. AD10: `scrollOffset` is the menu
   // viewport's first absolute row; drawn row i is absolute offset+i, and
-  // a point past the last absolute row hits nothing.
+  // a point past the last absolute row hits nothing. AE10: the loop is
+  // bounded to the PAINTED slice (`visibleCount` rows from the offset),
+  // so a point below the last drawn row never resolves to an undrawn
+  // action — the same bound the painter and the AT rects use.
   const float top = searchHeightDip + topGapDip + headerHeightDip + rowPaddingDip;
-  for (std::size_t i = 0; i < rowCount; ++i) {
+  const std::size_t painted =
+      visibleCount < rowCount ? visibleCount : rowCount;
+  for (std::size_t i = 0; i < painted; ++i) {
     const float rowTop = top + static_cast<float>(i) * menuRowHeightDip;
     if (yDip >= rowTop && yDip < rowTop + menuRowHeightDip - kMenuRowBottomInsetDip) {
       const std::size_t absolute = scrollOffset + i;
@@ -932,6 +944,41 @@ std::size_t menuVisibleRowCount(float availableDip, float rowHeightDip,
 int clampToWorkAreaDip(int desiredDip, int workAreaDip) noexcept {
   if (workAreaDip <= 0) return desiredDip;
   return desiredDip < workAreaDip ? desiredDip : workAreaDip;
+}
+
+// AE3: rows that fit the work area once the fixed bands (search row,
+// section headers, command bar) are reserved — the list twin of
+// menuVisibleRowCount. No live window (workAreaDip <= 0) or a
+// degenerate row height means unbounded (wanted). At least one row
+// whenever rows were wanted (the empty state still occupies one).
+std::size_t rowsFittingWorkArea(float workAreaDip, float fixedDip,
+                                float rowHeightDip,
+                                std::size_t wanted) noexcept {
+  if (wanted == 0 || workAreaDip <= 0.0f || rowHeightDip <= 0.0f) return wanted;
+  const float avail = workAreaDip - fixedDip;
+  if (avail <= 0.0f) return 1;
+  const std::size_t fit = static_cast<std::size_t>(avail / rowHeightDip);
+  const std::size_t bounded = fit < 1 ? 1 : fit;
+  return bounded < wanted ? bounded : wanted;
+}
+
+// AE4: a row click activates only when the row is ALREADY the bound
+// action target — hovered (visible row) and the keyboard selection
+// (absolute index under the scroll offset) agree on it. The first
+// click binds (select + hover-inspect); the second activates.
+bool rowClickActivates(int hoveredRow, std::size_t selected,
+                       std::size_t scrollOffset, int clickedRow) noexcept {
+  return clickedRow >= 0 && clickedRow == hoveredRow &&
+         scrollOffset + static_cast<std::size_t>(clickedRow) == selected;
+}
+
+// AE10: is `selected` inside the painted menu viewport slice? Enter on
+// an offscreen selection scrolls first (the list's AA4 funnel) instead
+// of executing an undrawn action blind.
+bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
+                             std::size_t visibleCount) noexcept {
+  return visibleCount > 0 && selected >= scrollOffset &&
+         selected - scrollOffset < visibleCount;
 }
 
 std::size_t frequentRowCount(std::span<const std::uint32_t> launchCounts) noexcept {

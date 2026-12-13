@@ -171,6 +171,24 @@ TEST_CASE("clipboard: an oversized copy is skipped") {
   REQUIRE_EQ(history.Count(), 1u);
 }
 
+TEST_CASE("clipboard AE13: oversized detection mirrors the Push cap") {
+  History history(Limits(500, 8)); // 8-byte cap
+  CHECK(history.IsOversized(L"123456789"));
+  CHECK_FALSE(history.IsOversized(L"1234"));
+  CHECK_FALSE(history.IsOversized(L""));
+}
+
+TEST_CASE("clipboard: absolute time adds the year outside the current year") {
+  constexpr std::uint64_t tick = 10'000'000;
+  constexpr std::uint64_t now = 1'000'000'000'000'000ull; // ~1604-03 (400d needs the headroom)
+  const std::wstring olderYear =
+      tapir::clipboard::AbsoluteTime(now - 400 * 24 * 60 * 60 * tick, now);
+  CHECK(olderYear.find(L"1603") != std::wstring::npos);
+  const std::wstring sameYear =
+      tapir::clipboard::AbsoluteTime(now - 2 * 24 * 60 * 60 * tick, now);
+  CHECK(sameYear.find(L"1604") == std::wstring::npos);
+}
+
 TEST_CASE("clipboard: an empty copy is not stored") {
   History history(Limits(500, 1 << 20));
   CHECK_FALSE(history.Push(L""));

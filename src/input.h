@@ -8,6 +8,13 @@
 
 namespace tapir::input {
 
+// AE8: clamp `offset` into [0, text.size()] and snap it back off a
+// surrogate-pair split (never between a high and a low surrogate).
+// Canonical home for the boundary rule: popup_logic's
+// snapToCodePointBoundary delegates here (input stays standalone).
+std::size_t snapCodePointBoundary(std::wstring_view text,
+                                  std::size_t offset) noexcept;
+
 class TextBuffer {
 public:
     std::wstring_view value() const noexcept;
@@ -17,12 +24,15 @@ public:
     void assign(std::wstring_view text);            // resets caret/anchor to end
     void clear();
     void insert(std::wstring_view text);            // replaces selection, caret after inserted
-    void backspace();                                 // delete selection or one code unit left
-    void deleteForward();                             // delete selection or one code unit right
+    void backspace();                                 // delete selection or one code point left (AE8)
+    void deleteForward();                             // delete selection or one code point right (AE8)
     void moveLeft(bool extend);
     void moveRight(bool extend);
     void moveWordLeft(bool extend);
     void moveWordRight(bool extend);
+    // AE4: caret-at-point placement (collapsed selection), snapped to a
+    // code-point boundary and clamped into the text.
+    void placeCaret(std::size_t pos);
     void moveHome(bool extend);
     void moveEnd(bool extend);
     void selectAll();

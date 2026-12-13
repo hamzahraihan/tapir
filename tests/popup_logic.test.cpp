@@ -416,19 +416,22 @@ TEST_CASE("decideBarLayout yields left caps in rank order before touching the ri
     const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     const std::array<float, 2> rightW{90.0f, 80.0f};
-    // Available starts at 208 < 300: Pin yields (rank 1, avail 290, still
-    // short), then Del yields (rank 2, avail 382) and the status fits.
+    // AE6: caps alone fit (avail 208 >= 0), so NOTHING yields — the
+    // status no longer competes with caps for line 1; it gets its own
+    // line (barLines = status 1 + caps 1) and its full wanted width.
     const BarLayoutDecision d =
         decideBarLayout(680.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true, 16.0f);
     REQUIRE_EQ(d.leftCount, 3U);
-    CHECK_FALSE(d.leftShown[1]); // Pin (rank 1) yielded first
-    CHECK_FALSE(d.leftShown[0]); // Del (rank 2) yielded second
-    CHECK(d.leftShown[2]);       // Undo (rank 3) still shown
+    CHECK(d.leftShown[1]); // Pin stays home
+    CHECK(d.leftShown[0]); // Del stays home
+    CHECK(d.leftShown[2]); // Undo stays home
     CHECK(d.rightShown[0]);
     CHECK(d.rightShown[1]);
     CHECK_FALSE(d.primaryEllipsized);
     CHECK_FALSE(d.statusEllipsized);
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(300.0f));
+    CHECK(d.statusOwnLine);
+    CHECK_EQ(d.barLines, 2);
 }
 
 TEST_CASE("decideBarLayout ellipsizes the primary but never hides it or bare-ellipsizes status") {
@@ -438,17 +441,18 @@ TEST_CASE("decideBarLayout ellipsizes the primary but never hides it or bare-ell
     const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     const std::array<float, 2> rightW{200.0f, 90.0f};
-    // 400 wide, status 300 with floor 200: after left + Actions yield,
-    // available is 400-16-12-16-200 = 156 < floor, so the primary
-    // ellipsizes and the status keeps its floor allocation.
+    // AE6: caps alone overflow 400 (avail -38): Del's yield alone frees
+    // the caps line (avail 54) — Actions stays, the primary never needs
+    // to ellipsize, and the status (own line) keeps its whole 300.
     const BarLayoutDecision d =
         decideBarLayout(400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 200.0f, true, 16.0f);
     CHECK_FALSE(d.leftShown[0]);
-    CHECK_FALSE(d.rightShown[1]); // Actions yielded before primary ellipsizes
+    CHECK(d.rightShown[1]); // Actions stays: the Del yield was enough
     CHECK(d.rightShown[0]);       // primary never hidden
-    CHECK(d.primaryEllipsized);
-    CHECK(d.statusEllipsized);
-    CHECK_EQ(d.statusAllocatedDip, doctest::Approx(200.0f));
+    CHECK_FALSE(d.primaryEllipsized);
+    CHECK_FALSE(d.statusEllipsized);
+    CHECK_EQ(d.statusAllocatedDip, doctest::Approx(300.0f));
+    CHECK_EQ(d.barLines, 3); // status line + 2 caps lines (Del yielded)
 }
 
 TEST_CASE("estimated status floor keeps the failure prefix, first word and remedy tail") {
@@ -508,15 +512,17 @@ TEST_CASE("decideBarLayout wrapped mode anchors right caps and flows left caps t
     const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste \"x\" (offscreen)"},
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     const std::array<float, 2> rightW{260.0f, 80.0f};
-    // Wrapped: right anchored (both shown on line 1); left caps flow out
-    // in rank order until the status (250) fits beside them.
+    // AE6: wrapped caps alone fit (avail 38), so no cap flows anywhere;
+    // right caps anchor as before and the status owns its line.
     const BarLayoutDecision d =
         decideBarLayout(680.0f, true, 16.0f, left, leftW, right, rightW, 250.0f, 60.0f, true, 16.0f);
     CHECK(d.rightShown[0]);
     CHECK(d.rightShown[1]);
-    CHECK_FALSE(d.leftShown[1]); // Pin flowed to line 2 first
+    CHECK(d.leftShown[1]); // Pin stays home in every state
+    CHECK_EQ(d.line2Count, 0U);
     CHECK_FALSE(d.statusEllipsized);
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(250.0f));
+    CHECK_EQ(d.barLines, 2);
 }
 
 TEST_CASE("details footer and tile heights scale with the text factor") {
@@ -828,13 +834,13 @@ TEST_CASE("undo hint shows exactly while a snapshot exists") {
     CHECK_FALSE(showUndoHint(false));
 }
 
-TEST_CASE("wrap estimator: ordinary delete wraps on left-cap yield at 680 (Y2)") {
+TEST_CASE("AE6 wrap estimator: the status sentence never wraps the caps") {
     using tapir::popup::BarCapText;
     // Exact post-delete bar: Del/Pin/Undo caps, the 51-char delete
-    // sentence, Enter Paste + Ctrl+K Actions. Measured truth overflows
-    // by ~67 DIP with every cap, and the renderer's precedence drops Pin
-    // (then the sentence fits whole) — under wrap-on-yield (Y2) the bar
-    // wraps so Pin flows to line 2 instead of vanishing unwrapped.
+    // sentence, Enter Paste + Ctrl+K Actions. AE6 supersedes Y2's
+    // status-driven wrap: caps alone fit at 680/600/560, so the caps
+    // stay on one line and the sentence takes its own line instead of
+    // pushing Pin to line 2 at the feedback moment.
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
                                          BarCapText{L"Ctrl+P", L" Pin", 1},
                                          BarCapText{L"Ctrl+Z", L" Undo", 3}};
@@ -843,24 +849,28 @@ TEST_CASE("wrap estimator: ordinary delete wraps on left-cap yield at 680 (Y2)")
     const std::wstring_view sentence =
         L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
     REQUIRE(sentence.size() == 51);
-    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
-    // At 600/560 the left caps yield in rank order (Pin, Del, Undo,
-    // Complete): any yield wraps under Y2.
-    CHECK(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
-    CHECK(commandBarWraps(560.0f, 1.0f, false, false, left, right, sentence));
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
+    CHECK_FALSE(commandBarWraps(600.0f, 1.0f, false, false, left, right, sentence));
+    CHECK_FALSE(commandBarWraps(560.0f, 1.0f, false, false, left, right, sentence));
+    // Identical verdict with no sentence at all (stable homes).
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, L""));
 }
 
-TEST_CASE("wrap estimator: triple state wraps at 680") {
+TEST_CASE("AE6 wrap estimator: triple state fits caps-only at 680, wraps at 560") {
     using tapir::popup::BarCapText;
-    // Same delete bar, but the primary cap names the offscreen selection:
-    // after Pin and Del yield it still overflows, so it wraps.
+    // Same delete bar, primary naming the offscreen selection. AE6:
+    // the caps alone fit at 680 (avail ~22) — the sentence no longer
+    // forces Pin+Del out. At 560 the caps themselves overflow: Pin
+    // yields, then Del, so it wraps.
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
                                          BarCapText{L"Ctrl+P", L" Pin", 1},
                                          BarCapText{L"Ctrl+Z", L" Undo", 3}};
     const std::array<BarCapText, 2> right{
         BarCapText{L"Enter", L" Paste \"abcdefghijklmnopqrstuvwx\" (offscreen)"},
         BarCapText{L"Ctrl+K", L" Actions"}};
-    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+                                L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
+    CHECK(commandBarWraps(560.0f, 1.0f, false, false, left, right,
                           L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
 }
 
@@ -873,10 +883,10 @@ TEST_CASE("command bar wraps only when caps plus status exceed the list width") 
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     // Ordinary clipboard bar at 680 DIP fits on one line.
     CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, L""));
-    // With the delete sentence it wraps on Pin's yield (Y2 wrap-on-yield;
-    // the sentence itself fits whole on line 1 after the yield).
-    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right,
-                          L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
+    // AE6: with the delete sentence it STILL fits — the sentence gets
+    // its own line, caps keep their homes.
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+                                L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
     // No status and modest caps never wrap.
     const std::array<BarCapText, 1> oneRight{BarCapText{L"Enter", L" Open"}};
     CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, {}, oneRight, L""));
@@ -1013,9 +1023,9 @@ TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail whole (Y2 wrap-on-yie
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     const std::wstring_view sentence =
         L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
-    // Y2: the bar wraps on Pin's yield; the sentence stays whole on
-    // line 1 (tail intact), and Pin flows to line 2.
-    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
+    // AE6: caps fit alone at 680, so no wrap and no yield; the
+    // sentence stays whole on its own line (tail intact).
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
     // The shared decision allocates the full sentence (tail intact):
     // allocated >= the tail-aware floor and not ellipsized.
     std::array<float, 3> leftW{};
@@ -1034,10 +1044,10 @@ TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail whole (Y2 wrap-on-yie
     CHECK_FALSE(d.primaryEllipsized);
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(statusW));
     CHECK(d.statusAllocatedDip >= floorW);
-    // Pin yielded (rank 1 first) at the margin-adjusted width, but the
-    // tail still fits whole on line 1.
-    CHECK(d.leftCapYielded);
-    CHECK_FALSE(d.leftShown[1]); // Pin off line 1 (flows to line 2 wrapped)
+    // AE6: no cap yielded at the margin-adjusted width; Pin keeps its
+    // line-1 home and the tail fits whole on the status line.
+    CHECK_FALSE(d.leftCapYielded);
+    CHECK(d.leftShown[1]); // Pin on line 1
     CHECK(d.statusAllocatedDip >= statusW);
 }
 
@@ -1051,7 +1061,8 @@ TEST_CASE("W1 triple state at 680 wraps with the tail protected or Undo on line 
         BarCapText{L"Ctrl+K", L" Actions"}};
     const std::wstring_view sentence =
         L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)";
-    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
+    // AE6: caps fit alone at 680 — no wrap; the tail rides its own line.
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right, sentence));
     std::array<float, 3> leftW{};
     for (std::size_t i = 0; i < left.size(); ++i)
         leftW[i] = tapir::popup::estimatedCapBlockDip(left[i], 1.0f);
@@ -1060,7 +1071,7 @@ TEST_CASE("W1 triple state at 680 wraps with the tail protected or Undo on line 
         rightW[i] = tapir::popup::estimatedCapBlockDip(right[i], 1.0f);
     const float statusW = tapir::popup::estimatedStatusWidthDip(sentence, 1.0f);
     const float floorW = tapir::popup::estimatedStatusFloorDip(sentence, 1.0f);
-    // Wrapped decision: the remedy tail is intact on line 1 (allocation
+    // Wrapped decision: the remedy tail is intact on its own line (allocation
     // covers the tail-aware floor, so the preview can shorten before the
     // tail), or the Undo cap flowed to line 2 where it is still visible.
     const BarLayoutDecision d = decideBarLayout(
@@ -1093,7 +1104,8 @@ TEST_CASE("W1/W9 narrow widths never return negative allocations or hide the pri
         120.0f, false, 16.0f, onlyLeft, onlyLeftW, right,
         std::array<float, 2>{90.0f, 80.0f}, statusW, floorW, true, 16.0f);
     CHECK(tiny.statusAllocatedDip >= 0.0f);
-    CHECK_EQ(tiny.statusAllocatedDip, doctest::Approx(floorW));
+    // AE6: the own-line allocation is the full (tiny) width, clamped.
+    CHECK_EQ(tiny.statusAllocatedDip, doctest::Approx(120.0f));
     CHECK(tiny.statusEllipsized);
     CHECK(tiny.primaryEllipsized);
     CHECK(tiny.rightShown[0]);
@@ -1234,17 +1246,24 @@ TEST_CASE("Y1 untailed status fit backs off to a word boundary") {
     CHECK_EQ(tapir::popup::wordBoundaryPrefixLength(L"abcdefghij", 4), 4U);
 }
 
-TEST_CASE("Y2 wrap-on-yield: a yielded left cap wraps the bar") {
+TEST_CASE("AE6 wrap-on-yield: caps wrap only when the caps themselves overflow") {
     using tapir::popup::BarCapText;
-    // Ordinary delete bar at 680: Pin yields before the sentence fits,
-    // so the bar wraps (yielded caps flow to line 2) instead of hiding
-    // every left cap unwrapped on one line.
+    // Ordinary delete bar at 680 fits caps-only (AE6): no wrap, with or
+    // without the sentence. The triple-state bar (offscreen primary)
+    // overflows caps-only, so Pin yields and the bar wraps (Y2 kept for
+    // cap-driven overflow).
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
                                          BarCapText{L"Ctrl+P", L" Pin", 1},
                                          BarCapText{L"Ctrl+Z", L" Undo", 3}};
     const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
                                           BarCapText{L"Ctrl+K", L" Actions"}};
-    CHECK(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+    CHECK_FALSE(commandBarWraps(680.0f, 1.0f, false, false, left, right,
+                                L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
+    const std::array<BarCapText, 2> tripleRight{
+        BarCapText{L"Enter", L" Paste \"abcdefghijklmnopqrstuvwx\" (offscreen)"},
+        BarCapText{L"Ctrl+K", L" Actions"}};
+    // Caps alone fit at 680 under AE6; at 560 they overflow and wrap.
+    CHECK(commandBarWraps(560.0f, 1.0f, false, false, left, tripleRight,
                           L"Deleted \"abcdefghijklmnopqrstuvwx\" (Ctrl+Z to undo)"));
 }
 
@@ -1377,7 +1396,9 @@ TEST_CASE("Z2 measured bar verdict drives the wrap decision") {
     CHECK(tapir::popup::barLayoutNeedsWrap(ellipsizedPrimary));
     BarLayoutDecision ellipsizedStatus = fit;
     ellipsizedStatus.statusEllipsized = true;
-    CHECK(tapir::popup::barLayoutNeedsWrap(ellipsizedStatus));
+    // AE6: a too-wide status middle-shortens on its own line; it never
+    // wraps the caps.
+    CHECK_FALSE(tapir::popup::barLayoutNeedsWrap(ellipsizedStatus));
     BarLayoutDecision hiddenRight = fit;
     hiddenRight.rightCount = 3;
     hiddenRight.rightShown[0] = true;
@@ -1559,11 +1580,11 @@ TEST_CASE("AB3 rank-1 caps yield as a group so Details flows to line 2 with Pin"
     const std::array<float, 3> leftW{50.0f, 50.0f, 50.0f};
     const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
     const std::array<float, 1> rightW{100.0f};
-    // Available before yields: 680-16-12-16-(62*3)-100 = 350. Hiding only
-    // Pin (62) would fit a 380-wide status; the group yield hides both
-    // rank-1 caps instead, so neither is orphaned split across lines.
+    // AE6: at 300 wide the caps alone overflow (avail -30). The rank-1
+    // GROUP yields together (Pin + Details), so neither is orphaned
+    // split across lines — regardless of any status sentence.
     const BarLayoutDecision d = decideBarLayout(
-        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 16.0f);
+        300.0f, false, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
     CHECK_FALSE(d.leftShown[1]); // Pin
     CHECK_FALSE(d.leftShown[2]); // Details flows with it
     CHECK(d.leftShown[0]);       // Del (rank 2) stays
@@ -1571,14 +1592,15 @@ TEST_CASE("AB3 rank-1 caps yield as a group so Details flows to line 2 with Pin"
     CHECK_FALSE(d.statusEllipsized);
 }
 
-TEST_CASE("AB9e/AD10c estimator cap padding is fixed DIP (painter truth)") {
+TEST_CASE("AE3 estimator cap padding scales with the text factor (painter truth)") {
     const tapir::popup::BarCapText cap{L"Del", L" Delete", 0};
-    // At 1.0: key 3*5.15+12, gap 6, label 6*5.35. At 2.0 only the char
-    // terms scale; the painter's 12/6 DIP padding is fixed (scale=1.0 draw).
+    // At 1.0: key 3*5.15+12, gap 6, label 6*5.35. AE3 supersedes AB9e's
+    // fixed padding: the painter's 12/6 DIP padding now scales with the
+    // text factor too, and the estimator mirrors it exactly.
     CHECK_EQ(tapir::popup::estimatedCapBlockDip(cap, 1.0f), doctest::Approx(65.55f));
-    CHECK_EQ(tapir::popup::estimatedCapBlockDip(cap, 2.0f), doctest::Approx(113.1f));
+    CHECK_EQ(tapir::popup::estimatedCapBlockDip(cap, 2.0f), doctest::Approx(131.1f));
     CHECK_EQ(tapir::popup::ellipsizedPrimaryMinWidthDip(L"Enter", 2.0f),
-             doctest::Approx((5.0f * 5.15f * 2.0f + 12.0f) + 6.0f + 5.35f * 2.0f));
+             doctest::Approx((5.0f * 5.15f * 2.0f + 24.0f) + 12.0f + 5.35f * 2.0f));
 }
 
 TEST_CASE("AB4 statusPromisesUndo accepts the undo-text-first tail end-anchored") {
@@ -1655,15 +1677,16 @@ TEST_CASE("AC6 wrapped line 2 order is fixed by yield rank across states") {
     const std::array<float, 6> leftW{50.0f, 50.0f, 50.0f, 50.0f, 50.0f, 50.0f};
     const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
     const std::array<float, 1> rightW{100.0f};
-    // State A: only the rank-1 group yields (200-wide status).
+    // AE6: homes are driven by WIDTH (caps-only overflow), never by the
+    // status sentence. State A (500 wide): only the rank-1 group yields.
     const BarLayoutDecision a = decideBarLayout(
-        680.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
+        500.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
     REQUIRE_EQ(a.line2Count, 2U);
     CHECK_EQ(a.line2Order[0], 1U); // Pin
     CHECK_EQ(a.line2Order[1], 5U); // Details
-    // State B: heavier status yields rank 1, then Del, then Undo.
+    // State B (320 wide): rank 1, then Del, then Undo yield.
     const BarLayoutDecision b = decideBarLayout(
-        680.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
+        320.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
     REQUIRE_EQ(b.line2Count, 4U);
     // Rank order, not builder order: Pin, Details, Del, Undo.
     CHECK_EQ(b.line2Order[0], 1U);
@@ -1703,14 +1726,14 @@ TEST_CASE("AC11 B(h) bar right reserve is a caller-scaled margin") {
     const std::array<float, 1> leftW{62.0f};
     const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
     const std::array<float, 1> rightW{100.0f};
-    // Status 380 fits beside a 16 DIP reserve (680-16-12-16-62-100=474)
-    // but not beside a scaled 64 DIP reserve (426 still fits) — use 160
-    // to cross the yield threshold deterministically.
+    // AE6: the reserve competes with the CAPS alone now (status owns
+    // its line). A 16 DIP reserve fits (avail 462); a 640 DIP reserve
+    // overflows caps-only (avail -162) and Del yields by rank.
     const BarLayoutDecision small = decideBarLayout(
         680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 16.0f);
     CHECK(small.leftShown[0]);
     const BarLayoutDecision large = decideBarLayout(
-        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 160.0f);
+        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 640.0f);
     CHECK_FALSE(large.leftShown[0]);
 }
 
@@ -1727,6 +1750,10 @@ TEST_CASE("AD1 effective target is the hovered visible row, else the selection")
     // No valid selection and no hover: none.
     CHECK_EQ(effectiveTargetIndex(-1, 0, 0, 0, false), -1);
     CHECK_EQ(effectiveTargetIndex(0, 0, 0, 0, false), -1);
+    // AE1: a hovered row outside the visible window (stale after a
+    // scroll/shrink) never binds — activation falls back to selection.
+    CHECK_EQ(effectiveTargetIndex(5, 10, 3, 20, false, 4), 3);
+    CHECK_EQ(effectiveTargetIndex(3, 10, 0, 20, false, 4), 13);
 }
 
 TEST_CASE("AD2 forward delete no-ops only at caret end with collapsed selection") {
@@ -1788,11 +1815,11 @@ TEST_CASE("AD10 menu visible rows and height clamp are pure and bounded") {
     CHECK_EQ(clampToWorkAreaDip(500, 0), 500); // 0 work area = unbounded
 }
 
-TEST_CASE("AD5 line-2 relative order is stable across status lengths (partial)") {
+TEST_CASE("AE6 line-2 membership and order are stable across status presence") {
     using tapir::popup::BarCapText;
-    // AD5 partial (see ui-spec deviation): line1/line2 membership still
-    // follows wrap-on-yield (AA1/Z5 win over full stabilization), but the
-    // RELATIVE line-2 order never changes with sentence length.
+    // AE6 supersedes AD5's partial stabilization: membership itself is
+    // status-independent (caps-only overflow by width), and the
+    // relative line-2 order never changes with sentence length.
     const std::array<BarCapText, 6> left{
         BarCapText{L"Del", L" Delete", 2},
         BarCapText{L"Ctrl+P", L" Pin", 1},
@@ -1804,9 +1831,9 @@ TEST_CASE("AD5 line-2 relative order is stable across status lengths (partial)")
     const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
     const std::array<float, 1> rightW{100.0f};
     const BarLayoutDecision shorty = decideBarLayout(
-        680.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
+        500.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
     const BarLayoutDecision longy = decideBarLayout(
-        680.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
+        320.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
     REQUIRE_EQ(shorty.line2Count, 2U);
     REQUIRE_EQ(longy.line2Count, 4U);
     // The heavier state's line 2 starts with the lighter state's whole
@@ -1833,4 +1860,94 @@ TEST_CASE("AD10 menu hit-test accounts for the scroll offset") {
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, 680.0f, 16, search, rowH,
                                 0.0f, 8.0f, 6.0f, 16),
              -1);
+}
+
+TEST_CASE("AE10 menu hit-test is bounded to the painted slice") {
+    const float search = 62.0f;
+    const float rowH = 36.0f;
+    // 16 rows total, viewport shows 4 starting at offset 5: drawn
+    // absolute rows are 5..8. A point on the 5th viewport slot (which
+    // would be undrawn absolute row 9) hits nothing, as does any point
+    // below the painted slice.
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f + 3 * rowH, 680.0f, 16,
+                                search, rowH, 0.0f, 8.0f, 6.0f, 5, 4),
+             8);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f + 4 * rowH, 680.0f, 16,
+                                search, rowH, 0.0f, 8.0f, 6.0f, 5, 4),
+             -1);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f + 10 * rowH, 680.0f, 16,
+                                search, rowH, 0.0f, 8.0f, 6.0f, 5, 4),
+             -1);
+    // visibleCount 0 paints nothing.
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, 680.0f, 16, search, rowH,
+                                0.0f, 8.0f, 6.0f, 0, 0),
+             -1);
+}
+
+TEST_CASE("AE6 status presence never changes cap homes") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
+                                         BarCapText{L"Ctrl+P", L" Pin", 1},
+                                         BarCapText{L"Ctrl+Z", L" Undo", 3}};
+    const std::array<float, 3> leftW{80.0f, 70.0f, 60.0f};
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::array<float, 2> rightW{90.0f, 80.0f};
+    // Same width, with vs without a status sentence: identical caps
+    // placement; only barLines/statusOwnLine differ.
+    const BarLayoutDecision noStatus = decideBarLayout(
+        400.0f, false, 16.0f, left, leftW, right, rightW, 0.0f, 0.0f, false, 16.0f);
+    const BarLayoutDecision withStatus = decideBarLayout(
+        400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true, 16.0f);
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK_EQ(noStatus.leftShown[i], withStatus.leftShown[i]);
+    }
+    for (std::size_t i = 0; i < 2; ++i) {
+        CHECK_EQ(noStatus.rightShown[i], withStatus.rightShown[i]);
+    }
+    CHECK_EQ(noStatus.line2Count, withStatus.line2Count);
+    CHECK_FALSE(noStatus.statusOwnLine);
+    CHECK_EQ(noStatus.barLines, 2); // caps overflow only
+    CHECK(withStatus.statusOwnLine);
+    CHECK_EQ(withStatus.barLines, 3); // status + caps overflow
+}
+
+TEST_CASE("AE4 row click activates only on the already-bound target row") {
+    using tapir::popup::rowClickActivates;
+    // First click on a fresh row (no hover bind, other selection):
+    // select + bind only.
+    CHECK_FALSE(rowClickActivates(-1, 0, 0, 2));
+    // Hovered but not selected: first click selects + binds.
+    CHECK_FALSE(rowClickActivates(2, 0, 0, 2));
+    // Selected but not hovered: first click binds hover.
+    CHECK_FALSE(rowClickActivates(-1, 2, 0, 2));
+    // Second click on the bound row (hover + selection agree): activate.
+    CHECK(rowClickActivates(2, 2, 0, 2));
+    // Scrolled: visible row 1 under offset 10 is absolute 11.
+    CHECK(rowClickActivates(1, 11, 10, 1));
+    CHECK_FALSE(rowClickActivates(1, 11, 10, 0));
+    CHECK_FALSE(rowClickActivates(1, 11, 10, -1));
+}
+
+TEST_CASE("AE10 menu selection viewport predicate gates scroll-first confirmation") {
+    using tapir::popup::menuSelectionInViewport;
+    CHECK(menuSelectionInViewport(5, 5, 4));
+    CHECK(menuSelectionInViewport(8, 5, 4));
+    CHECK_FALSE(menuSelectionInViewport(9, 5, 4));
+    CHECK_FALSE(menuSelectionInViewport(4, 5, 4));
+    CHECK_FALSE(menuSelectionInViewport(5, 5, 0));
+}
+
+TEST_CASE("AE3 rows fitting the work area clamp the list like the menu viewport") {
+    using tapir::popup::rowsFittingWorkArea;
+    // Work 1000, fixed bands 200, rows of 100: 8 fit.
+    CHECK_EQ(rowsFittingWorkArea(1000.0f, 200.0f, 100.0f, 20), 8U);
+    // No live window (0) or degenerate row height: unbounded (wanted).
+    CHECK_EQ(rowsFittingWorkArea(0.0f, 200.0f, 100.0f, 20), 20U);
+    CHECK_EQ(rowsFittingWorkArea(1000.0f, 200.0f, 0.0f, 20), 20U);
+    // Fixed bands eat the whole work area: still one row (empty state).
+    CHECK_EQ(rowsFittingWorkArea(150.0f, 200.0f, 100.0f, 20), 1U);
+    CHECK_EQ(rowsFittingWorkArea(1000.0f, 200.0f, 100.0f, 0), 0U);
+    // Wanted below the fit: wanted wins.
+    CHECK_EQ(rowsFittingWorkArea(1000.0f, 200.0f, 100.0f, 3), 3U);
 }

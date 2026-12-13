@@ -157,18 +157,6 @@ std::wstring unpinnedEntry(std::wstring_view preview) {
     return L"Unpinned " + quotedPreview(preview);
 }
 
-std::wstring offscreenPrimaryLabel(std::wstring_view verb, std::wstring_view name) {
-    constexpr std::size_t kMaxNameChars = 24;
-    std::wstring label = L" ";
-    label.append(verb);
-    if (!name.empty()) {
-        label.push_back(L' ');
-        label.append(quotedPreview(name, kMaxNameChars));
-    }
-    label.append(L" (offscreen)");
-    return label;
-}
-
 std::wstring shiftEnterUnavailableOnApps() {
     return failureSentence(L"Shift+Enter is unavailable in Apps");
 }
@@ -191,8 +179,20 @@ std::wstring nothingAfterCursor() {
     return L"Nothing after the cursor";
 }
 
+std::wstring pasteUnavailable() {
+    return failureSentence(
+        L"Could not paste: clipboard unavailable \u2014 copy text first");
+}
+
+std::wstring copyTooLarge() {
+    return failureSentence(
+        L"Copy too large to save \u2014 copy something smaller");
+}
+
 std::wstring detailsClipboardOnly() {
-    return L"Details are for clipboard entries";
+    // AE9: a mode-unavailable chord is a failed invocation (✕), like
+    // pinUnavailableOnApps — not a plain notice.
+    return failureSentence(L"Details are for clipboard entries");
 }
 
 std::wstring detailsUnavailableInMenu() {

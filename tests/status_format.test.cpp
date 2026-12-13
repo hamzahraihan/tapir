@@ -31,7 +31,6 @@ using tapir::status::nothingSelected;
 using tapir::status::nothingToCopy;
 using tapir::status::nothingToCut;
 using tapir::status::nothingToUndo;
-using tapir::status::offscreenPrimaryLabel;
 using tapir::status::pasteFailure;
 using tapir::status::pasteNothingSelected;
 using tapir::status::pinSizeLimitReached;
@@ -263,19 +262,6 @@ TEST_CASE("a cut text is named by what was removed, truncated like the copy form
     CHECK(text.find(L'\n') == std::wstring::npos);
 }
 
-TEST_CASE("the offscreen primary label names the item, capped so the bar cannot collide") {
-    CHECK(offscreenPrimaryLabel(L"Open", L"Google Chrome") ==
-          L" Open \"Google Chrome\" (offscreen)");
-    CHECK(offscreenPrimaryLabel(L"Paste", L"bravo two") == L" Paste \"bravo two\" (offscreen)");
-    CHECK(offscreenPrimaryLabel(L"Open", L"") == L" Open (offscreen)");
-
-    // Long names truncate at 24 chars (23 + ellipsis) inside the quotes.
-    const std::wstring longName(100, L'a');
-    const std::wstring label = offscreenPrimaryLabel(L"Open", longName);
-    CHECK(label == L" Open \"" + std::wstring(23, L'a') + L"\u2026\" (offscreen)");
-    CHECK(label.find(L'\n') == std::wstring::npos);
-}
-
 TEST_CASE("shift+enter on apps, the pin size limit, copy failure and dead undo each have a sentence") {
     CHECK(shiftEnterUnavailableOnApps() == L"\u2715 Shift+Enter is unavailable in Apps");
     CHECK(pinSizeLimitReached() ==
@@ -328,10 +314,28 @@ TEST_CASE("copied search text is named, truncated like the deletion") {
 
 TEST_CASE("AD2/AD6/AD11 notice sentences are plain (no failure mark)") {
     CHECK(tapir::status::nothingAfterCursor() == L"Nothing after the cursor");
-    CHECK(tapir::status::detailsClipboardOnly() == L"Details are for clipboard entries");
     CHECK(tapir::status::clearAllCancelled() == L"Clear-all cancelled");
     CHECK(tapir::status::detailsUnavailableInMenu() ==
           L"\u2715 Ctrl+D is unavailable in menu");
+}
+
+TEST_CASE("AE9: uniform severity rule - failed invocations carry the mark, notices do not") {
+    // ✕ = the invoked action could not be performed (failure with a
+    // remedy, a mode-unavailable chord, or nothing to act on).
+    CHECK(tapir::status::detailsClipboardOnly() ==
+          L"\u2715 Details are for clipboard entries");
+    CHECK(tapir::status::pasteUnavailable() ==
+          L"\u2715 Could not paste: clipboard unavailable \u2014 copy text first");
+    CHECK(tapir::status::copyTooLarge() ==
+          L"\u2715 Copy too large to save \u2014 copy something smaller");
+    CHECK(tapir::status::nothingSelected().starts_with(L"\u2715 "));
+    CHECK(tapir::status::pinUnavailableOnApps().starts_with(L"\u2715 "));
+    // Plain notices: a no-op location explanation, a cancellation, a
+    // capture-invalidation truth, and the arm prompt carry no mark.
+    CHECK_FALSE(tapir::status::nothingAfterCursor().starts_with(L"\u2715"));
+    CHECK_FALSE(tapir::status::clearAllCancelled().starts_with(L"\u2715"));
+    CHECK_FALSE(tapir::status::undoInvalidatedByCapture().starts_with(L"\u2715"));
+    CHECK_FALSE(tapir::status::clearAllArmSentence(3).starts_with(L"\u2715"));
 }
 
 TEST_CASE("a restored clear-all names how many entries came back") {
