@@ -33,8 +33,15 @@ std::wstring launchFailureRefused();
 // by its preview, truncated to one short line, and carries the undo hint
 // (a snapshot always exists after one of these); `clearedUnpinned` names how
 // many entries a clear-all removed. Empty when nothing was removed.
-std::wstring deletedEntry(std::wstring_view preview);
-std::wstring clearedUnpinned(std::size_t removed);
+// AB4: `textUndoNext` follows the popup::undoCapLabel/ctrlZAction truth
+// table — while a text-undo step would be consumed first, the tail says
+// "(Ctrl+Z undo text first)" instead of the static "(Ctrl+Z to undo)".
+std::wstring deletedEntry(std::wstring_view preview, bool textUndoNext = false);
+std::wstring clearedUnpinned(std::size_t removed, bool textUndoNext = false);
+// AB5: scroll-first Enter confirmation (`Scrolled to '<name>' — Enter
+// again to paste/open`), name truncated at 24 chars like the offscreen
+// label; unnamed when the name is empty.
+std::wstring scrolledToEntry(std::wstring_view name, bool appsMode);
 
 // The matching undo confirmations (`Restored …`), same truncation and
 // counting as the deletion forms, without the hint. Empty when nothing was

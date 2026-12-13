@@ -76,36 +76,64 @@ std::wstring abbreviatedCount(std::size_t count) {
                         : std::to_wstring(count);
 }
 
-std::wstring countedSentence(const wchar_t* verb, std::size_t count, bool undoHint) {
+// AB4: the undo tail names the NEXT undo step (popup::ctrlZAction
+// precedence): a pending text step is consumed first.
+std::wstring undoTail(bool textUndoNext) {
+    return textUndoNext ? L" (Ctrl+Z undo text first)" : L" (Ctrl+Z to undo)";
+}
+
+std::wstring countedSentence(const wchar_t* verb, std::size_t count, bool undoHint,
+                             bool textUndoNext = false) {
     if (count == 0) return {};
     std::wstring text = verb;
     text.push_back(L' ');
     text.append(std::to_wstring(count));
     text.append(count == 1 ? L" clipboard item" : L" clipboard items");
-    if (undoHint) text.append(L" (Ctrl+Z to undo)");
+    if (undoHint) text.append(undoTail(textUndoNext));
     return text;
 }
 
 } // namespace
 
-std::wstring deletedEntry(std::wstring_view preview) {
-    if (preview.empty()) return L"Deleted clipboard item (Ctrl+Z to undo)";
+std::wstring deletedEntry(std::wstring_view preview, bool textUndoNext) {
+    if (preview.empty())
+        return L"Deleted clipboard item" + undoTail(textUndoNext);
     // The undo tail is the remedy, so this sentence carries a shrunk
-    // preview budget (6 chars — the resulting 34-char sentence stays
-    // whole on line 1 of the wrapped bar at 680 DIP: Shift+Enter, a
-    // right cap, is estimate-dropped under this sentence, and yielded
-    // left caps flow to line 2 per AA1 wrap-on-yield, which takes
-    // precedence over a one-line bar; the budget was 10 in the first
-    // Z5 cut and the bar still overflowed, hence 6). That budget
+    // preview budget (6 chars — the resulting sentence stays whole on
+    // line 1 of the wrapped bar at 680 DIP: yielded left caps (Pin and
+    // Details as a group, AB3) flow to line 2 per AA1 wrap-on-yield,
+    // which takes precedence over a one-line bar; the budget was 10 in
+    // the first Z5 cut and the bar still overflowed, hence 6). That budget
     // alone does not guarantee the tail under heavier load — the bar
     // decision's floor (first word + remedy tail, see
     // popup::estimatedStatusFloorDip) and the two-line wrap protect it
     // there, not this length cap.
-    return L"Deleted " + quotedPreview(preview, 6) + L" (Ctrl+Z to undo)";
+    return L"Deleted " + quotedPreview(preview, 6) + undoTail(textUndoNext);
 }
 
-std::wstring clearedUnpinned(std::size_t removed) {
-    return countedSentence(L"Deleted", removed, true);
+std::wstring clearedUnpinned(std::size_t removed, bool textUndoNext) {
+    return countedSentence(L"Deleted", removed, true, textUndoNext);
+}
+
+std::wstring scrolledToEntry(std::wstring_view name, bool appsMode) {
+    constexpr std::size_t kMaxNameChars = 24;
+    std::wstring text = L"Scrolled to ";
+    if (name.empty()) {
+        text += L"selection";
+    } else {
+        std::wstring_view shown = name;
+        bool truncated = false;
+        if (name.size() > kMaxNameChars) {
+            shown = name.substr(0, kMaxNameChars - 1);
+            truncated = true;
+        }
+        text.push_back(L'\'');
+        text.append(shown);
+        if (truncated) text.push_back(L'\u2026');
+        text.push_back(L'\'');
+    }
+    text += appsMode ? L" \u2014 Enter again to open" : L" \u2014 Enter again to paste";
+    return text;
 }
 
 std::wstring restoredEntry(std::wstring_view preview) {

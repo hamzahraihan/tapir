@@ -296,21 +296,44 @@ TEST_CASE("scaled row heights match the bases at factor 1 and round up sensibly"
 }
 
 TEST_CASE("no selection withholds row-dependent actions but keeps context actions") {
+    // AB1: Help is a context action, offered even with no selection.
     const auto appsItems = moreActions(true, false, false);
-    CHECK_EQ(appsItems.size(), 0U);
+    REQUIRE_EQ(appsItems.size(), 1U);
+    CHECK(appsItems[0].action == MoreAction::Help);
     const auto packagedItems = moreActions(true, true, false);
-    CHECK_EQ(packagedItems.size(), 0U);
+    REQUIRE_EQ(packagedItems.size(), 1U);
+    CHECK(packagedItems[0].action == MoreAction::Help);
 
     const auto clipboardItems = moreActions(false, false, false);
-    REQUIRE_EQ(clipboardItems.size(), 2U);
+    REQUIRE_EQ(clipboardItems.size(), 3U);
     CHECK(clipboardItems[0].action == MoreAction::ClearAllUnpinned);
     CHECK(clipboardItems[1].action == MoreAction::ToggleDetails);
+    CHECK(clipboardItems[2].action == MoreAction::Help);
 
-    MoreItem out[6]{};
-    CHECK_EQ(filterMoreActions(false, false, false, L"", out), 2U);
+    MoreItem out[8]{};
+    CHECK_EQ(filterMoreActions(false, false, false, L"", out), 3U);
     CHECK_EQ(filterMoreActions(false, false, false, L"paste", out), 0U);
     CHECK_EQ(filterMoreActions(false, false, false, L"details", out), 1U);
-    CHECK_EQ(filterMoreActions(true, false, false, L"", out), 0U);
+    CHECK_EQ(filterMoreActions(true, false, false, L"", out), 1U);
+    CHECK_EQ(filterMoreActions(true, false, false, L"help", out), 1U);
+}
+
+TEST_CASE("AB1 help items list the core chords and modes") {
+    const auto items = tapir::popup::helpItems();
+    REQUIRE_EQ(items.size(), 8U);
+    CHECK_EQ(items[0].label, L"Tab — switch Apps / Clipboard");
+    CHECK_EQ(items[1].label, L"Enter — open / paste selected");
+    CHECK_EQ(items[2].label, L"Shift+Enter — copy only (Clipboard)");
+    CHECK_EQ(items[3].label, L"Del — delete entry or forward-delete text");
+    CHECK_EQ(items[4].label, L"Ctrl+Z — undo text / deletion");
+    CHECK_EQ(items[5].label, L"Ctrl+D — toggle details pane");
+    CHECK_EQ(items[6].label, L"Ctrl+K — actions menu");
+    CHECK_EQ(items[7].label, L"Esc — close menu / clear / hide");
+    for (const auto& item : items) CHECK(item.action == MoreAction::HelpText);
+    MoreItem out[8]{};
+    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 8U);
+    CHECK_EQ(tapir::popup::filterHelpItems(L"tab", out), 1U);
+    CHECK_EQ(tapir::popup::filterHelpItems(L"ctrl+z", out), 1U);
 }
 
 TEST_CASE("accessible root description falls back to the empty-state label") {
@@ -586,7 +609,7 @@ TEST_CASE("forSelectedItemLabel trims and falls back on whitespace-only names") 
 
 TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
     const auto items = moreActions(true, false, true);
-    REQUIRE_EQ(items.size(), 4U);
+    REQUIRE_EQ(items.size(), 5U);
     CHECK(items[0].action == MoreAction::Open);
     CHECK_EQ(items[0].label, L"Open");
     CHECK(items[1].action == MoreAction::RunAsAdmin);
@@ -595,19 +618,22 @@ TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
     CHECK_EQ(items[2].label, L"Open file location");
     CHECK(items[3].action == MoreAction::CopyPath);
     CHECK_EQ(items[3].label, L"Copy path");
+    CHECK(items[4].action == MoreAction::Help);
+    CHECK_EQ(items[4].label, L"Help");
 }
 
 TEST_CASE("a packaged app offers only Open, because it has no path and cannot be elevated") {
     const auto items = moreActions(true, true, true);
-    REQUIRE_EQ(items.size(), 1U);
+    REQUIRE_EQ(items.size(), 2U);
     CHECK(items[0].action == MoreAction::Open);
     CHECK_EQ(items[0].label, L"Open");
+    CHECK(items[1].action == MoreAction::Help);
 }
 
 TEST_CASE("moreActions in clipboard mode exposes exactly the six fixed actions in order") {
     for (const bool packagedApp : {false, true}) {
         const auto items = moreActions(false, packagedApp, true);
-        REQUIRE_EQ(items.size(), 6U);
+        REQUIRE_EQ(items.size(), 7U);
         CHECK(items[0].action == MoreAction::Paste);
         CHECK_EQ(items[0].label, L"Paste");
         CHECK(items[1].action == MoreAction::CopyOnly);
@@ -620,28 +646,32 @@ TEST_CASE("moreActions in clipboard mode exposes exactly the six fixed actions i
         CHECK_EQ(items[4].label, L"Delete all unpinned");
         CHECK(items[5].action == MoreAction::ToggleDetails);
         CHECK_EQ(items[5].label, L"Toggle details");
+        CHECK(items[6].action == MoreAction::Help);
+        CHECK_EQ(items[6].label, L"Help");
     }
 }
 
 TEST_CASE("empty query keeps every action in both modes") {
-    MoreItem appsOut[6]{};
+    MoreItem appsOut[8]{};
     const auto appsCount = filterMoreActions(true, false, true, L"", appsOut);
-    REQUIRE_EQ(appsCount, 4U);
+    REQUIRE_EQ(appsCount, 5U);
     CHECK_EQ(appsOut[0].label, L"Open");
     CHECK_EQ(appsOut[3].label, L"Copy path");
+    CHECK_EQ(appsOut[4].label, L"Help");
 
-    MoreItem clipboardOut[6]{};
+    MoreItem clipboardOut[8]{};
     const auto clipboardCount = filterMoreActions(false, false, true, L"", clipboardOut);
-    REQUIRE_EQ(clipboardCount, 6U);
+    REQUIRE_EQ(clipboardCount, 7U);
     CHECK_EQ(clipboardOut[0].label, L"Paste");
     CHECK_EQ(clipboardOut[3].label, L"Delete");
     CHECK_EQ(clipboardOut[4].label, L"Delete all unpinned");
     CHECK_EQ(clipboardOut[5].label, L"Toggle details");
+    CHECK_EQ(clipboardOut[6].label, L"Help");
 }
 
 TEST_CASE("a packaged app filters to Open and a path-only query matches nothing") {
-    MoreItem out[6]{};
-    CHECK_EQ(filterMoreActions(true, true, true, L"", out), 1U);
+    MoreItem out[8]{};
+    CHECK_EQ(filterMoreActions(true, true, true, L"", out), 2U);
     CHECK_EQ(out[0].action, MoreAction::Open);
 
     CHECK_EQ(filterMoreActions(true, true, true, L"ra", out), 0U);
@@ -1158,7 +1188,8 @@ TEST_CASE("W10 glyph boxes scale with the text factor and are identical at 1.0")
     // marker is 32 DIP wide and the title stops 8 DIP before it.
     const auto scaled = tapir::popup::pinMarkerLayout(680.0f, 68.0f, 2.0f);
     CHECK_EQ(scaled.width, doctest::Approx(32.0f));
-    CHECK_EQ(scaled.left, doctest::Approx(680.0f - 16.0f - 32.0f));
+    // AB8: the right inset scales too (32 DIP at factor 2).
+    CHECK_EQ(scaled.left, doctest::Approx(680.0f - 32.0f - 32.0f));
     CHECK_EQ(scaled.titleRight + 8.0f, doctest::Approx(scaled.left));
 }
 
@@ -1484,4 +1515,95 @@ TEST_CASE("AA7.8 caret offsets snap to a code-point boundary") {
     CHECK_EQ(tapir::popup::snapToCodePointBoundary(text, 99), 4U);
     const std::wstring lone = std::wstring{L"x"} + wchar_t{0xD83D};
     CHECK_EQ(tapir::popup::snapToCodePointBoundary(lone, 2), 2U);
+}
+
+TEST_CASE("AB2 delete cap label names the text action under text context") {
+    // Entry context: empty field, collapsed caret, Clipboard, menu closed.
+    CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, false), L" Delete");
+    // Text context: same Del key, label says what Delete will do (AA2
+    // semantics unchanged — label only).
+    CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, true), L" Delete text");
+    // Hidden in Apps mode, while the menu is open, and in the empty state.
+    CHECK(tapir::popup::deleteCapLabel(true, false, false, false).empty());
+    CHECK(tapir::popup::deleteCapLabel(true, false, false, true).empty());
+    CHECK(tapir::popup::deleteCapLabel(false, true, false, false).empty());
+    CHECK(tapir::popup::deleteCapLabel(false, true, false, true).empty());
+    CHECK(tapir::popup::deleteCapLabel(false, false, true, false).empty());
+}
+
+TEST_CASE("AB3 rank-1 caps yield as a group so Details flows to line 2 with Pin") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 3> left{
+        BarCapText{L"Del", L" Delete", 2},
+        BarCapText{L"Ctrl+P", L" Pin", 1},
+        BarCapText{L"Ctrl+D", L" Details", 1}};
+    const std::array<float, 3> leftW{50.0f, 50.0f, 50.0f};
+    const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
+    const std::array<float, 1> rightW{100.0f};
+    // Available before yields: 680-16-12-16-(62*3)-100 = 350. Hiding only
+    // Pin (62) would fit a 380-wide status; the group yield hides both
+    // rank-1 caps instead, so neither is orphaned split across lines.
+    const BarLayoutDecision d = decideBarLayout(
+        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true);
+    CHECK_FALSE(d.leftShown[1]); // Pin
+    CHECK_FALSE(d.leftShown[2]); // Details flows with it
+    CHECK(d.leftShown[0]);       // Del (rank 2) stays
+    CHECK(d.leftCapYielded);
+    CHECK_FALSE(d.statusEllipsized);
+}
+
+TEST_CASE("AB9e estimator cap padding scales with the text factor") {
+    const tapir::popup::BarCapText cap{L"Del", L" Delete", 0};
+    // At 1.0: key 3*5.15+12, gap 6, label 6*5.35. At 2.0 every term doubles.
+    CHECK_EQ(tapir::popup::estimatedCapBlockDip(cap, 1.0f), doctest::Approx(65.55f));
+    CHECK_EQ(tapir::popup::estimatedCapBlockDip(cap, 2.0f), doctest::Approx(131.1f));
+    CHECK_EQ(tapir::popup::ellipsizedPrimaryMinWidthDip(L"Enter", 2.0f),
+             doctest::Approx((5.0f * 5.15f * 2.0f + 24.0f) + 12.0f + 5.35f * 2.0f));
+}
+
+TEST_CASE("AB4 statusPromisesUndo accepts the undo-text-first tail end-anchored") {
+    CHECK(tapir::popup::statusPromisesUndo(L"Deleted \"x\" (Ctrl+Z undo text first)"));
+    CHECK(tapir::popup::statusPromisesUndo(L"Deleted 3 clipboard items (Ctrl+Z undo text first)"));
+    CHECK(tapir::popup::statusPromisesUndo(L"Deleted \"x\" (Ctrl+Z to undo)"));
+    CHECK_FALSE(tapir::popup::statusPromisesUndo(
+        L"Copied \"notes (Ctrl+Z undo text first) draft\""));
+    CHECK_FALSE(tapir::popup::statusPromisesUndo(L"Restored \"x\""));
+}
+
+TEST_CASE("AB7 details cap labels the close action while the pane is open") {
+    CHECK_EQ(tapir::popup::detailsCapLabel(false), L" Details");
+    CHECK_EQ(tapir::popup::detailsCapLabel(true), L" Close");
+}
+
+TEST_CASE("AB7 keyboard pane scroll clamps to the measured maximum") {
+    CHECK_EQ(tapir::popup::detailsKeyboardScrollDip(0.0f, 1000.0f, 1), doctest::Approx(240.0f));
+    CHECK_EQ(tapir::popup::detailsKeyboardScrollDip(900.0f, 1000.0f, 1), doctest::Approx(1000.0f));
+    CHECK_EQ(tapir::popup::detailsKeyboardScrollDip(100.0f, 1000.0f, -1), doctest::Approx(0.0f));
+    CHECK_EQ(tapir::popup::detailsKeyboardScrollDip(500.0f, 1000.0f, -1), doctest::Approx(260.0f));
+    CHECK_EQ(tapir::popup::detailsKeyboardScrollDip(500.0f, 0.0f, 1), doctest::Approx(0.0f));
+}
+
+TEST_CASE("AB8 widths and insets scale with the text factor at factor 1 unchanged") {
+    CHECK_EQ(tapir::popup::searchTextColumnDip(1.0f), 52.0f);
+    CHECK_EQ(tapir::popup::searchTextColumnDip(2.0f), 124.0f);
+    CHECK_EQ(tapir::popup::resultTileLeftDip(1.0f), 24.0f);
+    CHECK_EQ(tapir::popup::resultTileLeftDip(2.0f), 48.0f);
+    CHECK_EQ(tapir::popup::resultRowRightInsetDip(1.0f), 16.0f);
+    CHECK_EQ(tapir::popup::resultRowRightInsetDip(2.0f), 32.0f);
+    CHECK_EQ(tapir::popup::commandBarMarginDip(1.0f), 16.0f);
+    CHECK_EQ(tapir::popup::commandBarMarginDip(2.0f), 32.0f);
+    // Footer: below the threshold the two columns stack instead of crushing.
+    CHECK_FALSE(tapir::popup::detailsFooterStacksColumns(0.0f));
+    CHECK_FALSE(tapir::popup::detailsFooterStacksColumns(180.0f));
+    CHECK(tapir::popup::detailsFooterStacksColumns(179.0f));
+    CHECK(tapir::popup::detailsFooterStacksColumns(120.0f));
+}
+
+TEST_CASE("AB8 pin marker layout uses the scaled right inset") {
+    const auto at1 = tapir::popup::pinMarkerLayout(680.0f, 100.0f, 1.0f);
+    // titleRight = 680 - inset - markerWidth - 8 DIP title gap.
+    CHECK_EQ(at1.titleRight, doctest::Approx(680.0f - 16.0f - 16.0f - 8.0f));
+    const auto at2 = tapir::popup::pinMarkerLayout(680.0f, 100.0f, 2.0f);
+    CHECK_EQ(at2.titleRight, doctest::Approx(680.0f - 32.0f - 32.0f - 8.0f));
+    CHECK_EQ(at2.width, doctest::Approx(32.0f));
 }

@@ -305,6 +305,13 @@ void parseTheme(const toml::table& table, Settings& settings, ParseResult& resul
     status = get(table, "backdrop_opacity", opacity);
     report("theme.backdrop_opacity", status, result);
     if (status == Lookup::Valid) {
+        // AB9d: an out-of-range opacity clamps silently no more — the
+        // diagnostic rides the existing parse-diagnostics log path.
+        if (opacity < 0.0 || opacity > 1.0) {
+            result.diagnostics.push_back(
+                {Severity::Warning,
+                 "theme.backdrop_opacity: out of range; clamped to [0,1]"});
+        }
         settings.theme.backdropOpacity =
             static_cast<float>(std::clamp(opacity, 0.0, 1.0));
     }

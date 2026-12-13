@@ -79,7 +79,7 @@ TEST_CASE("the launch failure is its own sentence") {
     CHECK(text != pasteFailure(Failure::InvalidTarget));
 }
 
-TEST_CASE("a deleted entry is named by its preview on one line, with the undo hint") {
+TEST_CASE("a deleted entry is named by its preview on the first wrapped line, with the undo hint") {
     // The preview budget is 6 chars (5 + ellipsis when truncated) so an
     // ordinary delete sentence stays whole on line 1 of the wrapped
     // bar at 680 DIP (AA1 wrap-on-yield takes precedence over a
@@ -107,6 +107,31 @@ TEST_CASE("a clear-all names how many entries were removed, with the undo hint")
     CHECK(clearedUnpinned(0).empty());
     CHECK(clearedUnpinned(1) == L"Deleted 1 clipboard item (Ctrl+Z to undo)");
     CHECK(clearedUnpinned(12) == L"Deleted 12 clipboard items (Ctrl+Z to undo)");
+}
+
+TEST_CASE("AB4 the delete sentence tail follows the next-undo truth table") {
+    // Text step next (Ctrl+Z consumes it first): say so, short.
+    CHECK(deletedEntry(L"short", true) == L"Deleted \"short\" (Ctrl+Z undo text first)");
+    CHECK(deletedEntry(L"", true) ==
+          L"Deleted clipboard item (Ctrl+Z undo text first)");
+    CHECK(clearedUnpinned(3, true) ==
+          L"Deleted 3 clipboard items (Ctrl+Z undo text first)");
+    // Delete next: the classic tail.
+    CHECK(deletedEntry(L"short", false) == L"Deleted \"short\" (Ctrl+Z to undo)");
+    CHECK(clearedUnpinned(3, false) == L"Deleted 3 clipboard items (Ctrl+Z to undo)");
+}
+
+TEST_CASE("AB5 scroll-first confirmation names the entry and the second Enter") {
+    CHECK(tapir::status::scrolledToEntry(L"bravo two", false) ==
+          L"Scrolled to 'bravo two' \u2014 Enter again to paste");
+    CHECK(tapir::status::scrolledToEntry(L"Google Chrome", true) ==
+          L"Scrolled to 'Google Chrome' \u2014 Enter again to open");
+    CHECK(tapir::status::scrolledToEntry(L"", false) ==
+          L"Scrolled to selection \u2014 Enter again to paste");
+    // The 24-char offscreen truncation stands (23 + ellipsis).
+    const std::wstring longName(100, L'a');
+    CHECK(tapir::status::scrolledToEntry(longName, false) ==
+          L"Scrolled to '" + std::wstring(23, L'a') + L"\u2026' \u2014 Enter again to paste");
 }
 
 TEST_CASE("a restored entry is named by its preview, truncated like the deletion") {

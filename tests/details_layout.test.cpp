@@ -18,6 +18,19 @@ TEST_CASE("partition reserves the pane width when enabled") {
     CHECK(kWidthDip == 280);
 }
 
+TEST_CASE("AB8 pane width scales with the text factor, clamped at 1.5x") {
+    const Widths at1 = partition(680, true, 1.0f);
+    CHECK(at1.paneDip == 280);
+    const Widths at15 = partition(680, true, 1.5f);
+    CHECK(at15.paneDip == 420);
+    CHECK(at15.listDip == 260);
+    const Widths at2 = partition(680, true, 2.0f);
+    CHECK(at2.paneDip == 420);
+    const Widths off = partition(680, false, 2.0f);
+    CHECK(off.paneDip == 0);
+    CHECK(off.listDip == 680);
+}
+
 TEST_CASE("partition keeps the whole width when the total is too narrow") {
     const Widths narrow = partition(200, true);
     CHECK(narrow.listDip == 200);

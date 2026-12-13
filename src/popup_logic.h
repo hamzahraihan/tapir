@@ -18,7 +18,11 @@ enum class EnterAction { None, Launch, Paste, CopyOnly };
 enum class MoreAction {
   Open, RunAsAdmin, OpenFileLocation, CopyPath,
   Paste, CopyOnly, TogglePin, DeleteItem,
-  ClearAllUnpinned, ToggleDetails
+  ClearAllUnpinned, ToggleDetails,
+  // AB1: opens the help list (the menu surface itself, entries = chord
+  // explanations); HelpText rows are those explanations (non-actionable:
+  // Enter/click just closes the menu).
+  Help, HelpText
 };
 
 struct MoreItem {
@@ -37,6 +41,12 @@ std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
 std::size_t filterMoreActions(bool appsMode, bool packagedApp, bool hasSelection,
                               std::wstring_view query,
                               std::span<MoreItem> out) noexcept;
+
+// AB1: the help list shown in the More menu after activating Help —
+// entries are the core chord/mode explanations, filterable like actions.
+std::span<const MoreItem> helpItems() noexcept;
+std::size_t filterHelpItems(std::wstring_view query,
+                            std::span<MoreItem> out) noexcept;
 
 EnterAction enterAction(bool appsMode, bool shift) noexcept;
 // Bar-cap and menu labels that name the pin toggle's resulting action, so
@@ -211,6 +221,16 @@ std::wstring_view undoCapLabel(bool menuOpen, bool appsMode, bool hasTextUndo,
 enum class DeleteKeyAction { TextForwardDelete, DeleteEntry, ClearAllUnpinned };
 bool fieldHasDeleteTextContext(std::wstring_view query,
                                bool hasSelection) noexcept;
+// AB2: the Del cap label names what plain Delete will do NOW (AA2
+// semantics unchanged): " Delete text" under text context, " Delete"
+// for the entry. Empty hides the cap (Apps mode, More menu open, empty
+// state) — the builder shows the cap exactly when this is non-empty, so
+// the label, the spoken hint and the Z2 signature all carry it.
+std::wstring_view deleteCapLabel(bool appsMode, bool menuOpen, bool emptyState,
+                                 bool hasTextContext) noexcept;
+// AB7: the Details cap names its toggle from the pane state: " Details"
+// while closed, " Close" while open (kind/click/chord unchanged).
+std::wstring_view detailsCapLabel(bool paneOpen) noexcept;
 DeleteKeyAction deleteKeyAction(bool appsMode, bool menuOpen, bool ctrlShift,
                                 bool hasTextContext) noexcept;
 // AA4: the selection sits inside the scrolled viewport
@@ -427,6 +447,20 @@ std::size_t selectionFollowingEntryKey(
 // Y5: stored details-pane scroll offset clamped to the measured maximum
 // (and to 0 below), so wheel-up responds immediately after overscroll.
 float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept;
+// AB7: Ctrl+PageUp/PageDown pane scroll step (5 wheel notches of 48 DIP)
+// and the clamped keyboard scroll against the measured maximum (Y5).
+float detailsKeyboardScrollStepDip() noexcept;
+float detailsKeyboardScrollDip(float currentDip, float maxDip, int direction) noexcept;
+// AB8: widths/insets that scale with the text factor (bases 52/24/16/16
+// DIP, identical at factor 1.0; the search text column also shifts right
+// by the glyph box's growth past its 20 DIP base, as before).
+float searchTextColumnDip(float textScale) noexcept;
+float resultTileLeftDip(float textScale) noexcept;
+float resultRowRightInsetDip(float textScale) noexcept;
+float commandBarMarginDip(float textScale) noexcept;
+// AB8 footer guard: below 180 DIP of content width the stacked footer's
+// two columns (45/55%) would crush, so they stack instead (see render).
+bool detailsFooterStacksColumns(float contentWidthDip) noexcept;
 // Y7.5: true when the text carries no visible character (empty or only
 // space/tab/CR/LF) — the details pane's "(empty)" condition, shared so
 // counts/labels agree for whitespace-only entries.

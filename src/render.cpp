@@ -490,8 +490,9 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // factor 2.0 (ends at 56 DIP) never crowds the text at 52 DIP.
     const float glyphBoxDip = popup::searchGlyphBoxDip(p.textScale);
     const float glyphW = glyphBoxDip * scale;
-    const float textX =
-        (52.0f + std::max(0.0f, glyphBoxDip - 20.0f)) * scale;
+    // AB8: the 52 DIP text column scales with the factor (plus the
+    // glyph-box growth shift above), via the shared popup helper.
+    const float textX = popup::searchTextColumnDip(p.textScale) * scale;
 
     std::wstring_view active = view.activeModeLabel;
     std::wstring_view inactive = view.inactiveModeLabel;
@@ -585,6 +586,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         if (first > last) std::swap(first, last);
 
         if (p.highContrast && first != last) {
+            // AB9b: snap the HC substring offsets like the non-HC path
+            // (relX already snaps its positions; the substrs must agree).
+            first = popup::snapToCodePointBoundary(view.text, first);
+            last = popup::snapToCodePointBoundary(view.text, last);
             const float x1 = relX(first);
             const float x2 = relX(last);
             if (first > firstVisible) {
@@ -670,6 +675,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         drawSegmentCustom(p, p.labelFormat.Get(), p.muted.Get(), inactive,
                           x + 6.0f * scale, 0.0f, inactiveW - 12.0f * scale,
                           height, false);
+        // AB9c: a subtle visible outline so the inactive pill reads as
+        // a clickable place, not bare text (its hit rect exists, AA7.5).
+        p.target->DrawRoundedRectangle(
+            D2D1::RoundedRect(
+                D2D1::RectF(x, pillTop, x + inactiveW, pillTop + pillH * scale),
+                pillH * 0.5f * scale, pillH * 0.5f * scale),
+            p.muted.Get(), scale);
         x += inactiveW;
     }
     if (!modeKey.empty()) {
@@ -808,8 +820,9 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     // the factor-1.0 layout (68 DIP) byte-identical.
     const float tileDip = popup::iconTileSizeDip(p.textScale);
     const float tileTopDip = std::max(0.0f, (height / scale - tileDip) * 0.5f);
-    const D2D1_RECT_F tile = D2D1::RectF(24.0f * scale, y + tileTopDip * scale,
-                                          (24.0f + tileDip) * scale,
+    const float tileLeftDip = popup::resultTileLeftDip(p.textScale); // AB8
+    const D2D1_RECT_F tile = D2D1::RectF(tileLeftDip * scale, y + tileTopDip * scale,
+                                          (tileLeftDip + tileDip) * scale,
                                           y + (tileTopDip + tileDip) * scale);
     fillRounded(p, tile, 6.0f * scale, p.surface.Get());
     if (row.icon != nullptr) {
@@ -821,10 +834,10 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         drawKindGlyph(p, row.kind, tile, scale);
     }
 
-    const float titleLeftDip = 24.0f + tileDip + 12.0f;
+    const float titleLeftDip = tileLeftDip + tileDip + 12.0f;
     const float textX = titleLeftDip * scale;
     const float textW =
-        std::max(1.0f, width - textX - popup::kResultRowRightInsetDip * scale);
+        std::max(1.0f, width - textX - popup::resultRowRightInsetDip(p.textScale) * scale);
 
     // Optical centering in the fixed row: a two-line block (title +
     // subtitle) already spans the row centered; a title-only row centers
@@ -1077,13 +1090,27 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                                 p.separator.Get());
         const float line1Y = footerTop + scaledTextBoxDip(4.0f, p.textScale) * scale;
         const float line2Y = footerTop + scaledTextBoxDip(24.0f, p.textScale) * scale;
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
-                     contentX, line1Y, contentW * 0.45f, footerBoxH);
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
-                     contentX + contentW * 0.55f, line1Y, contentW * 0.45f,
-                     footerBoxH);
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
-                     view.footerCharCount, contentX, line2Y, contentW, footerBoxH);
+        if (popup::detailsFooterStacksColumns(contentW / scale)) {
+            // AB8 min-width guard: below 180 DIP the 45/55% columns
+            // crush, so line 1 carries the type alone and line 2 the
+            // copied time with the char count.
+            std::wstring line2(view.footerCopied);
+            if (!view.footerCopied.empty() && !view.footerCharCount.empty())
+                line2 += L" \u00b7 ";
+            line2.append(view.footerCharCount);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
+                         contentX, line1Y, contentW, footerBoxH);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), line2,
+                         contentX, line2Y, contentW, footerBoxH);
+        } else {
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerType,
+                         contentX, line1Y, contentW * 0.45f, footerBoxH);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), view.footerCopied,
+                         contentX + contentW * 0.55f, line1Y, contentW * 0.45f,
+                         footerBoxH);
+            drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
+                         view.footerCharCount, contentX, line2Y, contentW, footerBoxH);
+        }
     }
 
     // Track + thumb only when the content actually overflows the pane.
@@ -1172,7 +1199,8 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     const float singleH = bar.wrapped ? height * 0.5f : height;
     const float capY = y + (singleH - capH * scale) * 0.5f;
     const float capY2 = y + singleH + (singleH - capH * scale) * 0.5f;
-    float left = 16.0f * scale;
+    const float barMargin = popup::commandBarMarginDip(p.textScale) * scale; // AB8
+    float left = barMargin;
     if (bar.showFilter && bar.filterGlyph != 0) {
         drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(),
                      std::wstring_view(&bar.filterGlyph, 1), left, y,
@@ -1299,7 +1327,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // measured-verdict redraw before it settles. The status
     // sentence draws after the line-1 caps and clips before the
     // right-hand blocks, so the three never collide at sane widths.
-    float left2 = 16.0f * scale;
+    float left2 = barMargin;
     for (std::size_t i = 0; i < leftCount; ++i) {
         const bool shown =
             i >= decision.leftCount || decision.leftShown[i];
@@ -1313,7 +1341,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
             // X6: clamp line-2 extents into the bar rect — a cap that
             // would run past the right margin draws (and hit-tests) only
             // within the remaining bar width, clipped to its slot.
-            const float line2Right = width - 16.0f * scale;
+            const float line2Right = width - barMargin;
             const float avail2 = line2Right - left2;
             if (avail2 > 0.0f) {
                 const float drawnBw = std::min(bw, avail2);
@@ -1335,7 +1363,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // line 1. The primary is never hidden: when the decision ellipsizes
     // it, its label shrinks to the width the decision left it (keycap
     // plus as much label as fits, ellipsis included).
-    float xLine1 = width - 16.0f * scale;
+    float xLine1 = width - barMargin;
     float primaryAvailPx = -1.0f;
     if (decision.primaryEllipsized && primaryIdx >= 0) {
         float otherExtent = 0.0f;

@@ -31,7 +31,8 @@ struct Entry;
 } // namespace clipboard
 
 inline constexpr std::size_t kMaxResults = 256;
-inline constexpr std::size_t kMaxMoreActions = 6;
+// AB1: 8 covers the clipboard list + Help (7) and the 8-entry help list.
+inline constexpr std::size_t kMaxMoreActions = 8;
 inline constexpr unsigned int kIndexReadyMessage = WM_APP + 1;
 inline constexpr unsigned int kSettingsChangedMessage = WM_APP + 2;
 inline constexpr unsigned int kStartMenuChangedMessage = WM_APP + 7;
@@ -121,6 +122,9 @@ struct AppState {
     bool rankedAppsMode = true;
     std::uint64_t rankedClipboardRevision = 0;
     bool moreMenuOpen = false;
+    // AB1: the open menu is showing the help list (chord explanations)
+    // instead of row actions; cleared on any menu close/open.
+    bool moreMenuHelp = false;
     // The transient status sentence in the command bar (#77): failures,
     // did-nothing notices, confirmations and the clear-all arm prompt.
     // Empty while nothing to report; replaced, never stacked; cleared by

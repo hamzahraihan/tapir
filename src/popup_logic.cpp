@@ -12,16 +12,20 @@ namespace tapir::popup {
 
 std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
                                          bool hasSelection) noexcept {
+  // AB1: Help is last in every list (context action, always offered —
+  // including the apps no-selection list, which is Help alone).
   static constexpr MoreItem kApps[]{
       {MoreAction::Open, L"Open"},
       {MoreAction::RunAsAdmin, L"Run as administrator"},
       {MoreAction::OpenFileLocation, L"Open file location"},
       {MoreAction::CopyPath, L"Copy path"},
+      {MoreAction::Help, L"Help"},
   };
   // Packaged apps are started from their AUMID; there is no executable to
   // elevate and no path to reveal or copy.
   static constexpr MoreItem kPackagedApps[]{
       {MoreAction::Open, L"Open"},
+      {MoreAction::Help, L"Help"},
   };
   static constexpr MoreItem kClipboard[]{
       {MoreAction::Paste, L"Paste"},
@@ -30,20 +34,55 @@ std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
       {MoreAction::DeleteItem, L"Delete"},
       {MoreAction::ClearAllUnpinned, L"Delete all unpinned"},
       {MoreAction::ToggleDetails, L"Toggle details"},
+      {MoreAction::Help, L"Help"},
   };
   // Context actions act on the history/pane, not on a selected row, so
-  // they remain with no selection; every apps action is row-dependent.
+  // they remain with no selection; every apps action except Help is
+  // row-dependent.
   static constexpr MoreItem kClipboardContext[]{
       {MoreAction::ClearAllUnpinned, L"Delete all unpinned"},
       {MoreAction::ToggleDetails, L"Toggle details"},
+      {MoreAction::Help, L"Help"},
+  };
+  static constexpr MoreItem kAppsContext[]{
+      {MoreAction::Help, L"Help"},
   };
   if (!appsMode) {
     if (hasSelection) return kClipboard;
     return kClipboardContext;
   }
-  if (!hasSelection) return std::span<const MoreItem>{};
+  if (!hasSelection) return kAppsContext;
   if (packagedApp) return kPackagedApps;
   return kApps;
+}
+
+std::span<const MoreItem> helpItems() noexcept {
+  static constexpr MoreItem kHelp[]{
+      {MoreAction::HelpText, L"Tab — switch Apps / Clipboard"},
+      {MoreAction::HelpText, L"Enter — open / paste selected"},
+      {MoreAction::HelpText, L"Shift+Enter — copy only (Clipboard)"},
+      {MoreAction::HelpText, L"Del — delete entry or forward-delete text"},
+      {MoreAction::HelpText, L"Ctrl+Z — undo text / deletion"},
+      {MoreAction::HelpText, L"Ctrl+D — toggle details pane"},
+      {MoreAction::HelpText, L"Ctrl+K — actions menu"},
+      {MoreAction::HelpText, L"Esc — close menu / clear / hide"},
+  };
+  return kHelp;
+}
+
+std::size_t filterHelpItems(std::wstring_view query,
+                            std::span<MoreItem> out) noexcept {
+  const auto items = helpItems();
+  std::size_t written = 0;
+  for (const MoreItem& item : items) {
+    if (written == out.size()) break;
+    std::size_t queryIndex = 0;
+    for (std::size_t i = 0; i < item.label.size() && queryIndex < query.size(); ++i) {
+      if (fuzzy::Fold(item.label[i]) == fuzzy::Fold(query[queryIndex])) ++queryIndex;
+    }
+    if (queryIndex == query.size()) out[written++] = item;
+  }
+  return written;
 }
 
 std::size_t filterMoreActions(bool appsMode, bool packagedApp, bool hasSelection,
@@ -202,12 +241,19 @@ bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
 
 bool statusPromisesUndo(std::wstring_view status) noexcept {
     // Y7.12: end-anchored. The undo producers (deletedEntry,
-    // countedSentence) append " (Ctrl+Z to undo)" as the sentence tail;
+    // countedSentence) append the undo tail as the sentence tail;
     // a quoted preview mentioning it mid-string ends with the closing
     // quote instead, so it is not mistaken for a promise.
+    // AB4: two tails, following the next-undo truth table — the classic
+    // " (Ctrl+Z to undo)" (delete next) and " (Ctrl+Z undo text first)"
+    // (a text step would be consumed first). Both promise the snapshot.
     constexpr std::wstring_view kUndoTail = L" (Ctrl+Z to undo)";
-    return status.size() >= kUndoTail.size() &&
-           status.substr(status.size() - kUndoTail.size()) == kUndoTail;
+    constexpr std::wstring_view kUndoTextTail = L" (Ctrl+Z undo text first)";
+    const auto endsWith = [&](std::wstring_view tail) noexcept {
+        return status.size() >= tail.size() &&
+               status.substr(status.size() - tail.size()) == tail;
+    };
+    return endsWith(kUndoTail) || endsWith(kUndoTextTail);
 }
 
 CaptureStatusAction captureStatusAction(bool armed, std::size_t armedUnpinnedCount,
@@ -361,6 +407,17 @@ bool fieldHasDeleteTextContext(std::wstring_view query,
   return !query.empty() || hasSelection;
 }
 
+std::wstring_view deleteCapLabel(bool appsMode, bool menuOpen, bool emptyState,
+                                 bool hasTextContext) noexcept {
+  if (appsMode || menuOpen || emptyState) return {};
+  return hasTextContext ? std::wstring_view(L" Delete text")
+                        : std::wstring_view(L" Delete");
+}
+
+std::wstring_view detailsCapLabel(bool paneOpen) noexcept {
+  return paneOpen ? std::wstring_view(L" Close") : std::wstring_view(L" Details");
+}
+
 DeleteKeyAction deleteKeyAction(bool appsMode, bool menuOpen, bool ctrlShift,
                                 bool hasTextContext) noexcept {
   if (ctrlShift && !appsMode && !menuOpen) return DeleteKeyAction::ClearAllUnpinned;
@@ -429,12 +486,14 @@ float capWidthAt(std::span<const float> widths, std::size_t i) noexcept {
 } // namespace
 
 float estimatedCapBlockDip(const BarCapText& cap, float textScale) noexcept {
+  // AB9e: the key padding (12) and key/label gap (6) scale with the text
+  // factor like every other term (the painter measures them scaled).
   const float keyW =
-      static_cast<float>(cap.key.size()) * kKeyCharDip * textScale + 12.0f;
+      static_cast<float>(cap.key.size()) * kKeyCharDip * textScale + 12.0f * textScale;
   std::wstring_view label = cap.label;
   if (!label.empty() && label.front() == L' ') label.remove_prefix(1);
   const float labelW = static_cast<float>(label.size()) * kLabelCharDip * textScale;
-  return keyW + 6.0f + labelW;
+  return keyW + 6.0f * textScale + labelW;
 }
 
 float estimatedStatusWidthDip(std::wstring_view status, float textScale) noexcept {
@@ -524,12 +583,12 @@ float clampedAllocationDip(float wantedDip, float availableDip) noexcept {
 }
 
 float ellipsizedPrimaryMinWidthDip(std::wstring_view key, float textScale) noexcept {
-  // Estimator conventions (see estimatedCapBlockDip): char widths scale,
-  // the 12 DIP key padding and 6 DIP gap are fixed DIP; the ellipsis is
-  // one label-tier character.
+  // Estimator conventions (see estimatedCapBlockDip): char widths and
+  // the 12 DIP key padding / 6 DIP gap all scale with the factor (AB9e);
+  // the ellipsis is one label-tier character.
   const float keyW =
-      static_cast<float>(key.size()) * kKeyCharDip * textScale + 12.0f;
-  return std::max(0.0f, keyW + 6.0f + kLabelCharDip * textScale);
+      static_cast<float>(key.size()) * kKeyCharDip * textScale + 12.0f * textScale;
+  return std::max(0.0f, keyW + 6.0f * textScale + kLabelCharDip * textScale);
 }
 
 float wrapSafetyMarginDip(float textScale) noexcept {
@@ -574,9 +633,13 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
   // Yield left caps in rank order (Pin, Del, Undo, Complete) until the
   // status fits; unwrapped, secondary right caps yield next. Wrapped,
   // right caps stay anchored and yielded left caps flow to line 2.
+  // AB3: a rank yields AS A GROUP — the check runs once per rank, so
+  // Pin and Details (both rank 1) flow to line 2 together instead of
+  // Pin orphaning alone while Details stays on line 1.
   for (int rank = 1; rank <= 4; ++rank) {
+    if (available() >= wantedStatusDip) break;
     for (std::size_t i = 0; i < decision.leftCount; ++i) {
-      if (leftCaps[i].yieldRank == rank && available() < wantedStatusDip) {
+      if (leftCaps[i].yieldRank == rank) {
         decision.leftShown[i] = false;
       }
     }
@@ -618,7 +681,7 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                      std::span<const BarCapText> leftCaps,
                      std::span<const BarCapText> rightCaps,
                      std::wstring_view status) noexcept {
-  float leading = 16.0f; // left margin
+  float leading = commandBarMarginDip(textScale); // left margin (AB8)
   if (funnelShown) {
     leading += funnelAdvanceDip(textScale);
     if (funnelLabelShown) {
@@ -782,6 +845,42 @@ std::size_t selectionFollowingEntryKey(
 
 float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept {
   return std::clamp(wantedDip, 0.0f, std::max(0.0f, maxDip));
+}
+
+float detailsKeyboardScrollStepDip() noexcept {
+  return 240.0f; // 5 wheel notches of 48 DIP (the wheel step)
+}
+
+float detailsKeyboardScrollDip(float currentDip, float maxDip, int direction) noexcept {
+  const float delta = direction < 0 ? -detailsKeyboardScrollStepDip()
+                                    : detailsKeyboardScrollStepDip();
+  return clampedDetailsScrollDip(currentDip + delta, maxDip);
+}
+
+float searchTextColumnDip(float textScale) noexcept {
+  // Scaled 52 DIP base plus the glyph box's growth past its 20 DIP base
+  // (the pre-AB8 shift right so the scaled box never crowds the text).
+  return scaledHeightDip(52.0f, textScale) +
+         std::max(0.0f, searchGlyphBoxDip(textScale) - 20.0f);
+}
+
+float resultTileLeftDip(float textScale) noexcept {
+  return scaledHeightDip(24.0f, textScale);
+}
+
+float resultRowRightInsetDip(float textScale) noexcept {
+  return scaledHeightDip(kResultRowRightInsetDip, textScale);
+}
+
+float commandBarMarginDip(float textScale) noexcept {
+  return scaledHeightDip(16.0f, textScale);
+}
+
+bool detailsFooterStacksColumns(float contentWidthDip) noexcept {
+  // 180 DIP: below it the 45/55% columns leave <81 DIP each — less than
+  // a timestamp needs — so line 1 carries the type alone and line 2 the
+  // copied time with the char count (render).
+  return contentWidthDip > 0.0f && contentWidthDip < 180.0f;
 }
 
 bool isWhitespaceOnlyText(std::wstring_view text) noexcept {
@@ -950,7 +1049,7 @@ PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip,
   // while the cap still says Unpin.
   constexpr float kMinTitleWidthDip = 32.0f;
 
-  const float left = listWidthDip - kResultRowRightInsetDip - kMarkerSizeDip;
+  const float left = listWidthDip - resultRowRightInsetDip(textScale) - kMarkerSizeDip;
   const float titleRight = left - kTitleGapDip;
   if (titleRight < titleLeftDip + kMinTitleWidthDip) return {};
   return {left, kMarkerSizeDip, titleRight};

@@ -291,8 +291,11 @@ int detailsDisplayIndex(const AppState& app) noexcept {
 
 details_layout::Widths popupWidths(const AppState& app) noexcept {
     const bool show = detailsShown(app);
-    return details_layout::partition(
-        app.settings.window.widthDip + (show ? details_layout::kWidthDip : 0), show);
+    // AB8: the pane width scales with the text factor (clamped 1.5x in
+    // details_layout); the configured width stays the LIST width.
+    const float factor = render::textScaleFactor();
+    const int pane = show ? details_layout::paneWidthDip(factor) : 0;
+    return details_layout::partition(app.settings.window.widthDip + pane, show, factor);
 }
 
 placement::Rect activeWindowRect(const AppState& app) noexcept {
@@ -449,7 +452,9 @@ int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) {
 bool moreMenuNamesItem(const AppState& app) noexcept {
     // Single source for band presence (draw/height/hit/UIA): the popup
     // predicate, fed the same validity test the label assembly uses.
-    return popup::menuNamesItem(app.moreMenuOpen, app.selected < app.resultCount);
+    // AB1: the help list names no row, so it carries no naming band.
+    return !app.moreMenuHelp &&
+           popup::menuNamesItem(app.moreMenuOpen, app.selected < app.resultCount);
 }
 
 struct CommandBarBuild {
@@ -656,20 +661,18 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.showMore = true;
     build.view.showFilter =
         !app.moreMenuOpen && !app.text.value().empty() && !showEmptyState;
-    // AA2: the Del cap promises ENTRY deletion, so it shows only with
-    // no text-edit context; while the query/selection is live, Delete
-    // forward-edits text (popup::deleteKeyAction) and the cap stays
-    // hidden rather than promising the wrong verb.
+    // AA2/AB2: Delete forward-edits text under text context and deletes
+    // the entry only from an empty field — the cap now SHOWS in both
+    // states, relabelled to the action it will take ("Delete text" vs
+    // "Delete", popup::deleteCapLabel; semantics unchanged). Hidden in
+    // Apps mode, while the menu is open, and in the empty state. The
+    // label flows into the Z2 signature below and the spoken hints.
     const bool deleteTextContext = popup::fieldHasDeleteTextContext(
         app.text.value(), app.text.hasSelection());
-    build.view.deleteKey =
-        (app.appsMode || showEmptyState || app.moreMenuOpen || deleteTextContext)
-            ? L""
-            : L"Del";
-    build.view.deleteLabel =
-        (app.appsMode || showEmptyState || app.moreMenuOpen || deleteTextContext)
-            ? L""
-            : L" Delete";
+    const std::wstring_view deleteLabel = popup::deleteCapLabel(
+        app.appsMode, app.moreMenuOpen, showEmptyState, deleteTextContext);
+    build.view.deleteKey = deleteLabel.empty() ? L"" : L"Del";
+    build.view.deleteLabel = deleteLabel;
     build.view.pinKey = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
     build.view.pinLabel = (app.appsMode || showEmptyState || app.moreMenuOpen)
                                  ? L""
@@ -708,17 +711,18 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         app.moreMenuOpen, app.appsMode, app.text.hasUndo(), hasUndoSnapshot);
     build.view.undoKey = undoLabel.empty() ? L"" : L"Ctrl+Z";
     build.view.undoLabel = undoLabel;
-    // Z7: Details cap (Ctrl+D) in Clipboard mode while the pane is
-    // closed — the discoverable path from a truncated row to the full
-    // entry. When the pane is open the menu's Toggle details is the
-    // hide affordance (the chord still toggles both ways). Rank-1
-    // yield below; under load the yield wraps the cap to line 2 (AA1)
-    // instead of the old estimate-drop that hid it unwrapped.
+    // Z7/AB7: Details cap (Ctrl+D) in Clipboard mode — "Details" while
+    // the pane is closed, "Close" while it is open (click and chord both
+    // run the shared toggleDetails; kind 9 unchanged, spoken follows
+    // the label). Rank-1 yield below; under load the yield wraps the
+    // cap to line 2 (AA1) instead of the old estimate-drop that hid it
+    // unwrapped.
     const bool showDetailsCap = !app.appsMode && !showEmptyState &&
-                                !app.moreMenuOpen && !detailsShown(app) &&
+                                !app.moreMenuOpen &&
                                 app.selected < app.resultCount;
     build.view.detailsKey = showDetailsCap ? L"Ctrl+D" : L"";
-    build.view.detailsLabel = showDetailsCap ? L" Details" : L"";
+    build.view.detailsLabel =
+        showDetailsCap ? popup::detailsCapLabel(detailsShown(app)) : L"";
     // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
     // is always empty and this hint never appears there.
     const bool ghostOnScreen =
@@ -795,7 +799,7 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         // sentence (W7; the renderer decides measured at draw time).
         const float effectiveW =
             hasStatus ? listW - popup::wrapSafetyMarginDip(factor) : listW;
-        float leading = 16.0f;
+        float leading = popup::commandBarMarginDip(factor);
         if (build.view.showFilter) {
             leading += popup::funnelAdvanceDip(factor) + 22.1f * factor + 8.0f;
         }
@@ -805,55 +809,20 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
                 out[i] = popup::estimatedCapBlockDip(caps[i], factor);
             }
         };
-        // Shift+Enter yields measured, not by status presence — and it is
-        // dropped BEFORE the wrap decision, so build.wrapped reflects the
-        // post-drop caps the renderer will actually draw (the drop itself
-        // must not flip the bar into two lines). Z5 extension: under an
-        // undo-promising status (an ordinary delete/clear-all sentence),
-        // Shift+Enter is also estimate-dropped when the unwrapped
-        // decision would wrap on a left yield — the routine delete
-        // sentence then stays whole on line 1 of the wrapped bar at
-        // 680 DIP (yielded left caps flow to line 2 per AA1, which
-        // takes precedence over a one-line bar) instead of wrapping
-        // with Shift+Enter anchored on line 1. Tradeoff (explicit): the
-        // Shift+Enter CAP is absent on undo-promising status bars (the
-        // chord still works; the cap returns with the next status).
-        if (!build.view.shiftEnterKey.empty() && hasStatus) {
-            std::array<float, popup::kMaxBarCaps> leftW{};
-            std::array<float, popup::kMaxBarCaps> rightW{};
-            estimatedWidths(leftSpan, leftW);
-            const std::span<const popup::BarCapText> rightSpan0(rightCaps.data(),
-                                                                rightCount);
-            estimatedWidths(rightSpan0, rightW);
-            std::size_t shiftIdx = rightCount;
-            for (std::size_t i = 0; i < rightCount; ++i) {
-                if (rightCaps[i].key == L"Shift+Enter") shiftIdx = i;
-            }
-            const popup::BarLayoutDecision single = popup::decideBarLayout(
-                effectiveW, false, leading, leftSpan,
-                std::span<const float>(leftW.data(), leftCount), rightSpan0,
-                std::span<const float>(rightW.data(), rightCount),
-                popup::estimatedStatusWidthDip(app.statusText, factor),
-                popup::estimatedStatusFloorDip(app.statusText, factor), true);
-            const bool undoPromising = popup::statusPromisesUndo(app.statusText);
-            if (shiftIdx < single.rightCount &&
-                (!single.rightShown[shiftIdx] ||
-                 (undoPromising && single.leftCapYielded))) {
-                build.view.shiftEnterKey = L"";
-                build.view.shiftEnterLabel = L"";
-                rebuildRightCaps();
-            }
-        }
+        // AB6: NO estimate-drop for Shift+Enter either (the old drop
+        // removed it before the wrap decision under an undo-promising
+        // status, contradicting the AA1 wrap principle on the right
+        // side). It now participates in the normal flow: anchored on
+        // line 1 when wrapped, yielding unwrapped only per the shared
+        // decideBarLayout order, and hidden only when even that cannot
+        // hold it (the painter's measured Z2 verdict governs).
         // AA1: NO estimate-drop for left caps (the old Z7 Details drop
         // removed the cap before the painter ever saw it, so it vanished
         // unwrapped while Ctrl+D still worked). A left cap that yields
         // now flows through decideBarLayout: the estimator wraps on the
         // yield (wrap-on-yield) and the painter draws it on line 2; when
         // the measured widths actually fit it on line 1, Z2's feedback
-        // redraws one-line with the cap shown. The Shift+Enter drop
-        // above stays: it is a RIGHT-side cap with current yield
-        // behaviour, and dropping it is what lets yielded left caps
-        // wrap instead of the sentence ellipsizing.
+        // redraws one-line with the cap shown.
         const std::span<const popup::BarCapText> rightSpan(rightCaps.data(), rightCount);
         // Z2: bar identity for matching a painter-measured wrap verdict.
         {
@@ -1087,8 +1056,9 @@ void draw(AppState& app) {
     const bool collapsedColdOpen = !app.moreMenuOpen && app.appsMode &&
         app.text.value().empty() &&
         !popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value());
-    const std::wstring_view placeholder = app.moreMenuOpen ? L"Filter actions..."
-        : collapsedColdOpen ? L"Search apps... \u00B7 Tab: clipboard"
+    const std::wstring_view placeholder = app.moreMenuOpen
+        ? (app.moreMenuHelp ? L"Filter help..." : L"Filter actions...")
+        : collapsedColdOpen ? L"Search apps... \u00B7 Tab: clipboard \u00B7 Ctrl+K: help"
         : app.appsMode ? L"Search apps..." : L"Search clipboard...";
     // Leading glyph: mode glyph normally; the Fluent hamburger while the
     // menu is open (the Actions pill already names the context).
@@ -1113,7 +1083,7 @@ void draw(AppState& app) {
         // also close the menu, switch mode, and clear the query). A single
         // Actions pill names the context instead; the text area above
         // already shows the filter being edited.
-        view.search.activeModeLabel = L"Actions";
+        view.search.activeModeLabel = app.moreMenuHelp ? L"Help" : L"Actions";
         view.search.inactiveModeLabel = L"";
         view.search.modeKey = L"";
         view.search.activeModeIndex = 0;
@@ -1628,6 +1598,14 @@ void scheduleAppsFolderRebuild(AppState& app) {
 
 void refreshMoreMenu(AppState& app) {
     if (!app.moreMenuOpen) return;
+    if (app.moreMenuHelp) {
+        // AB1: the help list (chord explanations), filtered like actions.
+        app.moreCount = popup::filterHelpItems(app.moreFilter.value(), app.moreItems);
+        if (app.moreSelected >= app.moreCount) {
+            app.moreSelected = app.moreCount > 0 ? app.moreCount - 1 : 0;
+        }
+        return;
+    }
     app.moreCount = popup::filterMoreActions(app.appsMode, moreTargetIsPackaged(app),
                                              app.selected < app.resultCount,
                                              app.moreFilter.value(), app.moreItems);
@@ -1667,8 +1645,10 @@ void refreshMoreMenu(AppState& app) {
     }
 }
 
-void openMoreMenu(AppState& app) {
+// AB1: `help` opens the chord-explanation list in the same menu surface.
+void openMoreMenu(AppState& app, bool help = false) {
     app.moreMenuOpen = true;
+    app.moreMenuHelp = help;
     // AA7.6: programmatic reset — assign (no undo push), so a later
     // Ctrl+Z cannot resurrect a filter the user never typed this
     // session. (User edits like Esc-clear-search keep clear().)
@@ -2279,6 +2259,21 @@ bool scrollSelectionIntoViewIfOffscreen(AppState& app) {
     app.scrollOffset = popup::ensureSelectionVisible(
         app.selected, app.scrollOffset, visible, app.resultCount);
     app.hoveredRow = -1;
+    // AB5: say what just happened (the first Enter only scrolled) — one
+    // confirmation sentence through the shared setStatus/Z1 funnel,
+    // naming the selection like the offscreen cap label does.
+    const std::wstring_view name = [&]() -> std::wstring_view {
+        if (app.selected >= app.resultCount) return {};
+        if (app.appsMode) {
+            const index::App* found = app::appAtResult(app, app.selected);
+            return found != nullptr ? std::wstring_view(found->name) : std::wstring_view{};
+        }
+        if (app.clipboard != nullptr && app.selected < app.results.size()) {
+            return app.clipboard->PreviewAt(app.results[app.selected].index);
+        }
+        return {};
+    }();
+    setStatus(app, status::scrolledToEntry(name, app.appsMode));
     return true;
 }
 
@@ -3598,8 +3593,10 @@ private:
             app_.text.value().empty() &&
             !popup::listVisible(app_.settings.window.compact, app_.appsMode,
                                 app_.text.value());
-        return app_.moreMenuOpen ? std::wstring_view(L"Filter actions...")
-            : collapsedColdOpen ? std::wstring_view(L"Search apps... \u00B7 Tab: clipboard")
+        return app_.moreMenuOpen
+                   ? (app_.moreMenuHelp ? std::wstring_view(L"Filter help...")
+                                        : std::wstring_view(L"Filter actions..."))
+            : collapsedColdOpen ? std::wstring_view(L"Search apps... \u00B7 Tab: clipboard \u00B7 Ctrl+K: help")
             : app_.appsMode ? std::wstring_view(L"Search apps...")
                             : std::wstring_view(L"Search clipboard...");
     }
@@ -4076,7 +4073,9 @@ void deleteSelected(AppState& app) {
     }
     const std::size_t index = app.results[app.selected].index;
     // Form the sentence before removing: the preview view dies with the entry.
-    const std::wstring sentence = status::deletedEntry(app.clipboard->PreviewAt(index));
+    // AB4: the tail follows the next-undo truth table at producer time.
+    const std::wstring sentence =
+        status::deletedEntry(app.clipboard->PreviewAt(index), app.text.hasUndo());
     if (app.clipboard->Remove(index)) {
         markHistoryChanged(app);
         setStatus(app, sentence);
@@ -4134,7 +4133,7 @@ void clearUnpinnedWithSentence(AppState& app) {
     disarmClearAll(app);
     if (app.clipboard->ClearUnpinned()) {
         markHistoryChanged(app);
-        setStatus(app, status::clearedUnpinned(unpinned));
+        setStatus(app, status::clearedUnpinned(unpinned, app.text.hasUndo()));
     } else {
         // Refused only when there is nothing unpinned to remove
         // (empty history, or every entry pinned).
@@ -4154,6 +4153,7 @@ void closeMoreMenu(AppState& app, bool notifyFocus = true,
     // (uia-search-menu.md §6).
     notifyMenuClosed(app);
     app.moreMenuOpen = false;
+    app.moreMenuHelp = false;
     app.moreCount = 0;
     if (app.popup != nullptr) draw(app); // mutate -> draw -> notify
     notifyStructureChanged(app);
@@ -4170,6 +4170,17 @@ void closeMoreMenu(AppState& app, bool notifyFocus = true,
 
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
     closeMoreMenu(app, /*notifyFocus=*/true, /*suppressStatusClear=*/true);
+    // AB1: Help reopens the menu as the chord-explanation list (safe in
+    // demo too — presentation only); a help entry just closes the menu.
+    if (action == popup::MoreAction::Help) {
+        openMoreMenu(app, /*help=*/true);
+        return;
+    }
+    if (action == popup::MoreAction::HelpText) {
+        clearStatus(app);
+        onContentChanged(app);
+        return;
+    }
     if (app.demoMode) {
         clearStatus(app); // menu-context sentences never survive close
         onContentChanged(app);
@@ -4256,6 +4267,9 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
     case popup::MoreAction::DeleteItem:
         deleteSelected(app);
         break;
+    case popup::MoreAction::Help:
+    case popup::MoreAction::HelpText:
+        break; // handled above (reopen help / close), unreachable here
     }
 }
 
@@ -4617,9 +4631,21 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         moveSelectionWithSlide(app, 1);
         break;
     case VK_PRIOR:
+        // AB7: Ctrl+PageUp/PageDown scrolls the details pane while it is
+        // open (plain Page keys still page the list; the clamped Y5 bound).
+        if (ctrl && detailsShown(app)) {
+            app.detailsScrollDip = popup::detailsKeyboardScrollDip(
+                app.detailsScrollDip, app.detailsMaxScrollDip, -1);
+            break;
+        }
         moveSelectionWithSlide(app, -static_cast<int>(app::visibleRowCount(app)));
         break;
     case VK_NEXT:
+        if (ctrl && detailsShown(app)) {
+            app.detailsScrollDip = popup::detailsKeyboardScrollDip(
+                app.detailsScrollDip, app.detailsMaxScrollDip, 1);
+            break;
+        }
         moveSelectionWithSlide(app, static_cast<int>(app::visibleRowCount(app)));
         break;
     default:

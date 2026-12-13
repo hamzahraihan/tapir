@@ -427,6 +427,27 @@ TEST_CASE("the failure text token is distinct from accent yet corrected") {
                            "failure text on readable surface");
 }
 
+TEST_CASE("AB9a custom accent at the failure red still yields a distinct failure token") {
+    // Accent ≈ DC3232 (the failure red itself): the degenerate guard must
+    // not collapse failureText back onto the accent when a distinct,
+    // contrast-passing red-shifted candidate exists (custom themes carry
+    // no dual-extreme guarantee, but distinctness at >= 4.6 on the solid
+    // grounds is by construction where a candidate clears).
+    Settings::Theme theme;
+    theme.background = rgb(0x2b, 0x2b, 0x2b);
+    theme.foreground = rgb(0xcd, 0xd6, 0xf4);
+    theme.accent = rgb(0xdc, 0x32, 0x32);
+    theme.muted = rgb(0xa6, 0xad, 0xc8);
+    theme.surface = rgb(0x31, 0x32, 0x44);
+    theme.selection = rgb(0xcb, 0xa6, 0xf7);
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+    CHECK(palette.failureText != palette.accent);
+    checkCorrectedReadable(palette.failureText, palette.background,
+                           "failure text on DC3232-accent background");
+    checkCorrectedReadable(palette.failureText, palette.surface,
+                           "failure text on DC3232-accent surface");
+}
+
 TEST_CASE("AA7.2 repair sweep: distinct failureText clears 4.6 on every preset at every opacity") {
     // T1: all shipped presets x {0.75, 0.85, 0.95, 0.99, 1.0} — the
     // failure token must be distinct from accent AND clear corrected

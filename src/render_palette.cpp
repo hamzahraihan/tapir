@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace tapir::render {
@@ -335,24 +336,40 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         // surfaces (extremes included below 1.0), so the Z3 4.6:1
         // guarantee covers it everywhere the accent is covered. The
         // walk toward the foreground only engages where the shifted
-        // preference itself fails; it never lands back on the accent
-        // unless the accent already is that red shift.
+        // preference itself fails.
+        // AB9a: degenerate hues (a custom accent already ≈ the failure
+        // red) must not collapse failureText back onto the accent when
+        // a distinct candidate clears the floor: try progressively
+        // stronger red shifts (0.55, 0.80, pure red), each corrected the
+        // same way, and take the first that is distinct from the accent
+        // AND clears 4.6:1 on every accent surface. Only when no
+        // candidate clears does the corrected accent stand (documented
+        // for custom themes; builtin presets and HC are unaffected in
+        // practice — the sweep stays green).
         {
             constexpr Rgb kFailureRed{0xdc, 0x32, 0x32};
-            const Rgb failurePreference = blend(palette.accent, kFailureRed, 0.55);
-            palette.failureText = correctedTextColor(
-                palette.foreground,
-                std::span<const Rgb>(accentSurfaces.data(), accentCount),
-                failurePreference);
-            if (palette.failureText == palette.accent) {
-                // Degenerate hues (accent already the shifted red):
-                // keep the distinct preference when it reads, else the
-                // corrected accent rather than a failing color.
-                if (passesTextContrast(failurePreference,
-                                       std::span<const Rgb>(accentSurfaces.data(),
-                                                            accentCount),
+            const auto surfaces =
+                std::span<const Rgb>(accentSurfaces.data(), accentCount);
+            const auto distinctFailure = [&](double accentWeight) -> std::optional<Rgb> {
+                const Rgb preference = blend(palette.accent, kFailureRed, accentWeight);
+                const Rgb candidate = correctedTextColor(
+                    palette.foreground, surfaces, preference);
+                if (candidate != palette.accent &&
+                    passesTextContrast(candidate, surfaces,
                                        kCorrectedTextContrastRatio)) {
-                    palette.failureText = failurePreference;
+                    return candidate;
+                }
+                return std::nullopt;
+            };
+            palette.failureText = correctedTextColor(
+                palette.foreground, surfaces,
+                blend(palette.accent, kFailureRed, 0.55));
+            if (palette.failureText == palette.accent) {
+                for (const double weight : {0.55, 0.80, 0.0}) {
+                    if (const auto candidate = distinctFailure(weight)) {
+                        palette.failureText = *candidate;
+                        break;
+                    }
                 }
             }
         }
