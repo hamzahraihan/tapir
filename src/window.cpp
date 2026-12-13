@@ -138,7 +138,7 @@ void notifySelectionEvent(AppState& app, Node kind, std::size_t index) noexcept;
 // AccessibleNode is declared below; declaration here for the early calls.
 void notifyStatusChanged(AppState& app) noexcept;
 
-void notifyAccessibleSelection(AppState& app) noexcept {
+void notifyAccessibleSelection(AppState& app, bool keyboardDriven = false) noexcept {
     if (app.moreMenuOpen) {
         if (app.moreSelected < app.moreCount) {
             notifySelectionEvent(app, Node::MenuItem, app.moreSelected);
@@ -146,8 +146,14 @@ void notifyAccessibleSelection(AppState& app) noexcept {
         return;
     }
     const std::size_t visible = app::visibleRowCount(app);
+    // AC9a: keyboard-driven moves announce even offscreen (the row name
+    // carries the "(offscreen)" marker via announcedRowName); wheel-view
+    // scrolls and re-ranks stay gated on the row being in the viewport,
+    // so view churn never raises selection announcements.
     if (app.selected >= app.resultCount ||
-        !popup::selectionAnnounceable(app.selected, app.scrollOffset, visible)) {
+        !popup::selectionAnnouncementAllowed(
+            keyboardDriven,
+            popup::selectionAnnounceable(app.selected, app.scrollOffset, visible))) {
         return;
     }
     notifySelectionEvent(app, Node::Row, app.selected);
@@ -270,16 +276,14 @@ bool detailsShown(const AppState& app) noexcept {
     return !app.appsMode && app.detailsOpen && app.selected < app.resultCount;
 }
 
-// Y7.3: the entry the details pane shows. Normally the selected entry
-// (even when wheel-scrolled offscreen, by design); while the selection
-// is offscreen and the mouse hovers a visible row, the pane follows the
-// inspected (hovered) row — the outlined hover row and the pane entry
-// are then the same entry, without stealing the selection (spec 4.5).
+// Y7.3/AC8: the entry the details pane shows. Normally the selected entry
+// (even when wheel-scrolled offscreen, by design); while the mouse hovers
+// a visible row, the pane previews the inspected (hovered) row — hover is
+// inspect-only and never moves the selection (spec 4.5), so the outlined
+// hover row and the pane entry agree while Del/Pin/caps keep targeting
+// the keyboard selection.
 int detailsDisplayIndex(const AppState& app) noexcept {
-    if (app.hoveredRow >= 0 && app.selected < app.resultCount &&
-        popup::selectionOffscreen(app.selected, app.scrollOffset,
-                                  app::visibleRowCount(app),
-                                  app.resultCount)) {
+    if (app.hoveredRow >= 0 && !app.moreMenuOpen) {
         const std::size_t absoluteHover =
             app.scrollOffset + static_cast<std::size_t>(app.hoveredRow);
         const int hoverIndex =
@@ -380,8 +384,12 @@ SectionPlan planSections(const AppState& app) {
     const std::size_t visible = std::min(app::visibleRowCount(app), kMaxResults);
 
     if (!app.appsMode) {
-        // Clipboard rows are newest first, so this group really is recency.
-        plan.sections[plan.count++] = {L"Recent", 0, visible};
+        // AC7: only the empty query is recency-ordered ("Recent"). A
+        // filtered list is in fuzzy-score order, so it carries no
+        // section header rather than a false recency label.
+        const std::wstring_view label =
+            popup::clipboardSectionLabel(app.text.value().empty());
+        if (!label.empty()) plan.sections[plan.count++] = {label, 0, visible};
         return plan;
     }
     if (!app.text.value().empty()) {
@@ -476,6 +484,11 @@ struct CommandBarBuild {
     // first bar draw. True for absent caps (their keys are empty, so
     // the hint builder skips them regardless).
     bool leftShownByField[6] = {true, true, true, true, true, true};
+    // AC6: the stabilized line-2 field order (yield-rank order from the
+    // same decision), so spoken line-2 caps follow the drawn line-2
+    // order instead of builder order.
+    std::size_t leftLine2Fields[6]{};
+    std::size_t leftLine2Count = 0;
     bool rightShownByField[3] = {true, true, true};
     bool decisionValid = false;
 };
@@ -643,13 +656,19 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.primaryKey =
         showEmptyState ? L"Esc"
                             : ((app.moreMenuOpen && app.moreCount == 0) ? L"" : L"Enter");
+    // AC2: in the help state the highlighted entry is an explanation,
+    // not an action — activation only closes the menu, so the primary
+    // cap says so (`Enter Close`, primary/Enter kind) instead of
+    // impersonating the highlighted text as if Enter would perform it.
     build.view.primaryLabel =
         showEmptyState
             ? (app.text.value().empty() ? L" Close" : L" Clear search")
             : (app.moreMenuOpen
-                   ? (app.moreCount > 0 && app.moreSelected < app.moreCount
-                          ? std::wstring_view(app.moreItems[app.moreSelected].label)
-                          : std::wstring_view{})
+                   ? (app.moreMenuHelp && app.moreCount > 0
+                          ? std::wstring_view(L" Close")
+                          : (app.moreCount > 0 && app.moreSelected < app.moreCount
+                                 ? std::wstring_view(app.moreItems[app.moreSelected].label)
+                                 : std::wstring_view{}))
                    : (selectionOffscreen
                           ? std::wstring_view(build.offscreenLabel)
                           : (app.appsMode ? L" Open" : L" Paste")));
@@ -661,16 +680,18 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.showMore = true;
     build.view.showFilter =
         !app.moreMenuOpen && !app.text.value().empty() && !showEmptyState;
-    // AA2/AB2: Delete forward-edits text under text context and deletes
-    // the entry only from an empty field — the cap now SHOWS in both
-    // states, relabelled to the action it will take ("Delete text" vs
-    // "Delete", popup::deleteCapLabel; semantics unchanged). Hidden in
-    // Apps mode, while the menu is open, and in the empty state. The
-    // label flows into the Z2 signature below and the spoken hints.
-    const bool deleteTextContext = popup::fieldHasDeleteTextContext(
-        app.text.value(), app.text.hasSelection());
+    // AA2/AB2/AC1: Delete forward-edits text and deletes the entry only
+    // from an empty field — the cap relabels to the action it will take
+    // ("Delete text" vs "Delete", popup::deleteCapLabel; AA2 keyboard
+    // semantics unchanged, label only). AC1: at the caret end with a
+    // collapsed selection forward-delete would no-op, so the cap hides.
+    // Also hidden in Apps mode, while the menu is open, and in the empty
+    // state. The caret/selection state flows in here, and the label
+    // flows into the Z2 signature below (finding AC1) and the spoken
+    // hints; the cap-3 click branches on this same label for parity.
     const std::wstring_view deleteLabel = popup::deleteCapLabel(
-        app.appsMode, app.moreMenuOpen, showEmptyState, deleteTextContext);
+        app.appsMode, app.moreMenuOpen, showEmptyState, app.text.value(),
+        app.text.caret(), app.text.hasSelection());
     build.view.deleteKey = deleteLabel.empty() ? L"" : L"Del";
     build.view.deleteLabel = deleteLabel;
     build.view.pinKey = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
@@ -892,9 +913,17 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
                 std::span<const float>(rightW.data(), rightCount),
                 hasStatus ? popup::estimatedStatusWidthDip(app.statusText, factor) : 0.0f,
                 hasStatus ? popup::estimatedStatusFloorDip(app.statusText, factor) : 0.0f,
-                hasStatus);
+                hasStatus, popup::commandBarMarginDip(factor));
             for (std::size_t i = 0; i < decision.leftCount; ++i) {
                 build.leftShownByField[leftField[i]] = decision.leftShown[i];
+            }
+            // AC6: carry the decision's stabilized line-2 order (span
+            // indices -> builder fields) for the spoken hints.
+            build.leftLine2Count = 0;
+            for (std::size_t i = 0; i < decision.line2Count && build.leftLine2Count < 6;
+                 ++i) {
+                build.leftLine2Fields[build.leftLine2Count++] =
+                    leftField[decision.line2Order[i]];
             }
             for (std::size_t i = 0; i < decision.rightCount; ++i) {
                 build.rightShownByField[rightField[i]] = decision.rightShown[i];
@@ -957,19 +986,43 @@ std::wstring barHintText(const AppState& app) {
         if (drawn >= 0) return drawn > 0;
         return !build.decisionValid || build.rightShownByField[field];
     };
+    const auto addField = [&](std::size_t field) {
+        switch (field) {
+        case 0: add(bar.deleteKey, bar.deleteLabel); break;
+        case 1: add(bar.pinKey, bar.pinLabel); break;
+        case 2: add(bar.undoKey, bar.undoLabel); break;
+        case 3: add(bar.completeKey, bar.completeLabel); break;
+        case 4: add(bar.confirmKey, bar.confirmLabel); break;
+        default: add(bar.detailsKey, bar.detailsLabel); break;
+        }
+    };
     const auto addLeftLine = [&](int line) {
-        if (leftLine(0) == line) add(bar.deleteKey, bar.deleteLabel);
-        if (leftLine(1) == line) add(bar.pinKey, bar.pinLabel);
-        if (leftLine(2) == line) add(bar.undoKey, bar.undoLabel);
-        if (leftLine(3) == line) add(bar.completeKey, bar.completeLabel);
-        if (leftLine(4) == line) add(bar.confirmKey, bar.confirmLabel);
-        if (leftLine(5) == line) add(bar.detailsKey, bar.detailsLabel);
+        for (std::size_t field = 0; field < 6; ++field) {
+            if (leftLine(field) == line) addField(field);
+        }
     };
     addLeftLine(1);
     if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel);
     if (rightShown(1)) add(bar.shiftEnterKey, bar.shiftEnterLabel);
     if (bar.showMore && rightShown(2)) add(bar.moreKey, bar.moreLabel);
-    addLeftLine(2);
+    // AC6: line-2 caps speak in the drawn (yield-rank) order; any field
+    // the painter put on line 2 that the estimated order did not foresee
+    // (one-frame transient) follows in builder order, never dropped.
+    {
+        bool added[6]{};
+        const auto tryAdd = [&](std::size_t field) {
+            if (!added[field] && leftLine(field) == 2) {
+                addField(field);
+                added[field] = true;
+            }
+        };
+        if (build.decisionValid) {
+            for (std::size_t i = 0; i < build.leftLine2Count; ++i) {
+                tryAdd(build.leftLine2Fields[i]);
+            }
+        }
+        for (std::size_t field = 0; field < 6; ++field) tryAdd(field);
+    }
     return out;
 }
 
@@ -1486,7 +1539,8 @@ void moveSelectionWithSlide(AppState& app, int delta) {
     app::moveSelection(app, delta);
     const int after = popup::slideVisibleRow(app.selected, app.scrollOffset);
     if (app.scrollOffset != beforeScroll) notifyStructureChanged(app);
-    if (app.selected != beforeSelected) notifyAccessibleSelection(app);
+    // AC9a: keyboard-driven — announce even if the row ends offscreen.
+    if (app.selected != beforeSelected) notifyAccessibleSelection(app, true);
     // Sliding needs both endpoints on screen; an offscreen endpoint (after
     // a wheel scroll) would underflow the row math — skip the slide.
     if (before >= 0 && after >= 0) {
@@ -2243,13 +2297,15 @@ void activateSelected(AppState& app, bool copyOnly) {
     openSelected(app);
 }
 
-// AA4: keyboard Enter (and the primary bar cap, which runs the same
+// AA4/AC3: keyboard Enter (and the primary bar cap, which runs the same
 // handler) on a wheel-scrolled-offscreen selection scrolls it into
 // view WITHOUT activating; the next Enter (now visible) activates.
-// Returns true when it scrolled. Mouse row clicks and UIA Invoke
-// bypass this on purpose: the row clicked is visible by construction,
-// and selectResult already scrolls before Invoke activates.
-bool scrollSelectionIntoViewIfOffscreen(AppState& app) {
+// Returns true when it scrolled. Mouse row clicks stay direct (the row
+// clicked is visible by construction); UIA Invoke and MSAA DoDefault go
+// through this same funnel (AC3) — first Invoke scrolls + confirms,
+// second activates. `copyOnly` names the copy verb in the confirmation
+// sentence for the Shift+Enter/Copy paths (AC11 B(e)).
+bool scrollSelectionIntoViewIfOffscreen(AppState& app, bool copyOnly = false) {
     if (app.moreMenuOpen || app.resultCount == 0) return false;
     const std::size_t visible = app::visibleRowCount(app);
     if (!popup::enterShouldScrollSelectionIntoView(app.selected, app.scrollOffset,
@@ -2273,7 +2329,7 @@ bool scrollSelectionIntoViewIfOffscreen(AppState& app) {
         }
         return {};
     }();
-    setStatus(app, status::scrolledToEntry(name, app.appsMode));
+    setStatus(app, status::scrolledToEntry(name, app.appsMode, copyOnly));
     return true;
 }
 
@@ -2383,6 +2439,26 @@ void selectResult(AppState& app, std::size_t resultIndex) {
     app.hoveredRow = -1;
     draw(app);
     notifyAccessibleSelection(app);
+}
+
+// AC3: UIA Invoke / MSAA DoDefault on a row share keyboard Enter's
+// scroll-first rule. The AT target becomes the selection WITHOUT the
+// scroll selectResult would silently do; the funnel then scrolls it
+// into view + confirms on the first Invoke (no activation), and the
+// second Invoke (now visible) activates — exactly like Enter. A visible
+// target activates directly, like a mouse click on it.
+void invokeRowFromAt(AppState& app, std::size_t resultIndex) {
+    if (resultIndex >= app.resultCount) return;
+    app.selected = resultIndex;
+    app.hoveredRow = -1;
+    if (scrollSelectionIntoViewIfOffscreen(app, /*copyOnly=*/false)) {
+        draw(app);
+        notifyAccessibleSelection(app);
+        return;
+    }
+    draw(app);
+    notifyAccessibleSelection(app);
+    activateSelected(app, false);
 }
 
 HRESULT setBstr(BSTR* out, std::wstring_view text) {
@@ -3322,8 +3398,7 @@ public:
     HRESULT STDMETHODCALLTYPE Invoke() override {
         switch (kind_) {
         case Node::Row:
-            selectResult(app_, index_);
-            activateSelected(app_, false);
+            invokeRowFromAt(app_, index_);
             return S_OK;
         case Node::MenuItem:
             invokeMenuItem();
@@ -3351,7 +3426,10 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE AddToSelection() override {
-        // Single selection: adding is the same as selecting.
+        // AC11 A-minor: single selection — adding IS selecting (the
+        // previous no-op returned S_OK without selecting anything, a lie
+        // to the caller). Route through the same selectSelf as Select.
+        selectSelf();
         return S_OK;
     }
 
@@ -3624,12 +3702,24 @@ private:
         case Node::Root:
             return std::wstring(kAppName);
         case Node::Search:
-            // The Edit name must never carry the query text (Edit spec).
-            return app_.appsMode ? L"Search apps" : L"Search clipboard";
+            // The Edit name must never carry the query text (Edit spec),
+            // and it follows the current surface (AC9b): the filter names
+            // while the More menu is open (help variant in the help list).
+            return std::wstring(popup::searchNodeName(app_.moreMenuOpen,
+                                                      app_.moreMenuHelp, app_.appsMode));
         case Node::Results:
             return app_.appsMode ? L"Search results" : L"Clipboard history";
-        case Node::Row:
-            return std::wstring(rowName());
+        case Node::Row: {
+            // AC9a: the selected row, when wheel-scrolled offscreen,
+            // announces with the "(offscreen)" marker the primary cap
+            // label carries — one marker in every surface.
+            const bool selectedOffscreen =
+                index_ == app_.selected &&
+                popup::selectionOffscreen(app_.selected, app_.scrollOffset,
+                                          app::visibleRowCount(app_),
+                                          app_.resultCount);
+            return popup::announcedRowName(rowName(), selectedOffscreen);
+        }
         case Node::Menu: {
             std::wstring_view itemName;
             if (moreMenuNamesItem(app_)) {
@@ -3728,8 +3818,7 @@ private:
     HRESULT doDefaultAction() {
         switch (kind_) {
         case Node::Row:
-            selectResult(app_, index_);
-            activateSelected(app_, false);
+            invokeRowFromAt(app_, index_);
             return S_OK;
         case Node::MenuItem:
             invokeMenuItem();
@@ -4603,7 +4692,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         // AA4: first Enter on an offscreen selection only scrolls it
         // into view (dispatchEditing redraws); the second activates.
         if (action != popup::EnterAction::None &&
-            scrollSelectionIntoViewIfOffscreen(app)) {
+            scrollSelectionIntoViewIfOffscreen(app, action == popup::EnterAction::CopyOnly)) {
             break;
         }
         switch (action) {
@@ -4722,17 +4811,23 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
             openMoreMenu(app);
         }
         break;
-    case 3:
-        // AA2: the cap is hidden under text context, but a stale rect
-        // must still not delete an entry the key would now edit past.
-        if (popup::fieldHasDeleteTextContext(app.text.value(),
-                                             app.text.hasSelection())) {
+    case 3: {
+        // AA2/AC1: branch on the builder's label for exact click parity —
+        // "Delete text" forward-deletes, "Delete" deletes the entry, and
+        // a hidden cap (caret end, collapsed) makes a stale rect no-op
+        // instead of deleting an entry the key would not touch.
+        const std::wstring_view label = popup::deleteCapLabel(
+            app.appsMode, app.moreMenuOpen, false, app.text.value(),
+            app.text.caret(), app.text.hasSelection());
+        if (label == L" Delete text") {
             app.text.deleteForward();
-        } else {
+            onContentChanged(app);
+        } else if (!label.empty()) {
             deleteSelected(app);
+            onContentChanged(app);
         }
-        onContentChanged(app);
         break;
+    }
     case 4:
         togglePinSelected(app);
         onContentChanged(app);
@@ -4762,7 +4857,7 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         break;
     }
     case 6:
-        if (scrollSelectionIntoViewIfOffscreen(app)) {
+        if (scrollSelectionIntoViewIfOffscreen(app, /*copyOnly=*/true)) {
             onContentChanged(app);
         } else {
             activateSelected(app, true);
@@ -4947,37 +5042,17 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         if (app) {
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
-            // Hover moves the selection (details pane follows); click then
-            // activates. Once the user has wheel-scrolled the selection out
-            // of the viewport, hover only inspects: it moves the hover
-            // highlight/fill, never the selection (click still selects +
-            // activates). Keyboard navigation clears hover (T8).
+            // AC8: hover is inspect-only, in every state — it moves the
+            // hover highlight/fill and the details-pane preview
+            // (detailsDisplayIndex follows the hovered row), NEVER the
+            // selection, so Del/Pin/caps always target the keyboard
+            // selection. Clicking a visible row still selects + activates
+            // (WM_LBUTTONDOWN). Keyboard navigation clears hover (T8).
             // (rowAtPoint −1 here means the pointer is outside the rows or
             // the list is hidden; the menu-open case returned above.)
-            const std::size_t absolute =
-                row >= 0 ? app->scrollOffset + static_cast<std::size_t>(row) : app->selected;
-            const bool selectedVisible =
-                app->selected >= app->scrollOffset &&
-                app->selected - app->scrollOffset < app::visibleRowCount(*app);
-            const bool selectionChanged =
-                row >= 0 && absolute != app->selected && selectedVisible;
-            if (row != app->hoveredRow || selectionChanged) {
-                const std::size_t beforeSelected = app->selected;
+            if (row != app->hoveredRow) {
                 app->hoveredRow = row;
-                if (selectionChanged) {
-                    const bool selWasVisible =
-                        beforeSelected >= app->scrollOffset &&
-                        beforeSelected - app->scrollOffset < app::visibleRowCount(*app);
-                    app->selected = absolute;
-                    draw(*app);
-                    notifyAccessibleSelection(*app);
-                    if (selWasVisible) {
-                        beginSelectionSlide(*app, beforeSelected - app->scrollOffset,
-                                            static_cast<std::size_t>(row));
-                    }
-                } else {
-                    draw(*app);
-                }
+                draw(*app);
             }
         }
         return 0;
@@ -5241,11 +5316,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
             if (app->popup != nullptr) draw(*app);
         } else if (app && app->visible && app->gfx != nullptr) {
-            // Other setting changes (notably Windows text size): the
-            // painter re-reads the factor and recreates formats only when
-            // it actually changed.
+            // Other setting changes (notably Windows text size): mirror
+            // the WM_DPICHANGED path (AC4) — the painter re-reads the
+            // factor, then reposition + resize so bar/row heights settle
+            // at the new factor immediately instead of clipping until
+            // the next content change. refreshSize draws once.
             gfx::applySettings(*app->gfx, app->popup, app->settings);
-            draw(*app);
+            reposition(*app, desiredHeightDip(*app));
+            RECT rect{};
+            if (GetWindowRect(hwnd, &rect)) app->showFinalPos = {rect.left, rect.top};
+            refreshSize(*app);
         }
         return 0;
     case WM_SETFOCUS:

@@ -70,6 +70,24 @@ std::wstring cappedFullText(std::wstring_view text);
 // size alone would silence every selection past page 1).
 bool selectionAnnounceable(std::size_t selected, std::size_t scrollOffset,
                            std::size_t visibleCount) noexcept;
+// AC9a: whether a selection-changed raise may fire. Keyboard-driven
+// moves always announce (even with the row offscreen, where the spoken
+// name carries the "(offscreen)" marker via announcedRowName); every
+// other raise (wheel-view scrolls, re-ranks) stays gated on the row
+// being in the viewport, so view churn never spams announcements.
+bool selectionAnnouncementAllowed(bool keyboardDriven, bool announceable) noexcept;
+// AC9a: the row name as announced for the selected row; appends the
+// "(offscreen)" marker (the same marker the primary cap label carries)
+// when the selected row sits outside the viewport.
+std::wstring announcedRowName(std::wstring_view name, bool selectedOffscreen);
+// AC9b: the Search (Edit) node's name follows the current surface: the
+// filter names while the More menu is open (help variant while the help
+// list shows), else the mode's search name.
+std::wstring_view searchNodeName(bool menuOpen, bool helpOpen, bool appsMode) noexcept;
+// AC7: the clipboard section header label. `Recent` only for the empty
+// query (launch-time order really is recency); a filtered list is in
+// fuzzy-score order, so it carries no header rather than a false one.
+std::wstring_view clipboardSectionLabel(bool queryEmpty) noexcept;
 // Single source for menu naming-band presence: the band is drawn (and the
 // window sized, and hit-testing offset) exactly when the menu is open and
 // has a valid selection to name.
@@ -221,13 +239,19 @@ std::wstring_view undoCapLabel(bool menuOpen, bool appsMode, bool hasTextUndo,
 enum class DeleteKeyAction { TextForwardDelete, DeleteEntry, ClearAllUnpinned };
 bool fieldHasDeleteTextContext(std::wstring_view query,
                                bool hasSelection) noexcept;
-// AB2: the Del cap label names what plain Delete will do NOW (AA2
-// semantics unchanged): " Delete text" under text context, " Delete"
-// for the entry. Empty hides the cap (Apps mode, More menu open, empty
-// state) — the builder shows the cap exactly when this is non-empty, so
-// the label, the spoken hint and the Z2 signature all carry it.
+// AB2/AC1: the Del cap label names what plain Delete will do NOW (AA2
+// keyboard semantics unchanged — label only): " Delete text" only when a
+// forward delete would actually act (a ranged selection, or the caret
+// before the end of the query), " Delete" for the entry from an empty
+// field, and empty (cap hidden) at the caret end with a collapsed
+// selection, where forward-delete would silently no-op. Also empty in
+// Apps mode, while the menu is open, and in the empty state — the builder
+// shows the cap exactly when this is non-empty, so the label, the spoken
+// hint and the Z2 signature all carry it, and the cap-click handler
+// branches on this same label for exact parity.
 std::wstring_view deleteCapLabel(bool appsMode, bool menuOpen, bool emptyState,
-                                 bool hasTextContext) noexcept;
+                                 std::wstring_view query, std::size_t caret,
+                                 bool hasSelection) noexcept;
 // AB7: the Details cap names its toggle from the pane state: " Details"
 // while closed, " Close" while open (kind/click/chord unchanged).
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept;
@@ -320,6 +344,14 @@ struct BarLayoutDecision {
     // estimator wraps on it (wrap-on-yield) so yielded caps reach line 2.
     bool leftCapYielded = false;
     float statusAllocatedDip = 0.0f;
+    // AC6: the yielded left caps in their stabilized line-2 order —
+    // indices into the caller's left-caps span, sorted by yield rank
+    // (then builder order), never by state. A cap kind therefore lands
+    // at the same relative line-2 position in every wrapped state; only
+    // which caps yielded (the yield itself) varies. Line 1 keeps builder
+    // order. Rank-0 caps never yield, so they never appear here.
+    std::array<std::size_t, kMaxBarCaps> line2Order{};
+    std::size_t line2Count = 0;
 };
 BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   float leadingWidthDip,
@@ -328,7 +360,18 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   std::span<const BarCapText> rightCaps,
                                   std::span<const float> rightWidthsDip,
                                   float statusWidthDip, float statusFloorDip,
-                                  bool hasStatus) noexcept;
+                                  bool hasStatus,
+                                  // AC11 B(h): the right reserve (base 16 DIP
+                                  // at factor 1.0) is a REQUIRED argument —
+                                  // there is deliberately no default, so no
+                                  // caller can silently reserve a fixed
+                                  // 16 DIP at a scaled text factor. Every
+                                  // production caller passes the scaled
+                                  // commandBarMarginDip (commandBarWraps in
+                                  // popup_logic.cpp, the bar builder in
+                                  // window.cpp, the painter in render.cpp);
+                                  // the factor-1.0 unit tests pass 16.0f.
+                                  float rightReserveDip) noexcept;
 // Z2: whether a (measured or estimated) decision needs the two-line bar:
 // any left cap yielded off line 1, the primary or the status ellipsizes,
 // or a right cap is hidden. The painter records this verdict from its
@@ -458,6 +501,16 @@ float searchTextColumnDip(float textScale) noexcept;
 float resultTileLeftDip(float textScale) noexcept;
 float resultRowRightInsetDip(float textScale) noexcept;
 float commandBarMarginDip(float textScale) noexcept;
+// AC5: fixed measure boxes and the section-header text indent, scaled by
+// the text factor (bases 120/160/320/300/28 DIP, identical at factor 1.0)
+// so a saturated box can never starve the painter's measure at 1.5x-2x
+// text the way the fixed constants did (pill, keycap, command-cap key and
+// label boxes; the header indent tracks the scaled tile column).
+float pillMeasureBoxDip(float textScale) noexcept;
+float keycapMeasureBoxDip(float textScale) noexcept;
+float commandCapKeyMeasureDip(float textScale) noexcept;
+float commandCapLabelMeasureDip(float textScale) noexcept;
+float headerTextIndentDip(float textScale) noexcept;
 // AB8 footer guard: below 180 DIP of content width the stacked footer's
 // two columns (45/55%) would crush, so they stack instead (see render).
 bool detailsFooterStacksColumns(float contentWidthDip) noexcept;

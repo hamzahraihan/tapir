@@ -31,8 +31,10 @@ struct Entry;
 } // namespace clipboard
 
 inline constexpr std::size_t kMaxResults = 256;
-// AB1: 8 covers the clipboard list + Help (7) and the 8-entry help list.
-inline constexpr std::size_t kMaxMoreActions = 8;
+// AB1/AC10: covers the clipboard list + Help (7) and the 14-entry help
+// list (the original 8 chords plus paging, pane scroll, clear-all,
+// ghost accept, right-click menu and clickable caps).
+inline constexpr std::size_t kMaxMoreActions = 14;
 inline constexpr unsigned int kIndexReadyMessage = WM_APP + 1;
 inline constexpr unsigned int kSettingsChangedMessage = WM_APP + 2;
 inline constexpr unsigned int kStartMenuChangedMessage = WM_APP + 7;

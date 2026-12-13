@@ -307,10 +307,17 @@ void parseTheme(const toml::table& table, Settings& settings, ParseResult& resul
     if (status == Lookup::Valid) {
         // AB9d: an out-of-range opacity clamps silently no more — the
         // diagnostic rides the existing parse-diagnostics log path.
+        // AC11 AB9d residue: an in-range value below the 0.75 legibility
+        // floor is likewise floored at draw time
+        // (render::effectiveBackdropOpacity), so say so once here too.
         if (opacity < 0.0 || opacity > 1.0) {
             result.diagnostics.push_back(
                 {Severity::Warning,
                  "theme.backdrop_opacity: out of range; clamped to [0,1]"});
+        } else if (opacity < 0.75) {
+            result.diagnostics.push_back(
+                {Severity::Warning,
+                 "theme.backdrop_opacity: below 0.75; floored to 0.75"});
         }
         settings.theme.backdropOpacity =
             static_cast<float>(std::clamp(opacity, 0.0, 1.0));

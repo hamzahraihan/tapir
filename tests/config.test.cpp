@@ -140,7 +140,10 @@ encrypt_history = false
 )toml");
 
     REQUIRE(parsed.valid);
-    CHECK(parsed.diagnostics.empty());
+    // AC11 AB9d: opacity 0.5 is in [0,1] but below the 0.75 legibility
+    // floor, so exactly one floored-to-0.75 warning rides along.
+    REQUIRE(parsed.diagnostics.size() == 1);
+    CHECK(parsed.diagnostics[0].severity == Severity::Warning);
     CHECK(parsed.settings.general.version == 1);
     CHECK(parsed.settings.general.hotkey == L"Ctrl+K");
     CHECK(parsed.settings.general.animations == false);
@@ -262,6 +265,20 @@ TEST_CASE("out of range opacity clamps to the unit interval") {
     REQUIRE(low.valid);
     CHECK(high.settings.theme.backdropOpacity == 1.0f);
     CHECK(low.settings.theme.backdropOpacity == 0.0f);
+}
+
+TEST_CASE("in-range opacity below the legibility floor warns as floored (AC11 AB9d)") {
+    const ParseResult parsed = tapir::config::parse("[theme]\nbackdrop_opacity = 0.5\n");
+    REQUIRE(parsed.valid);
+    CHECK(parsed.settings.theme.backdropOpacity == 0.5f);
+    REQUIRE(parsed.diagnostics.size() == 1);
+    CHECK(parsed.diagnostics[0].severity == Severity::Warning);
+    CHECK(parsed.diagnostics[0].message.find("floored to 0.75") != std::string::npos);
+    // At or above the floor: silent, as before.
+    const ParseResult ok = tapir::config::parse("[theme]\nbackdrop_opacity = 0.75\n");
+    CHECK(ok.diagnostics.empty());
+    const ParseResult okHigh = tapir::config::parse("[theme]\nbackdrop_opacity = 0.9\n");
+    CHECK(okHigh.diagnostics.empty());
 }
 
 TEST_CASE("unknown keys and tables warn without changing settings") {

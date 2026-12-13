@@ -78,6 +78,17 @@ void TextBuffer::replace(std::wstring_view text) {
     const auto [first, last] = selection();
     // No-op replacements (empty selection, empty insert) push no step.
     if (first == last && text.empty()) return;
+    // AC11 B(d): replacing a span with its identical current text is a
+    // true no-op — no undo step (an unchanged UIA SetValue, or an
+    // identical Ctrl+V paste, must not leave a phantom undo step that
+    // keeps a stale "(Ctrl+Z to undo)" tail alive). The caret still
+    // collapses to the end of the replaced span, matching a real
+    // replacement's caret placement.
+    if (text == std::wstring_view(text_).substr(first, last - first)) {
+        caret_ = first + text.size();
+        anchor_ = caret_;
+        return;
+    }
     pushUndoState();
     text_.replace(first, last - first, text);
     caret_ = first + text.size();

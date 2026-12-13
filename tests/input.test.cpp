@@ -271,6 +271,32 @@ TEST_CASE("TextBuffer assign clears undo and no-op edits push nothing (Z4)") {
     CHECK(c.value() == L"ab");
 }
 
+TEST_CASE("TextBuffer identical replace is a true no-op for undo (AC11 B(d))") {
+    TextBuffer b;
+    b.assign(L"abc");
+    CHECK_FALSE(b.hasUndo());
+    // Whole-value SetValue shape: select all, replace with the same text.
+    b.selectAll();
+    b.replace(L"abc");
+    CHECK(b.value() == L"abc");
+    CHECK_FALSE(b.hasSelection());
+    CHECK_FALSE(b.hasUndo());
+    CHECK_FALSE(b.undo());
+    // Replacing a ranged selection with its own text also pushes nothing.
+    b.moveHome(false);
+    b.moveRight(true);
+    b.moveRight(true); // select "ab"
+    b.replace(L"ab");
+    CHECK(b.value() == L"abc");
+    CHECK_FALSE(b.hasUndo());
+    // A genuinely different replacement still pushes one step.
+    b.selectAll();
+    b.replace(L"xyz");
+    CHECK(b.hasUndo());
+    CHECK(b.undo());
+    CHECK(b.value() == L"abc");
+}
+
 TEST_CASE("TextBuffer clearUndo drops history but keeps text and caret (AA7.9)") {
     TextBuffer b;
     b.assign(L"hello");

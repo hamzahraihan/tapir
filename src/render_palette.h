@@ -68,8 +68,16 @@ struct PaletteColors {
     // accent's surfaces to the same 4.6:1 floor — so failures differ
     // from confirmations by marker AND hue. Custom accents at the
     // failure red itself try stronger shifts first (AB9a) but carry no
-    // dual-extreme guarantee. In high contrast it is the accent
-    // likewise (system colors leave no hue to shift).
+    // dual-extreme guarantee. AC11 lane decision (nominal @eff0.75):
+    // the hue distance is only NOMINAL for most presets at the 0.75
+    // opacity floor (measured <10 RGB units on 7/10 presets; a custom
+    // accent already at the failure red is ~1 unit away — the stronger-
+    // shift loop in effectivePalette cannot widen it past the contrast
+    // correction, which is why no minimum-distance loop was added).
+    // The ✕ marker and the sentence wording carry the failure
+    // distinction; hue is a supporting cue, never the sole signal. In
+    // high contrast it is the accent likewise (system colors leave no
+    // hue to shift).
     Rgb failureText;
     bool operator==(const PaletteColors&) const = default;
 };

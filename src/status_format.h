@@ -40,8 +40,10 @@ std::wstring deletedEntry(std::wstring_view preview, bool textUndoNext = false);
 std::wstring clearedUnpinned(std::size_t removed, bool textUndoNext = false);
 // AB5: scroll-first Enter confirmation (`Scrolled to '<name>' — Enter
 // again to paste/open`), name truncated at 24 chars like the offscreen
-// label; unnamed when the name is empty.
-std::wstring scrolledToEntry(std::wstring_view name, bool appsMode);
+// label; unnamed when the name is empty. AC11 B(e): the copy-only path
+// (Shift+Enter / Copy cap, which routes through the same scroll-first
+// funnel) names its own verb — `copy` — instead of `paste`.
+std::wstring scrolledToEntry(std::wstring_view name, bool appsMode, bool copyOnly = false);
 
 // The matching undo confirmations (`Restored …`), same truncation and
 // counting as the deletion forms, without the hint. Empty when nothing was

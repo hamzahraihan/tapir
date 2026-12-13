@@ -320,7 +320,7 @@ TEST_CASE("no selection withholds row-dependent actions but keeps context action
 
 TEST_CASE("AB1 help items list the core chords and modes") {
     const auto items = tapir::popup::helpItems();
-    REQUIRE_EQ(items.size(), 8U);
+    REQUIRE_EQ(items.size(), 14U);
     CHECK_EQ(items[0].label, L"Tab — switch Apps / Clipboard");
     CHECK_EQ(items[1].label, L"Enter — open / paste selected");
     CHECK_EQ(items[2].label, L"Shift+Enter — copy only (Clipboard)");
@@ -329,11 +329,19 @@ TEST_CASE("AB1 help items list the core chords and modes") {
     CHECK_EQ(items[5].label, L"Ctrl+D — toggle details pane");
     CHECK_EQ(items[6].label, L"Ctrl+K — actions menu");
     CHECK_EQ(items[7].label, L"Esc — close menu / clear / hide");
+    // AC10: the previously omitted chords/mouse paths, one line each.
+    CHECK_EQ(items[8].label, L"PageUp/PageDown — move by page");
+    CHECK_EQ(items[9].label, L"Ctrl+PageUp/PageDown — scroll details pane");
+    CHECK_EQ(items[10].label, L"Ctrl+Shift+Delete — delete all unpinned");
+    CHECK_EQ(items[11].label, L"Right — accept ghost completion");
+    CHECK_EQ(items[12].label, L"Right-click row — actions menu");
+    CHECK_EQ(items[13].label, L"Click a cap — run its action");
     for (const auto& item : items) CHECK(item.action == MoreAction::HelpText);
-    MoreItem out[8]{};
-    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 8U);
+    MoreItem out[14]{};
+    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 14U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"tab", out), 1U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"ctrl+z", out), 1U);
+    CHECK_EQ(tapir::popup::filterHelpItems(L"page", out), 2U);
 }
 
 TEST_CASE("accessible root description falls back to the empty-state label") {
@@ -407,7 +415,7 @@ TEST_CASE("decideBarLayout yields left caps in rank order before touching the ri
     // Available starts at 208 < 300: Pin yields (rank 1, avail 290, still
     // short), then Del yields (rank 2, avail 382) and the status fits.
     const BarLayoutDecision d =
-        decideBarLayout(680.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true);
+        decideBarLayout(680.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true, 16.0f);
     REQUIRE_EQ(d.leftCount, 3U);
     CHECK_FALSE(d.leftShown[1]); // Pin (rank 1) yielded first
     CHECK_FALSE(d.leftShown[0]); // Del (rank 2) yielded second
@@ -430,7 +438,7 @@ TEST_CASE("decideBarLayout ellipsizes the primary but never hides it or bare-ell
     // available is 400-16-12-16-200 = 156 < floor, so the primary
     // ellipsizes and the status keeps its floor allocation.
     const BarLayoutDecision d =
-        decideBarLayout(400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 200.0f, true);
+        decideBarLayout(400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 200.0f, true, 16.0f);
     CHECK_FALSE(d.leftShown[0]);
     CHECK_FALSE(d.rightShown[1]); // Actions yielded before primary ellipsizes
     CHECK(d.rightShown[0]);       // primary never hidden
@@ -499,7 +507,7 @@ TEST_CASE("decideBarLayout wrapped mode anchors right caps and flows left caps t
     // Wrapped: right anchored (both shown on line 1); left caps flow out
     // in rank order until the status (250) fits beside them.
     const BarLayoutDecision d =
-        decideBarLayout(680.0f, true, 16.0f, left, leftW, right, rightW, 250.0f, 60.0f, true);
+        decideBarLayout(680.0f, true, 16.0f, left, leftW, right, rightW, 250.0f, 60.0f, true, 16.0f);
     CHECK(d.rightShown[0]);
     CHECK(d.rightShown[1]);
     CHECK_FALSE(d.leftShown[1]); // Pin flowed to line 2 first
@@ -1017,7 +1025,7 @@ TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail whole (Y2 wrap-on-yie
     CHECK(floorW < statusW);
     const BarLayoutDecision d = decideBarLayout(
         680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), false, 16.0f, left, leftW,
-        right, rightW, statusW, floorW, true);
+        right, rightW, statusW, floorW, true, 16.0f);
     CHECK_FALSE(d.statusEllipsized);
     CHECK_FALSE(d.primaryEllipsized);
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(statusW));
@@ -1053,7 +1061,7 @@ TEST_CASE("W1 triple state at 680 wraps with the tail protected or Undo on line 
     // tail), or the Undo cap flowed to line 2 where it is still visible.
     const BarLayoutDecision d = decideBarLayout(
         680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), true, 16.0f, left, leftW,
-        right, rightW, statusW, floorW, true);
+        right, rightW, statusW, floorW, true, 16.0f);
     const bool tailProtectedOnLine1 = d.statusAllocatedDip >= floorW;
     const bool undoVisibleOnLine2 = !d.leftShown[2]; // Undo yielded off line 1
     const bool either = tailProtectedOnLine1 || undoVisibleOnLine2;
@@ -1079,7 +1087,7 @@ TEST_CASE("W1/W9 narrow widths never return negative allocations or hide the pri
     // and ellipsizes the primary instead of hiding it.
     const BarLayoutDecision tiny = decideBarLayout(
         120.0f, false, 16.0f, onlyLeft, onlyLeftW, right,
-        std::array<float, 2>{90.0f, 80.0f}, statusW, floorW, true);
+        std::array<float, 2>{90.0f, 80.0f}, statusW, floorW, true, 16.0f);
     CHECK(tiny.statusAllocatedDip >= 0.0f);
     CHECK_EQ(tiny.statusAllocatedDip, doctest::Approx(floorW));
     CHECK(tiny.statusEllipsized);
@@ -1089,7 +1097,7 @@ TEST_CASE("W1/W9 narrow widths never return negative allocations or hide the pri
     // negative allocation.
     const BarLayoutDecision bogus = decideBarLayout(
         200.0f, false, 16.0f, onlyLeft, onlyLeftW, right,
-        std::array<float, 2>{90.0f, 80.0f}, 100.0f, -50.0f, true);
+        std::array<float, 2>{90.0f, 80.0f}, 100.0f, -50.0f, true, 16.0f);
     CHECK(bogus.statusAllocatedDip >= 0.0f);
     CHECK(left.size() == 3U);
 }
@@ -1403,7 +1411,7 @@ TEST_CASE("Z5 ordinary-delete estimate trigger: unwrapped decision yields a left
     const BarLayoutDecision d = decideBarLayout(
         680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), false, 16.0f, left, leftW,
         right, rightW, tapir::popup::estimatedStatusWidthDip(sentence, 1.0f),
-        tapir::popup::estimatedStatusFloorDip(sentence, 1.0f), true);
+        tapir::popup::estimatedStatusFloorDip(sentence, 1.0f), true, 16.0f);
     CHECK(d.leftCapYielded); // builder drops Shift+Enter here; left caps wrap (AA1)
 }
 
@@ -1518,17 +1526,24 @@ TEST_CASE("AA7.8 caret offsets snap to a code-point boundary") {
 }
 
 TEST_CASE("AB2 delete cap label names the text action under text context") {
-    // Entry context: empty field, collapsed caret, Clipboard, menu closed.
-    CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, false), L" Delete");
-    // Text context: same Del key, label says what Delete will do (AA2
-    // semantics unchanged — label only).
-    CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, true), L" Delete text");
+    // AC1 truth table (label only; AA2 keyboard semantics unchanged):
+    // empty query, collapsed caret -> entry Delete.
+    CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, L"", 0, false),
+             L" Delete");
+    // Non-empty query, caret mid-text (forward delete would act).
+    CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, L"abc", 1, false),
+             L" Delete text");
+    // Ranged selection at end of text: forward delete clears it.
+    CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, L"abc", 3, true),
+             L" Delete text");
+    // Caret at end, collapsed: forward delete would no-op -> cap hidden.
+    CHECK(tapir::popup::deleteCapLabel(false, false, false, L"abc", 3, false).empty());
     // Hidden in Apps mode, while the menu is open, and in the empty state.
-    CHECK(tapir::popup::deleteCapLabel(true, false, false, false).empty());
-    CHECK(tapir::popup::deleteCapLabel(true, false, false, true).empty());
-    CHECK(tapir::popup::deleteCapLabel(false, true, false, false).empty());
-    CHECK(tapir::popup::deleteCapLabel(false, true, false, true).empty());
-    CHECK(tapir::popup::deleteCapLabel(false, false, true, false).empty());
+    CHECK(tapir::popup::deleteCapLabel(true, false, false, L"", 0, false).empty());
+    CHECK(tapir::popup::deleteCapLabel(true, false, false, L"abc", 1, false).empty());
+    CHECK(tapir::popup::deleteCapLabel(false, true, false, L"", 0, false).empty());
+    CHECK(tapir::popup::deleteCapLabel(false, true, false, L"abc", 1, true).empty());
+    CHECK(tapir::popup::deleteCapLabel(false, false, true, L"", 0, false).empty());
 }
 
 TEST_CASE("AB3 rank-1 caps yield as a group so Details flows to line 2 with Pin") {
@@ -1544,7 +1559,7 @@ TEST_CASE("AB3 rank-1 caps yield as a group so Details flows to line 2 with Pin"
     // Pin (62) would fit a 380-wide status; the group yield hides both
     // rank-1 caps instead, so neither is orphaned split across lines.
     const BarLayoutDecision d = decideBarLayout(
-        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true);
+        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 16.0f);
     CHECK_FALSE(d.leftShown[1]); // Pin
     CHECK_FALSE(d.leftShown[2]); // Details flows with it
     CHECK(d.leftShown[0]);       // Del (rank 2) stays
@@ -1606,4 +1621,90 @@ TEST_CASE("AB8 pin marker layout uses the scaled right inset") {
     const auto at2 = tapir::popup::pinMarkerLayout(680.0f, 100.0f, 2.0f);
     CHECK_EQ(at2.titleRight, doctest::Approx(680.0f - 32.0f - 32.0f - 8.0f));
     CHECK_EQ(at2.width, doctest::Approx(32.0f));
+}
+
+TEST_CASE("AC5 measure boxes and header indent scale with the text factor") {
+    CHECK_EQ(tapir::popup::pillMeasureBoxDip(1.0f), 120.0f);
+    CHECK_EQ(tapir::popup::pillMeasureBoxDip(1.5f), 180.0f);
+    CHECK_EQ(tapir::popup::pillMeasureBoxDip(2.0f), 240.0f);
+    CHECK_EQ(tapir::popup::keycapMeasureBoxDip(1.0f), 160.0f);
+    CHECK_EQ(tapir::popup::keycapMeasureBoxDip(2.0f), 320.0f);
+    CHECK_EQ(tapir::popup::commandCapKeyMeasureDip(1.0f), 320.0f);
+    CHECK_EQ(tapir::popup::commandCapKeyMeasureDip(2.0f), 640.0f);
+    CHECK_EQ(tapir::popup::commandCapLabelMeasureDip(1.0f), 300.0f);
+    CHECK_EQ(tapir::popup::commandCapLabelMeasureDip(2.0f), 600.0f);
+    CHECK_EQ(tapir::popup::headerTextIndentDip(1.0f), 28.0f);
+    CHECK_EQ(tapir::popup::headerTextIndentDip(2.0f), 56.0f);
+}
+
+TEST_CASE("AC6 wrapped line 2 order is fixed by yield rank across states") {
+    using tapir::popup::BarCapText;
+    // Builder order: Del(rank2), Pin(1), Undo(3), Complete(4), Confirm(0), Details(1).
+    const std::array<BarCapText, 6> left{
+        BarCapText{L"Del", L" Delete", 2},
+        BarCapText{L"Ctrl+P", L" Pin", 1},
+        BarCapText{L"Ctrl+Z", L" Undo", 3},
+        BarCapText{L"Right", L" Complete", 4},
+        BarCapText{L"Ctrl+Shift+Delete", L" Delete all", 0},
+        BarCapText{L"Ctrl+D", L" Details", 1}};
+    const std::array<float, 6> leftW{50.0f, 50.0f, 50.0f, 50.0f, 50.0f, 50.0f};
+    const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
+    const std::array<float, 1> rightW{100.0f};
+    // State A: only the rank-1 group yields (200-wide status).
+    const BarLayoutDecision a = decideBarLayout(
+        680.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
+    REQUIRE_EQ(a.line2Count, 2U);
+    CHECK_EQ(a.line2Order[0], 1U); // Pin
+    CHECK_EQ(a.line2Order[1], 5U); // Details
+    // State B: heavier status yields rank 1, then Del, then Undo.
+    const BarLayoutDecision b = decideBarLayout(
+        680.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
+    REQUIRE_EQ(b.line2Count, 4U);
+    // Rank order, not builder order: Pin, Details, Del, Undo.
+    CHECK_EQ(b.line2Order[0], 1U);
+    CHECK_EQ(b.line2Order[1], 5U);
+    CHECK_EQ(b.line2Order[2], 0U);
+    CHECK_EQ(b.line2Order[3], 2U);
+    // Cross-state stability: Pin still precedes Details on line 2.
+    CHECK(b.leftCapYielded);
+    CHECK(b.leftShown[4]); // Confirm (rank 0) never yields
+    CHECK(b.leftShown[3]); // Complete stays on line 1 in this state
+}
+
+TEST_CASE("AC7 clipboard section label is Recent only for an empty query") {
+    CHECK_EQ(tapir::popup::clipboardSectionLabel(true), L"Recent");
+    CHECK(tapir::popup::clipboardSectionLabel(false).empty());
+}
+
+TEST_CASE("AC9a keyboard selection moves announce even offscreen") {
+    CHECK(tapir::popup::selectionAnnouncementAllowed(true, false));
+    CHECK(tapir::popup::selectionAnnouncementAllowed(true, true));
+    CHECK(tapir::popup::selectionAnnouncementAllowed(false, true));
+    CHECK_FALSE(tapir::popup::selectionAnnouncementAllowed(false, false));
+    CHECK_EQ(tapir::popup::announcedRowName(L"bravo", false), L"bravo");
+    CHECK_EQ(tapir::popup::announcedRowName(L"bravo", true), L"bravo (offscreen)");
+}
+
+TEST_CASE("AC9b search node name follows the current surface") {
+    CHECK_EQ(tapir::popup::searchNodeName(false, false, true), L"Search apps");
+    CHECK_EQ(tapir::popup::searchNodeName(false, false, false), L"Search clipboard");
+    CHECK_EQ(tapir::popup::searchNodeName(true, false, true), L"Filter actions");
+    CHECK_EQ(tapir::popup::searchNodeName(true, true, false), L"Filter help");
+}
+
+TEST_CASE("AC11 B(h) bar right reserve is a caller-scaled margin") {
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 1> left{BarCapText{L"Del", L" Delete", 2}};
+    const std::array<float, 1> leftW{62.0f};
+    const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
+    const std::array<float, 1> rightW{100.0f};
+    // Status 380 fits beside a 16 DIP reserve (680-16-12-16-62-100=474)
+    // but not beside a scaled 64 DIP reserve (426 still fits) — use 160
+    // to cross the yield threshold deterministically.
+    const BarLayoutDecision small = decideBarLayout(
+        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 16.0f);
+    CHECK(small.leftShown[0]);
+    const BarLayoutDecision large = decideBarLayout(
+        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 160.0f);
+    CHECK_FALSE(large.leftShown[0]);
 }

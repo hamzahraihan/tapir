@@ -115,7 +115,7 @@ std::wstring clearedUnpinned(std::size_t removed, bool textUndoNext) {
     return countedSentence(L"Deleted", removed, true, textUndoNext);
 }
 
-std::wstring scrolledToEntry(std::wstring_view name, bool appsMode) {
+std::wstring scrolledToEntry(std::wstring_view name, bool appsMode, bool copyOnly) {
     constexpr std::size_t kMaxNameChars = 24;
     std::wstring text = L"Scrolled to ";
     if (name.empty()) {
@@ -132,7 +132,9 @@ std::wstring scrolledToEntry(std::wstring_view name, bool appsMode) {
         if (truncated) text.push_back(L'\u2026');
         text.push_back(L'\'');
     }
-    text += appsMode ? L" \u2014 Enter again to open" : L" \u2014 Enter again to paste";
+    text += appsMode ? L" \u2014 Enter again to open"
+                     : (copyOnly ? L" \u2014 Enter again to copy"
+                                 : L" \u2014 Enter again to paste");
     return text;
 }
 

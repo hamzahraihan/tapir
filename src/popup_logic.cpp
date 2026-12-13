@@ -66,6 +66,13 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpText, L"Ctrl+D — toggle details pane"},
       {MoreAction::HelpText, L"Ctrl+K — actions menu"},
       {MoreAction::HelpText, L"Esc — close menu / clear / hide"},
+      // AC10: previously omitted chords and mouse paths, one line each.
+      {MoreAction::HelpText, L"PageUp/PageDown — move by page"},
+      {MoreAction::HelpText, L"Ctrl+PageUp/PageDown — scroll details pane"},
+      {MoreAction::HelpText, L"Ctrl+Shift+Delete — delete all unpinned"},
+      {MoreAction::HelpText, L"Right — accept ghost completion"},
+      {MoreAction::HelpText, L"Right-click row — actions menu"},
+      {MoreAction::HelpText, L"Click a cap — run its action"},
   };
   return kHelp;
 }
@@ -126,6 +133,27 @@ int pageClampedIndex(int current, int delta, std::size_t count) noexcept {
 bool selectionAnnounceable(std::size_t selected, std::size_t scrollOffset,
                            std::size_t visibleCount) noexcept {
     return selected >= scrollOffset && selected - scrollOffset < visibleCount;
+}
+
+bool selectionAnnouncementAllowed(bool keyboardDriven, bool announceable) noexcept {
+    return keyboardDriven || announceable;
+}
+
+std::wstring announcedRowName(std::wstring_view name, bool selectedOffscreen) {
+    std::wstring out(name);
+    if (selectedOffscreen) out += L" (offscreen)";
+    return out;
+}
+
+std::wstring_view searchNodeName(bool menuOpen, bool helpOpen, bool appsMode) noexcept {
+    if (menuOpen) return helpOpen ? std::wstring_view(L"Filter help")
+                                  : std::wstring_view(L"Filter actions");
+    return appsMode ? std::wstring_view(L"Search apps")
+                    : std::wstring_view(L"Search clipboard");
+}
+
+std::wstring_view clipboardSectionLabel(bool queryEmpty) noexcept {
+    return queryEmpty ? std::wstring_view(L"Recent") : std::wstring_view{};
 }
 
 bool menuNamesItem(bool menuOpen, bool hasSelection) noexcept {
@@ -408,10 +436,16 @@ bool fieldHasDeleteTextContext(std::wstring_view query,
 }
 
 std::wstring_view deleteCapLabel(bool appsMode, bool menuOpen, bool emptyState,
-                                 bool hasTextContext) noexcept {
+                                 std::wstring_view query, std::size_t caret,
+                                 bool hasSelection) noexcept {
   if (appsMode || menuOpen || emptyState) return {};
-  return hasTextContext ? std::wstring_view(L" Delete text")
-                        : std::wstring_view(L" Delete");
+  // AC1: mirror forward-delete exactly — it acts only on a ranged
+  // selection or with the caret before the end. At the caret end with a
+  // collapsed selection it would no-op, so the cap hides instead of
+  // promising a text delete that does nothing. The empty field is the
+  // entry case (Delete removes the selected entry).
+  if (hasSelection || caret < query.size()) return L" Delete text";
+  return query.empty() ? std::wstring_view(L" Delete") : std::wstring_view{};
 }
 
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept {
@@ -486,8 +520,13 @@ float capWidthAt(std::span<const float> widths, std::size_t i) noexcept {
 } // namespace
 
 float estimatedCapBlockDip(const BarCapText& cap, float textScale) noexcept {
-  // AB9e: the key padding (12) and key/label gap (6) scale with the text
-  // factor like every other term (the painter measures them scaled).
+  // AB9e/AC11 B(h) corrected: the ESTIMATOR scales the key padding (12)
+  // and key/label gap (6) with the text factor. The painter's padding is
+  // FIXED in DIP space (render draw runs at scale 1.0: keyCap adds its
+  // 12 DIP and drawActionBlock its 6 DIP unscaled), so at factor > 1 the
+  // estimate overstates those terms and errs toward wrapping — safe by
+  // construction, because Z2's measured-verdict feedback corrects a
+  // false wrap at draw time.
   const float keyW =
       static_cast<float>(cap.key.size()) * kKeyCharDip * textScale + 12.0f * textScale;
   std::wstring_view label = cap.label;
@@ -602,7 +641,7 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   std::span<const BarCapText> rightCaps,
                                   std::span<const float> rightWidthsDip,
                                   float statusWidthDip, float statusFloorDip,
-                                  bool hasStatus) noexcept {
+                                  bool hasStatus, float rightReserveDip) noexcept {
   // Non-negative guarantee (W9): a bogus caller floor/width can never
   // produce a negative allocation; the tail-aware floor the caller passes
   // is granted whole in the fallback below (primary ellipsizes for it).
@@ -627,7 +666,11 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
       rightExtent += capWidthAt(rightWidthsDip, i);
       ++shownRight;
     }
-    return listWidthDip - 16.0f - 12.0f - leftExtent - rightExtent;
+    // AC11 B(h): the right reserve is the caller's scaled command-bar
+    // margin (base 16 DIP), not a fixed 16 — the painter's right edge
+    // sits at that same scaled margin.
+    return listWidthDip - std::max(0.0f, rightReserveDip) - 12.0f - leftExtent -
+           rightExtent;
   };
 
   // Yield left caps in rank order (Pin, Del, Undo, Complete) until the
@@ -652,6 +695,21 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
   // Y2: record any left-cap yield so the estimator can wrap on it.
   for (std::size_t i = 0; i < decision.leftCount; ++i) {
     if (!decision.leftShown[i]) decision.leftCapYielded = true;
+  }
+  // AC6: stabilized line-2 order — yielded caps sorted by yield rank
+  // (stable in builder order within a rank), independent of state. The
+  // painter and the spoken hints consume this order so a cap kind keeps
+  // the same relative line-2 position in every wrapped state.
+  for (std::size_t i = 0; i < decision.leftCount; ++i) {
+    if (decision.leftShown[i]) continue;
+    const int rank = leftCaps[i].yieldRank;
+    std::size_t pos = decision.line2Count;
+    while (pos > 0 && leftCaps[decision.line2Order[pos - 1]].yieldRank > rank) {
+      decision.line2Order[pos] = decision.line2Order[pos - 1];
+      --pos;
+    }
+    decision.line2Order[pos] = i;
+    ++decision.line2Count;
   }
 
   const float room = available();
@@ -711,7 +769,8 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                       std::span<const float>(rightWidths.data(),
                                              rightCaps.size() < kMaxBarCaps ? rightCaps.size()
                                                                              : kMaxBarCaps),
-                      statusW, floorW, hasStatus);
+                      statusW, floorW, hasStatus,
+                      commandBarMarginDip(textScale));
   // Y2 wrap-on-yield + Z2: the shared needs-wrap verdict (a yielded left
   // cap flows to line 2 when wrapped, so wrap instead of vanishing
   // unwrapped on one line).
@@ -793,11 +852,13 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   constexpr float kMenuCardSidePaddingDip = 32.0f;
   constexpr float kMenuRowInsetDip = 4.0f;
   constexpr float kMenuRowBottomInsetDip = 2.0f;
-  if (rowCount == 0 || rowCount > 8) return -1;
+  if (rowCount == 0) return -1;
   const float menuWidth = listWidthDip - kMenuCardSidePaddingDip;
   const float left = kMenuLeftDip + kMenuRowInsetDip;
   const float right = kMenuLeftDip + menuWidth - kMenuRowInsetDip;
   if (xDip < left || xDip >= right) return -1;
+  // AC10: no fixed row-count cap — the help list (14 entries) hit-tests
+  // by the same geometry as the action lists.
   const float top = searchHeightDip + topGapDip + headerHeightDip + rowPaddingDip;
   for (std::size_t i = 0; i < rowCount; ++i) {
     const float rowTop = top + static_cast<float>(i) * menuRowHeightDip;
@@ -874,6 +935,26 @@ float resultRowRightInsetDip(float textScale) noexcept {
 
 float commandBarMarginDip(float textScale) noexcept {
   return scaledHeightDip(16.0f, textScale);
+}
+
+float pillMeasureBoxDip(float textScale) noexcept {
+  return scaledHeightDip(120.0f, textScale);
+}
+
+float keycapMeasureBoxDip(float textScale) noexcept {
+  return scaledHeightDip(160.0f, textScale);
+}
+
+float commandCapKeyMeasureDip(float textScale) noexcept {
+  return scaledHeightDip(320.0f, textScale);
+}
+
+float commandCapLabelMeasureDip(float textScale) noexcept {
+  return scaledHeightDip(300.0f, textScale);
+}
+
+float headerTextIndentDip(float textScale) noexcept {
+  return scaledHeightDip(28.0f, textScale);
 }
 
 bool detailsFooterStacksColumns(float contentWidthDip) noexcept {

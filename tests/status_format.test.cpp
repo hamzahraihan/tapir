@@ -132,6 +132,11 @@ TEST_CASE("AB5 scroll-first confirmation names the entry and the second Enter") 
     const std::wstring longName(100, L'a');
     CHECK(tapir::status::scrolledToEntry(longName, false) ==
           L"Scrolled to '" + std::wstring(23, L'a') + L"\u2026' \u2014 Enter again to paste");
+    // AC11 B(e): the copy-only path names its own verb, not "paste".
+    CHECK(tapir::status::scrolledToEntry(L"bravo two", false, true) ==
+          L"Scrolled to 'bravo two' \u2014 Enter again to copy");
+    CHECK(tapir::status::scrolledToEntry(L"", false, true) ==
+          L"Scrolled to selection \u2014 Enter again to copy");
 }
 
 TEST_CASE("a restored entry is named by its preview, truncated like the deletion") {
