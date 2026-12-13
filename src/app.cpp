@@ -89,6 +89,11 @@ void app::refreshResults(AppState& app) {
                               app.selected < app.results.size();
     const std::size_t previousEntryIndex =
         hadSelection ? app.results[app.selected].index : 0;
+    // AA5a: a capture-follow re-rank must not move the viewport the
+    // user is reading (their scrollOffset survives; selection identity
+    // follows by key, AA4's scroll-on-Enter + offscreen label carry
+    // the rest).
+    const std::size_t previousScrollOffset = app.scrollOffset;
 
     app.resultCount = 0;
     app.selected = 0;
@@ -101,6 +106,7 @@ void app::refreshResults(AppState& app) {
     }
     app.rankedClipboardRevision = app.clipboardRevision;
     app.resultCount = app.clipboard->Rank(app.rankedFoldedQuery, app.results);
+    const bool followedCapture = app.captureFollowPending;
     if (app.captureFollowPending) {
         // Z6: a capture just mutated entries_ (Push before this rank), so
         // positional identity is wrong — resolve by the pre-Push text key
@@ -134,7 +140,20 @@ void app::refreshResults(AppState& app) {
             std::span<const std::size_t>(entryIndices.data(), rows), true,
             previousEntryIndex);
     }
-    clampSelection(app);
+    if (followedCapture && app.resultCount > 0) {
+        // AA5a (consumed-once clears above already ran): keep the
+        // reading viewport where it was, clamped to the new range —
+        // clampSelection's ensureVisible would scroll the followed
+        // entry into view and destroy the reading position.
+        const std::size_t visible = visibleCount(app);
+        const std::size_t maxOffset =
+            app.resultCount > visible ? app.resultCount - visible : 0;
+        app.scrollOffset =
+            previousScrollOffset < maxOffset ? previousScrollOffset : maxOffset;
+        if (app.selected >= app.resultCount) app.selected = app.resultCount - 1;
+    } else {
+        clampSelection(app);
+    }
 }
 
 std::size_t app::visibleRowCount(const AppState& app) {

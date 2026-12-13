@@ -349,6 +349,61 @@ CtrlZAction ctrlZAction(bool menuOpen, bool appsMode, bool hasTextUndo) noexcept
   return CtrlZAction::UndoDelete;
 }
 
+std::wstring_view undoCapLabel(bool menuOpen, bool appsMode, bool hasTextUndo,
+                               bool hasDeleteSnapshot) noexcept {
+  if (menuOpen || appsMode || !hasDeleteSnapshot) return {};
+  return hasTextUndo ? std::wstring_view(L" Undo text")
+                     : std::wstring_view(L" Undo delete");
+}
+
+bool fieldHasDeleteTextContext(std::wstring_view query,
+                               bool hasSelection) noexcept {
+  return !query.empty() || hasSelection;
+}
+
+DeleteKeyAction deleteKeyAction(bool appsMode, bool menuOpen, bool ctrlShift,
+                                bool hasTextContext) noexcept {
+  if (ctrlShift && !appsMode && !menuOpen) return DeleteKeyAction::ClearAllUnpinned;
+  if (menuOpen || appsMode || hasTextContext)
+    return DeleteKeyAction::TextForwardDelete;
+  return DeleteKeyAction::DeleteEntry;
+}
+
+bool selectionInWindow(std::size_t selected, std::size_t scrollOffset,
+                       std::size_t visibleRows, std::size_t totalRows) noexcept {
+  return resultRowInViewport(selected, scrollOffset, visibleRows) &&
+         selected < totalRows;
+}
+
+bool enterShouldScrollSelectionIntoView(std::size_t selected,
+                                        std::size_t scrollOffset,
+                                        std::size_t visibleRows,
+                                        std::size_t totalRows) noexcept {
+  if (totalRows == 0 || visibleRows == 0) return false;
+  return !selectionInWindow(selected, scrollOffset, visibleRows, totalRows);
+}
+
+bool captureFollowKeyNeedsDerivation(bool alreadyPending, bool hadSelection,
+                                     std::wstring_view selectedKey) noexcept {
+  return !alreadyPending && hadSelection && !selectedKey.empty();
+}
+
+std::size_t snapToCodePointBoundary(std::wstring_view text,
+                                    std::size_t offset) noexcept {
+  if (offset > text.size()) offset = text.size();
+  if (offset == 0 || offset >= text.size()) return offset;
+  const auto isHigh = [](wchar_t ch) noexcept {
+    const auto v = static_cast<std::uint16_t>(ch);
+    return v >= 0xD800 && v <= 0xDBFF;
+  };
+  const auto isLow = [](wchar_t ch) noexcept {
+    const auto v = static_cast<std::uint16_t>(ch);
+    return v >= 0xDC00 && v <= 0xDFFF;
+  };
+  if (isHigh(text[offset - 1]) && isLow(text[offset])) return offset - 1;
+  return offset;
+}
+
 namespace {
 // Per-character estimates (DIP at textScale 1) for the key-cap (11pt),
 // label (11pt) and status (12pt semibold) tiers, taken from DirectWrite

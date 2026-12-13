@@ -656,8 +656,20 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.showMore = true;
     build.view.showFilter =
         !app.moreMenuOpen && !app.text.value().empty() && !showEmptyState;
-    build.view.deleteKey = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L"Del";
-    build.view.deleteLabel = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L" Delete";
+    // AA2: the Del cap promises ENTRY deletion, so it shows only with
+    // no text-edit context; while the query/selection is live, Delete
+    // forward-edits text (popup::deleteKeyAction) and the cap stays
+    // hidden rather than promising the wrong verb.
+    const bool deleteTextContext = popup::fieldHasDeleteTextContext(
+        app.text.value(), app.text.hasSelection());
+    build.view.deleteKey =
+        (app.appsMode || showEmptyState || app.moreMenuOpen || deleteTextContext)
+            ? L""
+            : L"Del";
+    build.view.deleteLabel =
+        (app.appsMode || showEmptyState || app.moreMenuOpen || deleteTextContext)
+            ? L""
+            : L" Delete";
     build.view.pinKey = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
     build.view.pinLabel = (app.appsMode || showEmptyState || app.moreMenuOpen)
                                  ? L""
@@ -680,24 +692,28 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             ? L" Copy"
             : L"";
     // The undo cap shows while a snapshot exists, except while the More
-    // menu is open (the bar there is Esc Close) and except under bar
-    // load: rank-3 yield hides it unwrapped (the Ctrl+Z key still
-    // works) or flows it to line 2 when wrapped. The tail-aware floor
+    // menu is open (the bar there is Esc Close). Under bar load its
+    // rank-3 yield wraps the bar so it flows to line 2 (AA1
+    // wrap-on-yield), never vanishing unwrapped. The tail-aware floor
     // + wrap below protect the sentence's remedy tail.
     // Delete/clear sentences also carry "(Ctrl+Z to undo)" textually.
     const bool hasUndoSnapshot = !app.appsMode && !app.moreMenuOpen &&
                                  app.clipboard != nullptr &&
                                  app.clipboard->HasUndoSnapshot();
-    build.view.undoKey = popup::showUndoHint(hasUndoSnapshot) ? L"Ctrl+Z" : L"";
-    // Z4: the cap names the deletion it restores (Ctrl+Z undoes text
-    // first when the query was edited — see the VK_Z handler).
-    build.view.undoLabel = popup::showUndoHint(hasUndoSnapshot) ? L" Undo delete" : L"";
+    // AA3: the cap names the NEXT undo — "Undo text" while a text step
+    // in the query would be consumed first (precedence unchanged), else
+    // "Undo delete". The label is part of the Z2 bar signature, so a
+    // flip invalidates the measured wrap verdict automatically.
+    const std::wstring_view undoLabel = popup::undoCapLabel(
+        app.moreMenuOpen, app.appsMode, app.text.hasUndo(), hasUndoSnapshot);
+    build.view.undoKey = undoLabel.empty() ? L"" : L"Ctrl+Z";
+    build.view.undoLabel = undoLabel;
     // Z7: Details cap (Ctrl+D) in Clipboard mode while the pane is
     // closed — the discoverable path from a truncated row to the full
     // entry. When the pane is open the menu's Toggle details is the
-    // hide affordance (the chord still toggles both ways). Rank-1 yield
-    // below; additionally estimate-dropped under a status sentence
-    // (like Shift+Enter) so an ordinary delete can stay one line.
+    // hide affordance (the chord still toggles both ways). Rank-1
+    // yield below; under load the yield wraps the cap to line 2 (AA1)
+    // instead of the old estimate-drop that hid it unwrapped.
     const bool showDetailsCap = !app.appsMode && !showEmptyState &&
                                 !app.moreMenuOpen && !detailsShown(app) &&
                                 app.selected < app.resultCount;
@@ -742,8 +758,7 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         // Yield ranks mirror the renderer's precedence chain (decideBarLayout):
         // Pin/Details first, then Del, Undo, Complete; Confirm (rank 0)
         // never yields while armed. Field order: Del, Pin, Undo,
-        // Complete, Confirm, Details (the builder/draw order). Rebuilt
-        // after the Details estimate-drop below.
+        // Complete, Confirm, Details (the builder/draw order).
         const auto rebuildLeftCaps = [&]() {
             leftCount = 0;
             addLeft(build.view.deleteKey, build.view.deleteLabel, 2, 0);
@@ -796,9 +811,11 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         // must not flip the bar into two lines). Z5 extension: under an
         // undo-promising status (an ordinary delete/clear-all sentence),
         // Shift+Enter is also estimate-dropped when the unwrapped
-        // decision would wrap on a left yield — the routine delete bar
-        // then fits one measured line at 680 DIP instead of wrapping with
-        // Shift+Enter anchored on line 1. Tradeoff (explicit): the
+        // decision would wrap on a left yield — the routine delete
+        // sentence then stays whole on line 1 of the wrapped bar at
+        // 680 DIP (yielded left caps flow to line 2 per AA1, which
+        // takes precedence over a one-line bar) instead of wrapping
+        // with Shift+Enter anchored on line 1. Tradeoff (explicit): the
         // Shift+Enter CAP is absent on undo-promising status bars (the
         // chord still works; the cap returns with the next status).
         if (!build.view.shiftEnterKey.empty() && hasStatus) {
@@ -827,35 +844,16 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
                 rebuildRightCaps();
             }
         }
-        // Z5/Z7: like Shift+Enter above, the Details cap is estimate-
-        // dropped BEFORE the wrap decision when a status sentence would
-        // hide it (rank-1 yield) — so an ordinary delete sentence can
-        // keep the bar on one measured line instead of wrapping on the
-        // Details yield. The drop itself never flips the bar to 2 lines.
-        if (!build.view.detailsKey.empty() && hasStatus) {
-            std::array<float, popup::kMaxBarCaps> leftW{};
-            std::array<float, popup::kMaxBarCaps> rightW{};
-            estimatedWidths(leftSpan, leftW);
-            const std::span<const popup::BarCapText> rightSpanNow(rightCaps.data(),
-                                                                  rightCount);
-            estimatedWidths(rightSpanNow, rightW);
-            std::size_t detailsIdx = leftCount;
-            for (std::size_t i = 0; i < leftCount; ++i) {
-                if (leftCaps[i].key == L"Ctrl+D") detailsIdx = i;
-            }
-            const popup::BarLayoutDecision single = popup::decideBarLayout(
-                effectiveW, false, leading, leftSpan,
-                std::span<const float>(leftW.data(), leftCount), rightSpanNow,
-                std::span<const float>(rightW.data(), rightCount),
-                popup::estimatedStatusWidthDip(app.statusText, factor),
-                popup::estimatedStatusFloorDip(app.statusText, factor), true);
-            if (detailsIdx < leftCount && !single.leftShown[detailsIdx]) {
-                build.view.detailsKey = L"";
-                build.view.detailsLabel = L"";
-                rebuildLeftCaps();
-                leftSpan = std::span<const popup::BarCapText>(leftCaps.data(), leftCount);
-            }
-        }
+        // AA1: NO estimate-drop for left caps (the old Z7 Details drop
+        // removed the cap before the painter ever saw it, so it vanished
+        // unwrapped while Ctrl+D still worked). A left cap that yields
+        // now flows through decideBarLayout: the estimator wraps on the
+        // yield (wrap-on-yield) and the painter draws it on line 2; when
+        // the measured widths actually fit it on line 1, Z2's feedback
+        // redraws one-line with the cap shown. The Shift+Enter drop
+        // above stays: it is a RIGHT-side cap with current yield
+        // behaviour, and dropping it is what lets yielded left caps
+        // wrap instead of the sentence ellipsizing.
         const std::span<const popup::BarCapText> rightSpan(rightCaps.data(), rightCount);
         // Z2: bar identity for matching a painter-measured wrap verdict.
         {
@@ -1242,7 +1240,12 @@ void draw(AppState& app) {
             rows[i].title = app.clipboard->PreviewAt(result->index);
             rows[i].kind = entry->kind;
             rows[i].pinned = entry->pinned;
-            timestamps[i] = clipboard::RelativeTime(entry->filetime, nowTicks);
+            // AA7.4: the kind word rides beside the timestamp ("Text ·
+            // just now") so sighted users need not decode the tile
+            // glyph alone; the renderer reserves the whole stamp width
+            // from the title (W2), kind prefix included.
+            timestamps[i] = std::wstring(clipboard::KindLabel(entry->kind)) + L" \u00b7 " +
+                            clipboard::RelativeTime(entry->filetime, nowTicks);
             rows[i].timestampLabel = timestamps[i];
             rows[i].tailEllipsis = entry->kind == clipboard::ClipboardKind::Link ||
                                    entry->kind == clipboard::ClipboardKind::Path;
@@ -1666,7 +1669,10 @@ void refreshMoreMenu(AppState& app) {
 
 void openMoreMenu(AppState& app) {
     app.moreMenuOpen = true;
-    app.moreFilter.clear();
+    // AA7.6: programmatic reset — assign (no undo push), so a later
+    // Ctrl+Z cannot resurrect a filter the user never typed this
+    // session. (User edits like Esc-clear-search keep clear().)
+    app.moreFilter.assign(L"");
     app.moreSelected = 0;
     app.hoveredRow = -1;
     refreshMoreMenu(app);
@@ -2255,6 +2261,25 @@ void activateSelected(AppState& app, bool copyOnly) {
         return;
     }
     openSelected(app);
+}
+
+// AA4: keyboard Enter (and the primary bar cap, which runs the same
+// handler) on a wheel-scrolled-offscreen selection scrolls it into
+// view WITHOUT activating; the next Enter (now visible) activates.
+// Returns true when it scrolled. Mouse row clicks and UIA Invoke
+// bypass this on purpose: the row clicked is visible by construction,
+// and selectResult already scrolls before Invoke activates.
+bool scrollSelectionIntoViewIfOffscreen(AppState& app) {
+    if (app.moreMenuOpen || app.resultCount == 0) return false;
+    const std::size_t visible = app::visibleRowCount(app);
+    if (!popup::enterShouldScrollSelectionIntoView(app.selected, app.scrollOffset,
+                                                   visible, app.resultCount)) {
+        return false;
+    }
+    app.scrollOffset = popup::ensureSelectionVisible(
+        app.selected, app.scrollOffset, visible, app.resultCount);
+    app.hoveredRow = -1;
+    return true;
 }
 
 // Reads the row's visible text without touching the renderer's cached layouts.
@@ -3263,8 +3288,14 @@ public:
         const std::wstring value = val;
         const std::wstring before(app_.moreMenuOpen ? app_.moreFilter.value()
                                                     : app_.text.value());
-        if (app_.moreMenuOpen) app_.moreFilter.assign(value);
-        else app_.text.replace(value);
+        // AA7.10: ValuePattern SetValue replaces the WHOLE value in
+        // both fields. selectAll+replace is the whole-value form of
+        // TextBuffer::replace (one undo step, like typing); the old
+        // menu assign cleared undo while the query replace pushed —
+        // unified on replace for both.
+        input::TextBuffer& buffer = app_.moreMenuOpen ? app_.moreFilter : app_.text;
+        buffer.selectAll();
+        buffer.replace(value);
         const std::wstring after(app_.moreMenuOpen ? app_.moreFilter.value()
                                                    : app_.text.value());
         if (popup::queryChangedByEdit(before, after)) clearStatus(app_);
@@ -3998,6 +4029,9 @@ void toggleDetails(AppState& app) {
     if (app.appsMode || app.clipboard == nullptr) return;
     if (app.selected < app.resultCount) {
         app.detailsOpen = !app.detailsOpen;
+        // AA7.3: a stale failure sentence must not paint over the pane
+        // context change; toggling ends the previous sentence's context.
+        clearStatus(app);
     } else {
         setStatus(app, status::nothingSelected());
     }
@@ -4026,6 +4060,11 @@ void togglePinSelected(AppState& app) {
         // The index is valid and the flag differs, so a refused pin is the
         // pinned-size budget (`History::SetPinned`); an unpin never refuses.
         setStatus(app, status::pinSizeLimitReached());
+    } else {
+        // AA7.3 audit: the pin toggle always sets its own sentence, so
+        // no stale failure can survive it; this unreachable unpin-refusal
+        // still clears rather than leaving the old sentence up.
+        clearStatus(app);
     }
 }
 
@@ -4103,7 +4142,10 @@ void clearUnpinnedWithSentence(AppState& app) {
     }
 }
 
-void closeMoreMenu(AppState& app, bool notifyFocus = true) {
+// AA7.7: executeMoreAction closes for-action with suppressStatusClear
+// so the action's own setStatus is the single status raise.
+void closeMoreMenu(AppState& app, bool notifyFocus = true,
+                   bool suppressStatusClear = false) {
     const bool wasOpen = app.moreMenuOpen;
     if (!wasOpen) return;
     // The MENUPOPUPEND source resolves from the live object (client child 2),
@@ -4120,12 +4162,16 @@ void closeMoreMenu(AppState& app, bool notifyFocus = true) {
     // cap already cleared explicitly): menu-context sentences must not
     // survive the close (executeMoreAction's own actions set theirs
     // after this). clearStatus disarms the clear-all arm as at Esc.
-    clearStatus(app);
+    // AA7.7: the close-for-action path suppresses this clear (and its
+    // raise); the executed action raises the final sentence exactly
+    // once, or toggleDetails/hide clears it exactly once.
+    if (!suppressStatusClear) clearStatus(app);
 }
 
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
-    closeMoreMenu(app);
+    closeMoreMenu(app, /*notifyFocus=*/true, /*suppressStatusClear=*/true);
     if (app.demoMode) {
+        clearStatus(app); // menu-context sentences never survive close
         onContentChanged(app);
         return;
     }
@@ -4415,15 +4461,26 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
     case VK_BACK:
         app.text.backspace();
         break;
-    case VK_DELETE:
-        if (app.appsMode) {
-            app.text.deleteForward();
-        } else if (ctrl && shift) {
+    case VK_DELETE: {
+        // AA2: plain Delete forward-edits text whenever the field has
+        // text context (non-empty query or a selection); the entry is
+        // deleted only from an empty field with a collapsed caret.
+        const bool textContext = popup::fieldHasDeleteTextContext(
+            app.text.value(), app.text.hasSelection());
+        switch (popup::deleteKeyAction(app.appsMode, /*menuOpen=*/false,
+                                       ctrl && shift, textContext)) {
+        case popup::DeleteKeyAction::ClearAllUnpinned:
             clearUnpinnedWithSentence(app);
-        } else {
+            break;
+        case popup::DeleteKeyAction::TextForwardDelete:
+            app.text.deleteForward();
+            break;
+        case popup::DeleteKeyAction::DeleteEntry:
             deleteSelected(app);
+            break;
         }
         break;
+    }
     case VK_LEFT:
         if (ctrl) app.text.moveWordLeft(shift);
         else app.text.moveLeft(shift);
@@ -4527,8 +4584,15 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         switchMode(app, !app.appsMode);
         // dispatchEditing emits NAMECHANGE + FOCUS after draw.
         break;
-    case VK_RETURN:
-        switch (popup::enterAction(app.appsMode, shift)) {
+    case VK_RETURN: {
+        const popup::EnterAction action = popup::enterAction(app.appsMode, shift);
+        // AA4: first Enter on an offscreen selection only scrolls it
+        // into view (dispatchEditing redraws); the second activates.
+        if (action != popup::EnterAction::None &&
+            scrollSelectionIntoViewIfOffscreen(app)) {
+            break;
+        }
+        switch (action) {
         case popup::EnterAction::None:
             // Apps + Shift+Enter: `enterAction` yields None (no elevated
             // launch binding), but the keypress must not look inert.
@@ -4545,6 +4609,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             break;
         }
         break;
+    }
     case VK_UP:
         moveSelectionWithSlide(app, -1);
         break;
@@ -4611,6 +4676,10 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
             } else {
                 hide(app);
             }
+        } else if (scrollSelectionIntoViewIfOffscreen(app)) {
+            // AA4: the primary cap runs Enter's handler, so an
+            // offscreen selection scrolls into view first.
+            onContentChanged(app);
         } else if (app.appsMode) {
             openSelected(app);
         } else {
@@ -4628,18 +4697,50 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         }
         break;
     case 3:
-        deleteSelected(app);
+        // AA2: the cap is hidden under text context, but a stale rect
+        // must still not delete an entry the key would now edit past.
+        if (popup::fieldHasDeleteTextContext(app.text.value(),
+                                             app.text.hasSelection())) {
+            app.text.deleteForward();
+        } else {
+            deleteSelected(app);
+        }
         onContentChanged(app);
         break;
     case 4:
         togglePinSelected(app);
         onContentChanged(app);
         break;
-    case 5:
-        if (undoLastDelete(app)) onContentChanged(app);
+    case 5: {
+        // AA3 repair: the click runs what the label promises, with the
+        // same predicate source as the builder label
+        // (app.text.hasUndo()). Text step pending -> text undo with
+        // exactly the keyboard Ctrl+Z branch's side-effects
+        // (handleEditingRaw TextUndo + dispatchEditing's status clear
+        // on query change + VALUECHANGE notify); else restore-delete.
+        if (app.text.hasUndo()) {
+            const std::wstring before(app.text.value());
+            const std::wstring beforeStatus = app.statusText;
+            app.text.undo();
+            if (popup::queryChangedByEdit(before, app.text.value()) &&
+                app.statusText == beforeStatus) {
+                clearStatus(app);
+            }
+            onContentChanged(app);
+            if (popup::queryChangedByEdit(before, app.text.value())) {
+                notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+            }
+        } else if (undoLastDelete(app)) {
+            onContentChanged(app);
+        }
         break;
+    }
     case 6:
-        activateSelected(app, true);
+        if (scrollSelectionIntoViewIfOffscreen(app)) {
+            onContentChanged(app);
+        } else {
+            activateSelected(app, true);
+        }
         break;
     case 7:
         if (popup::tryAcceptGhost(app.text, app::ghostTitle(app))) {
@@ -5068,24 +5169,36 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_CLIPBOARDUPDATE:
         if (app != nullptr && !app->demoMode && app->clipboard != nullptr) {
-            // Z6: capture the selected entry's stable key (its full text)
-            // BEFORE Push mutates entries_ (insert / move-to-front), so
-            // the re-rank that follows can follow the same entry by key
+            // Z6/AA5b: capture the selected entry's stable key (its full
+            // text) BEFORE Push mutates entries_ (insert / move-to-front),
+            // so the re-rank that follows can follow the same entry by key
             // instead of by a positional index the Push just invalidated.
-            if (!app->appsMode && app->resultCount > 0 &&
-                app->selected < app->resultCount &&
+            // AA5b: derive ONCE — while hidden no re-rank runs between
+            // captures, so results[] indices go stale after the first
+            // Push and a per-capture re-derive would name the WRONG
+            // entry. A pending full-text key stays valid across pushes.
+            const bool hadPendingBefore = app->captureFollowPending;
+            bool derivedNow = false;
+            if (!app->appsMode && !app->captureFollowPending &&
+                app->resultCount > 0 && app->selected < app->resultCount &&
                 app->selected < app->results.size()) {
                 if (const clipboard::Entry* selected =
                         app->clipboard->EntryAt(app->results[app->selected].index)) {
-                    app->captureFollowKey = selected->text;
-                    app->captureFollowPending = !app->captureFollowKey.empty();
+                    if (popup::captureFollowKeyNeedsDerivation(
+                            app->captureFollowPending, true, selected->text)) {
+                        app->captureFollowKey = selected->text;
+                        app->captureFollowPending = true;
+                        derivedNow = true;
+                    }
                 }
             }
             if (clipboard::CaptureUpdate(app->settings.history, *app->clipboard)) {
                 refreshStatusAfterCapture(*app);
                 markHistoryChanged(*app);
                 if (app->visible && !app->appsMode) onContentChanged(*app);
-            } else {
+            } else if (derivedNow || !hadPendingBefore) {
+                // Only a key derived by THIS (failed) update is dropped;
+                // a pre-existing pending key survives a no-op update.
                 app->captureFollowPending = false;
                 app->captureFollowKey.clear();
             }
@@ -5351,6 +5464,10 @@ void show(AppState& app) {
 void hide(AppState& app) {
     if (app.popup == nullptr || !app.visible) return;
     clearStatus(app);
+    // AA7.9: text-undo history does not survive hide/show (the query
+    // text itself is retained in both buffers).
+    app.text.clearUndo();
+    app.moreFilter.clearUndo();
     closeMoreMenu(app);
     stopSelectionTimer(app);
     app.selectionAnimation.reset();

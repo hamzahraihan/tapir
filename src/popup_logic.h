@@ -196,6 +196,42 @@ bool showUndoHint(bool hasSnapshot) noexcept;
 // undoes text here). `hasTextUndo` is the active buffer's hasUndo().
 enum class CtrlZAction { TextUndo, UndoDelete, UnavailableApps, UnavailableMenu };
 CtrlZAction ctrlZAction(bool menuOpen, bool appsMode, bool hasTextUndo) noexcept;
+// AA3: the Ctrl+Z cap label names the NEXT undo step Ctrl+Z will take
+// (precedence unchanged): " Undo text" while the active buffer holds a
+// text-undo step, else " Undo delete" — shown only while a deletion
+// snapshot lives, in Clipboard mode with the menu closed; empty
+// otherwise. `hasTextUndo` is the active buffer's hasUndo().
+std::wstring_view undoCapLabel(bool menuOpen, bool appsMode, bool hasTextUndo,
+                               bool hasDeleteSnapshot) noexcept;
+// AA2: what plain Delete does. Text context (non-empty query or a
+// selection in the active field) always forward-deletes text, in both
+// modes and in the menu filter; only an empty field with a collapsed
+// caret deletes the selected Clipboard entry. Ctrl+Shift+Delete keeps
+// its clear-all meaning in Clipboard mode with the menu closed.
+enum class DeleteKeyAction { TextForwardDelete, DeleteEntry, ClearAllUnpinned };
+bool fieldHasDeleteTextContext(std::wstring_view query,
+                               bool hasSelection) noexcept;
+DeleteKeyAction deleteKeyAction(bool appsMode, bool menuOpen, bool ctrlShift,
+                                bool hasTextContext) noexcept;
+// AA4: the selection sits inside the scrolled viewport
+// [scrollOffset, scrollOffset+visibleRows) (and a list exists).
+bool selectionInWindow(std::size_t selected, std::size_t scrollOffset,
+                       std::size_t visibleRows, std::size_t totalRows) noexcept;
+// AA4: a keyboard Enter / primary-cap activation on an offscreen
+// selection scrolls it into view first instead of activating.
+bool enterShouldScrollSelectionIntoView(std::size_t selected,
+                                        std::size_t scrollOffset,
+                                        std::size_t visibleRows,
+                                        std::size_t totalRows) noexcept;
+// AA5b: derive the capture-follow key only when none is pending — a
+// key from an earlier hidden capture stays valid (full entry text),
+// while results[] indices go stale after the first hidden Push.
+bool captureFollowKeyNeedsDerivation(bool alreadyPending, bool hadSelection,
+                                     std::wstring_view selectedKey) noexcept;
+// AA7.8: clamp `offset` into [0, text.size()] and snap it back off a
+// surrogate-pair split (never between a high and a low surrogate).
+std::size_t snapToCodePointBoundary(std::wstring_view text,
+                                    std::size_t offset) noexcept;
 
 // One command-bar cap block's texts for the wrap estimator below.
 // `yieldRank` mirrors the renderer's measured precedence net: when a

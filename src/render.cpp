@@ -136,7 +136,7 @@ struct Painter::Impl {
     CachedLayout scratchLayout;
     // Mode-pill hit rects from the most recent search-row draw (DIPs);
     // empty while the menu's Actions pill is shown.
-    std::array<popup::ModePillHit, 2> modePills{};
+    std::array<popup::ModePillHit, 3> modePills{}; // 2 pills + Tab chip (AA7.5)
     std::size_t modePillCount = 0;
     float modePillTopDip = 0.0f;
     float modePillHeightDip = 0.0f;
@@ -556,10 +556,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                 lo = mid + 1;
             }
         }
-        firstVisible = lo;
+        // AA7.8: never start mid-surrogate-pair (the binary search is
+        // in code units); snap back to the pair's start.
+        firstVisible = popup::snapToCodePointBoundary(view.text, lo);
     }
     const std::wstring_view visibleText = view.text.substr(firstVisible);
     const auto relX = [&](std::size_t idx) {
+        idx = popup::snapToCodePointBoundary(view.text, idx);
         if (idx <= firstVisible) return textX;
         // Fast path (text fits): the cached prefix measure, as before.
         if (firstVisible == 0) {
@@ -605,8 +608,9 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                              std::max(0.0f, textX + textW - relX(afterStart)), height);
             }
         } else {
-            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), visibleText,
-                         textX, 0.0f, textW, height);
+            // AA7.11: paint the selection wash UNDER the glyphs (the
+            // old order tinted the ink itself); the wash still reads
+            // as the highlight behind the selected text.
             if (first != last) {
                 const float x1 = relX(first);
                 const float x2 = relX(last);
@@ -614,6 +618,8 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                                                      height - 12.0f * scale),
                                          p.selection.Get());
             }
+            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), visibleText,
+                         textX, 0.0f, textW, height);
         }
     }
 
@@ -668,7 +674,14 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
     if (!modeKey.empty()) {
         x += 8.0f * scale;
-        keyCap(p, modeKey, x, (height - capH * scale) * 0.5f, scale);
+        const float tabW = keyCap(p, modeKey, x, (height - capH * scale) * 0.5f, scale);
+        // AA7.5: the Tab chip is a live affordance, not paint: store
+        // its rect as a pill hit for the OTHER mode, so click (and the
+        // hand cursor) switch modes exactly like the inactive pill.
+        if (modePillsShown && p.modePillCount < p.modePills.size()) {
+            p.modePills[p.modePillCount++] = {x / scale, tabW / scale,
+                                              1 - static_cast<int>(view.activeModeIndex)};
+        }
     }
 }
 
@@ -833,9 +846,12 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     // long title overdraws it. On two-line rows it rides the subtitle
     // line and the title is untouched.
     const bool hasStamp = !row.timestampLabel.empty();
+    // AA7.4: the stamp now carries "Kind · time" (longer than the old
+    // bare relative time), so the measure box grows to fit it whole;
+    // the title reserve below consumes the measured stamp width.
     const float stampW =
         hasStamp ? textWidth(p, tapir::util::TextFormatId::label,
-                             row.timestampLabel, 100.0f * scale, subBoxH * scale)
+                             row.timestampLabel, 220.0f * scale, subBoxH * scale)
                  : 0.0f;
     const bool stampOnTitle = hasStamp && row.subtitle.empty();
 
@@ -1277,8 +1293,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     p.drawnBarWrapped = popup::barLayoutNeedsWrap(decision) ? 1 : 0;
 
     // Left-segment hints on line 1 in builder order; caps the decision
-    // yields vanish unwrapped, and flow to line 2 (from the left margin)
-    // when wrapped — they stay visible and clickable (V1/V2). The status
+    // yields flow to line 2 (from the left margin) when wrapped — they
+    // stay visible and clickable (V1/V2, AA1 wrap-on-yield). An
+    // unwrapped first-frame yield is corrected by the window's Z2
+    // measured-verdict redraw before it settles. The status
     // sentence draws after the line-1 caps and clips before the
     // right-hand blocks, so the three never collide at sane widths.
     float left2 = 16.0f * scale;

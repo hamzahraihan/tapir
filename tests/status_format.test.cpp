@@ -80,8 +80,10 @@ TEST_CASE("the launch failure is its own sentence") {
 }
 
 TEST_CASE("a deleted entry is named by its preview on one line, with the undo hint") {
-    // Z5: the preview budget is 6 chars (5 + ellipsis when truncated) so an
-    // ordinary delete sentence fits whole on one bar line at 680 DIP.
+    // The preview budget is 6 chars (5 + ellipsis when truncated) so an
+    // ordinary delete sentence stays whole on line 1 of the wrapped
+    // bar at 680 DIP (AA1 wrap-on-yield takes precedence over a
+    // one-line bar).
     CHECK(deletedEntry(L"curl https://example.com") ==
           L"Deleted \"curl \u2026\" (Ctrl+Z to undo)");
     CHECK(deletedEntry(L"short") == L"Deleted \"short\" (Ctrl+Z to undo)");

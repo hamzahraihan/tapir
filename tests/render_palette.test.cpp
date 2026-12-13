@@ -394,9 +394,9 @@ TEST_CASE("foreground is corrected against the menu-selected ground too") {
     checkCorrectedReadable(palette.foreground, palette.surface, "menu-ground fg on surface");
 }
 
-TEST_CASE("the failure text token tracks the corrected accent") {
-    // Nord-light values: the configured accent fails and is corrected; the
-    // failure token must follow the corrected accent, never a literal.
+TEST_CASE("the failure text token is distinct from accent yet corrected") {
+    // AA7.2: failures draw in a token distinct from the accent (derived
+    // from it, never a literal), still clearing corrected contrast.
     Settings::Theme theme;
     theme.background = rgb(0xec, 0xef, 0xf4);
     theme.foreground = rgb(0x2e, 0x34, 0x40);
@@ -406,11 +406,12 @@ TEST_CASE("the failure text token tracks the corrected accent") {
     theme.selection = rgb(0xd8, 0xde, 0xe9);
     const PaletteColors corrected = effectivePalette(theme, false, highContrastBlack());
     CHECK(corrected.accent != theme.accent);
-    CHECK(corrected.failureText == corrected.accent);
+    CHECK(corrected.failureText != corrected.accent);
     checkCorrectedReadable(corrected.failureText, corrected.background,
                            "failure text on corrected-accent theme");
+    checkCorrectedReadable(corrected.failureText, corrected.surface,
+                           "failure text on corrected surface");
 
-    // Catppuccin-dark shaped theme: accent already clears, token verbatim.
     Settings::Theme readable;
     readable.background = rgb(0x2b, 0x2b, 0x2b);
     readable.foreground = rgb(0xcd, 0xd6, 0xf4);
@@ -419,7 +420,58 @@ TEST_CASE("the failure text token tracks the corrected accent") {
     readable.surface = rgb(0x31, 0x32, 0x44);
     readable.selection = rgb(0xcb, 0xa6, 0xf7);
     const PaletteColors preserved = effectivePalette(readable, false, highContrastBlack());
-    CHECK(preserved.failureText == readable.accent);
+    CHECK(preserved.failureText != preserved.accent);
+    checkCorrectedReadable(preserved.failureText, preserved.background,
+                           "failure text on readable-accent theme");
+    checkCorrectedReadable(preserved.failureText, preserved.surface,
+                           "failure text on readable surface");
+}
+
+TEST_CASE("AA7.2 repair sweep: distinct failureText clears 4.6 on every preset at every opacity") {
+    // T1: all shipped presets x {0.75, 0.85, 0.95, 0.99, 1.0} — the
+    // failure token must be distinct from accent AND clear corrected
+    // contrast on its grounds (solid surfaces plus, below 1.0, the
+    // worst-case black/white backdrop extremes at effective opacity).
+    const Rgb black{0, 0, 0};
+    const Rgb white{255, 255, 255};
+    for (const float configured : {0.75f, 0.85f, 0.95f, 0.99f, 1.0f}) {
+        const double opacity = effectiveBackdropOpacity(configured);
+        const auto overBackdrop = [&](Rgb surface, Rgb backdrop) {
+            return blendOver(surface, backdrop, opacity);
+        };
+        int index = 0;
+        for (const auto& name : tapir::themes::builtinPresetNames()) {
+            for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+                CAPTURE(configured);
+                CAPTURE(index);
+                const auto preset = tapir::themes::builtinPalette(name, mode);
+                REQUIRE(preset.has_value());
+                Settings::Theme theme;
+                theme.background = preset->background;
+                theme.foreground = preset->foreground;
+                theme.accent = preset->accent;
+                theme.muted = preset->muted;
+                theme.surface = preset->surface;
+                theme.selection = preset->selection;
+                theme.backdropOpacity = configured;
+                const PaletteColors palette =
+                    effectivePalette(theme, false, highContrastBlack());
+                CHECK(palette.failureText != palette.accent);
+                const Rgb grounds[] = {
+                    overBackdrop(palette.background, black),
+                    overBackdrop(palette.background, white),
+                    overBackdrop(palette.surface, black),
+                    overBackdrop(palette.surface, white),
+                };
+                for (const Rgb ground : grounds) {
+                    CAPTURE(contrastRatio(palette.failureText, ground));
+                    CHECK(contrastRatio(palette.failureText, ground) >=
+                          kCorrectedTextContrastRatio);
+                }
+                ++index;
+            }
+        }
+    }
 }
 
 TEST_CASE("the failure text token maps to the accent in high contrast") {

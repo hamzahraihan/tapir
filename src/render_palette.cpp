@@ -329,9 +329,33 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
             palette.muted, palette.foreground,
             std::span<const Rgb>(ghostSurfaces.data(), ghostCount));
         palette.statusText = palette.foreground;
-        // Failures draw in the corrected accent: distinct from the
-        // foreground confirmations without hardcoding a red anywhere.
-        palette.failureText = palette.accent;
+        // AA7.2: failures draw in a token DISTINCT from the accent —
+        // the corrected accent shifted toward a failure red, then run
+        // through the same corrected-contrast walk on the same accent
+        // surfaces (extremes included below 1.0), so the Z3 4.6:1
+        // guarantee covers it everywhere the accent is covered. The
+        // walk toward the foreground only engages where the shifted
+        // preference itself fails; it never lands back on the accent
+        // unless the accent already is that red shift.
+        {
+            constexpr Rgb kFailureRed{0xdc, 0x32, 0x32};
+            const Rgb failurePreference = blend(palette.accent, kFailureRed, 0.55);
+            palette.failureText = correctedTextColor(
+                palette.foreground,
+                std::span<const Rgb>(accentSurfaces.data(), accentCount),
+                failurePreference);
+            if (palette.failureText == palette.accent) {
+                // Degenerate hues (accent already the shifted red):
+                // keep the distinct preference when it reads, else the
+                // corrected accent rather than a failing color.
+                if (passesTextContrast(failurePreference,
+                                       std::span<const Rgb>(accentSurfaces.data(),
+                                                            accentCount),
+                                       kCorrectedTextContrastRatio)) {
+                    palette.failureText = failurePreference;
+                }
+            }
+        }
         return palette;
     }
 

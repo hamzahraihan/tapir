@@ -50,6 +50,10 @@ bool TextBuffer::hasUndo() const noexcept {
     return !undoStack_.empty();
 }
 
+void TextBuffer::clearUndo() noexcept {
+    undoStack_.clear();
+}
+
 void TextBuffer::assign(std::wstring_view text) {
     // Programmatic replacement (mode-switch retention, ghost accept):
     // not a user edit, and undo must never cross it into another query.

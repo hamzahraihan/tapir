@@ -421,12 +421,15 @@ std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
   if (days < 30) {
     return std::to_wstring(days) + L"d ago";
   }
-  // Z8.8: months/years past the day band ("400d ago" told the user
-  // nothing; "1y ago" does). Month = 30 days, year = 365 days.
+  // Z8.8/AA7.11: months/years past the day band in plain words ("400d
+  // ago" and the cryptic "1mo ago" told the user nothing). Month = 30
+  // days, year = 365 days.
   if (days < 365) {
-    return std::to_wstring(days / 30) + L"mo ago";
+    const std::uint64_t months = days / 30;
+    return std::to_wstring(months) + (months == 1 ? L" month ago" : L" months ago");
   }
-  return std::to_wstring(days / 365) + L"y ago";
+  const std::uint64_t years = days / 365;
+  return std::to_wstring(years) + (years == 1 ? L" year ago" : L" years ago");
 }
 
 std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
@@ -441,9 +444,13 @@ std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
   SYSTEMTIME when{};
   SYSTEMTIME now{};
   if (!toLocal(filetime, when) || !toLocal(nowFiletime, now)) return {};
-  wchar_t buffer[32];
+  wchar_t buffer[48];
+  // AA7.11: 12-hour clock with AM/PM; the date-prefix shape is unchanged.
+  unsigned hour12 = when.wHour % 12;
+  if (hour12 == 0) hour12 = 12;
+  const wchar_t* meridiem = when.wHour < 12 ? L"AM" : L"PM";
   if (when.wYear == now.wYear && when.wMonth == now.wMonth && when.wDay == now.wDay) {
-    swprintf_s(buffer, L"%02u:%02u", when.wHour, when.wMinute);
+    swprintf_s(buffer, L"%u:%02u %s", hour12, when.wMinute, meridiem);
   } else {
     static constexpr const wchar_t* kMonths[] = {L"Jan", L"Feb", L"Mar", L"Apr",
                                                  L"May", L"Jun", L"Jul", L"Aug",
@@ -451,7 +458,8 @@ std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
     const wchar_t* month = (when.wMonth >= 1 && when.wMonth <= 12)
                                ? kMonths[when.wMonth - 1]
                                : L"???";
-    swprintf_s(buffer, L"%02u %s %02u:%02u", when.wDay, month, when.wHour, when.wMinute);
+    swprintf_s(buffer, L"%u %s %u:%02u %s", when.wDay, month, hour12, when.wMinute,
+               meridiem);
   }
   return buffer;
 }

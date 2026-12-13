@@ -91,11 +91,12 @@ std::wstring countedSentence(const wchar_t* verb, std::size_t count, bool undoHi
 std::wstring deletedEntry(std::wstring_view preview) {
     if (preview.empty()) return L"Deleted clipboard item (Ctrl+Z to undo)";
     // The undo tail is the remedy, so this sentence carries a shrunk
-    // preview budget (Z5: 6 chars — with Shift+Enter/Details
-    // estimate-dropped under this sentence, the resulting 34-char
-    // sentence fits whole on one MEASURED bar line at 680 DIP for an
-    // ordinary delete; the budget was 10 in the first Z5 cut and the
-    // measured bar still overflowed by one cap, hence 6). That budget
+    // preview budget (6 chars — the resulting 34-char sentence stays
+    // whole on line 1 of the wrapped bar at 680 DIP: Shift+Enter, a
+    // right cap, is estimate-dropped under this sentence, and yielded
+    // left caps flow to line 2 per AA1 wrap-on-yield, which takes
+    // precedence over a one-line bar; the budget was 10 in the first
+    // Z5 cut and the bar still overflowed, hence 6). That budget
     // alone does not guarantee the tail under heavier load — the bar
     // decision's floor (first word + remedy tail, see
     // popup::estimatedStatusFloorDip) and the two-line wrap protect it

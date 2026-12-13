@@ -271,6 +271,29 @@ TEST_CASE("TextBuffer assign clears undo and no-op edits push nothing (Z4)") {
     CHECK(c.value() == L"ab");
 }
 
+TEST_CASE("TextBuffer clearUndo drops history but keeps text and caret (AA7.9)") {
+    TextBuffer b;
+    b.assign(L"hello");
+    b.insert(L"!");
+    CHECK(b.hasUndo());
+    b.clearUndo();
+    CHECK_FALSE(b.hasUndo());
+    CHECK_FALSE(b.undo());
+    CHECK(b.value() == L"hello!");
+    CHECK(b.caret() == 6);
+}
+
+TEST_CASE("programmatic assign reset cannot resurrect via undo (AA7.6)") {
+    TextBuffer b;
+    b.insert(L"filter");
+    CHECK(b.hasUndo());
+    b.assign(L""); // the openMoreMenu reset shape
+    CHECK(b.value().empty());
+    CHECK_FALSE(b.hasUndo());
+    CHECK_FALSE(b.undo());
+    CHECK(b.value().empty());
+}
+
 TEST_CASE("extend flag controls anchor on movement") {
     TextBuffer b;
     b.assign(L"abc");

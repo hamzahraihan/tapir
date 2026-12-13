@@ -1350,10 +1350,11 @@ TEST_CASE("Z2 measured bar verdict drives the wrap decision") {
 
 TEST_CASE("Z5 ordinary-delete estimate trigger: unwrapped decision yields a left cap") {
     using tapir::popup::BarCapText;
-    // The builder's Shift+Enter/Details estimate-drops fire on exactly
-    // this trigger (unwrapped decision wraps on a left yield under an
-    // undo-promising sentence), after which the measured draw decides
-    // the final one-line fit. Sentence = the Z5-shortened delete form.
+    // The builder's Shift+Enter (right cap) estimate-drop fires on
+    // exactly this trigger (unwrapped decision wraps on a left yield
+    // under an undo-promising sentence); left caps are never dropped
+    // (AA1) — they wrap to line 2 and the sentence stays whole on
+    // line 1. Sentence = the shortened delete form.
     const std::array<BarCapText, 4> left{
         BarCapText{L"Del", L" Delete", 2}, BarCapText{L"Ctrl+P", L" Pin", 1},
         BarCapText{L"Ctrl+Z", L" Undo delete", 3}, BarCapText{L"Ctrl+D", L" Details", 1}};
@@ -1372,7 +1373,7 @@ TEST_CASE("Z5 ordinary-delete estimate trigger: unwrapped decision yields a left
         680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), false, 16.0f, left, leftW,
         right, rightW, tapir::popup::estimatedStatusWidthDip(sentence, 1.0f),
         tapir::popup::estimatedStatusFloorDip(sentence, 1.0f), true);
-    CHECK(d.leftCapYielded); // builder drops Shift+Enter + Details here (Z5)
+    CHECK(d.leftCapYielded); // builder drops Shift+Enter here; left caps wrap (AA1)
 }
 
 TEST_CASE("Z4 Ctrl+Z precedence: text undo first, then delete undo, else wording") {
@@ -1405,4 +1406,82 @@ TEST_CASE("W3 clear-all confirm cap shows exactly while armed in the bar") {
     // No bar in Apps mode or under the open More menu.
     CHECK_FALSE(tapir::popup::clearAllConfirmCapShown(true, true, false));
     CHECK_FALSE(tapir::popup::clearAllConfirmCapShown(true, false, true));
+}
+
+TEST_CASE("AA2 Delete key: text context edits text, empty field deletes entry") {
+    using tapir::popup::DeleteKeyAction;
+    // Text context (non-empty query or a selection) always edits text,
+    // in both modes and in the menu filter.
+    CHECK(tapir::popup::deleteKeyAction(false, false, false, true) ==
+          DeleteKeyAction::TextForwardDelete);
+    CHECK(tapir::popup::deleteKeyAction(true, false, false, true) ==
+          DeleteKeyAction::TextForwardDelete);
+    CHECK(tapir::popup::deleteKeyAction(false, true, false, true) ==
+          DeleteKeyAction::TextForwardDelete);
+    // Apps mode never deletes an entry.
+    CHECK(tapir::popup::deleteKeyAction(true, false, false, false) ==
+          DeleteKeyAction::TextForwardDelete);
+    // Menu filter always edits its text.
+    CHECK(tapir::popup::deleteKeyAction(false, true, false, false) ==
+          DeleteKeyAction::TextForwardDelete);
+    // Empty query + collapsed caret in Clipboard: the entry goes.
+    CHECK(tapir::popup::deleteKeyAction(false, false, false, false) ==
+          DeleteKeyAction::DeleteEntry);
+    // The Ctrl+Shift+Delete chord keeps its clear-all meaning.
+    CHECK(tapir::popup::deleteKeyAction(false, false, true, false) ==
+          DeleteKeyAction::ClearAllUnpinned);
+    CHECK(tapir::popup::deleteKeyAction(false, false, true, true) ==
+          DeleteKeyAction::ClearAllUnpinned);
+    // Context derivation: query text or a selection is text context.
+    CHECK(tapir::popup::fieldHasDeleteTextContext(L"abc", false));
+    CHECK(tapir::popup::fieldHasDeleteTextContext(L"", true));
+    CHECK_FALSE(tapir::popup::fieldHasDeleteTextContext(L"", false));
+}
+
+TEST_CASE("AA3 undo cap names the NEXT undo step") {
+    // Text step exists: Ctrl+Z will consume it first (precedence unchanged).
+    CHECK_EQ(tapir::popup::undoCapLabel(false, false, true, true), L" Undo text");
+    // No text step: the snapshot is next.
+    CHECK_EQ(tapir::popup::undoCapLabel(false, false, false, true), L" Undo delete");
+    // No snapshot: no cap, whatever the text step state.
+    CHECK(tapir::popup::undoCapLabel(false, false, true, false).empty());
+    CHECK(tapir::popup::undoCapLabel(false, false, false, false).empty());
+    // Hidden in Apps mode and while the menu is open.
+    CHECK(tapir::popup::undoCapLabel(false, true, false, true).empty());
+    CHECK(tapir::popup::undoCapLabel(true, false, true, true).empty());
+}
+
+TEST_CASE("AA4 first Enter on an offscreen selection scrolls instead of activating") {
+    CHECK(tapir::popup::selectionInWindow(1, 0, 3, 10));
+    CHECK_FALSE(tapir::popup::selectionInWindow(5, 0, 3, 10));
+    CHECK(tapir::popup::selectionInWindow(4, 3, 3, 10));
+    CHECK_FALSE(tapir::popup::selectionInWindow(0, 0, 0, 10));
+    CHECK(tapir::popup::enterShouldScrollSelectionIntoView(5, 0, 3, 10));
+    CHECK(tapir::popup::enterShouldScrollSelectionIntoView(0, 3, 3, 10));
+    CHECK_FALSE(tapir::popup::enterShouldScrollSelectionIntoView(1, 0, 3, 10));
+    CHECK_FALSE(tapir::popup::enterShouldScrollSelectionIntoView(0, 0, 3, 0));
+}
+
+TEST_CASE("AA5 capture-follow key is derived once, never re-derived stale") {
+    CHECK(tapir::popup::captureFollowKeyNeedsDerivation(false, true, L"bravo entry"));
+    // A pending key from an earlier (hidden) capture must not be
+    // overwritten from stale results[] indices.
+    CHECK_FALSE(tapir::popup::captureFollowKeyNeedsDerivation(true, true, L"stale"));
+    CHECK_FALSE(tapir::popup::captureFollowKeyNeedsDerivation(false, false, L"bravo"));
+    CHECK_FALSE(tapir::popup::captureFollowKeyNeedsDerivation(false, true, L""));
+}
+
+TEST_CASE("AA7.8 caret offsets snap to a code-point boundary") {
+    const std::wstring text = std::wstring{L"a"} + wchar_t{0xD83D} +
+                              wchar_t{0xDE00} + L"b";
+    CHECK_EQ(tapir::popup::snapToCodePointBoundary(text, 0), 0U);
+    CHECK_EQ(tapir::popup::snapToCodePointBoundary(text, 1), 1U);
+    // Offset 2 sits between the high and low surrogates: snap back.
+    CHECK_EQ(tapir::popup::snapToCodePointBoundary(text, 2), 1U);
+    CHECK_EQ(tapir::popup::snapToCodePointBoundary(text, 3), 3U);
+    CHECK_EQ(tapir::popup::snapToCodePointBoundary(text, 4), 4U);
+    // Past-the-end clamps; a lone high surrogate at the end is a boundary.
+    CHECK_EQ(tapir::popup::snapToCodePointBoundary(text, 99), 4U);
+    const std::wstring lone = std::wstring{L"x"} + wchar_t{0xD83D};
+    CHECK_EQ(tapir::popup::snapToCodePointBoundary(lone, 2), 2U);
 }

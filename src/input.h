@@ -34,6 +34,9 @@ public:
     // switch, ghost accept) and clears the stack instead of pushing.
     bool undo();
     bool hasUndo() const noexcept;
+    // AA7.9: drop the undo history without touching text/caret/anchor
+    // (hide clears the stacks; the query text itself is retained).
+    void clearUndo() noexcept;
 
 private:
     struct State {

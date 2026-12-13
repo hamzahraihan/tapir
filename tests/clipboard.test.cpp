@@ -527,27 +527,28 @@ TEST_CASE("clipboard: relative time labels are stable for known tick deltas") {
   CHECK(RelativeTime(now - 2 * 60 * 60 * tick, now) == L"2h ago");
   CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * tick, now) == L"3d ago");
   CHECK(tapir::clipboard::AbsoluteTime(0, now).empty());
-  // Same instant always formats as local HH:MM (5 chars, colon at [2]),
+  // Same instant formats as local 12-hour time with AM/PM (AA7.11),
   // whatever the machine timezone.
   const std::wstring sameDay = tapir::clipboard::AbsoluteTime(now, now);
-  CHECK_EQ(sameDay.size(), 5U);
-  CHECK_EQ(sameDay[2], L':');
-  // Two days earlier always carries the short date prefix (12 chars:
-  // "DD Mon HH:MM"), whatever the timezone.
+  CHECK(sameDay.size() >= 7U);
+  CHECK(sameDay.find(L':') != std::wstring::npos);
+  const bool sameMeridiem = sameDay.ends_with(L" AM") || sameDay.ends_with(L" PM");
+  CHECK(sameMeridiem);
+  // Two days earlier carries the short date prefix ("D Mon h:MM AM/PM").
   const std::wstring older = tapir::clipboard::AbsoluteTime(now - 2 * 24 * 60 * 60 * tick, now);
-  CHECK_EQ(older.size(), 12U);
-  CHECK_EQ(older[2], L' ');
-  CHECK_EQ(older[6], L' ');
-  CHECK_EQ(older[9], L':');
+  CHECK_GE(older.size(), 13U);
+  CHECK(older.find(L':') != std::wstring::npos);
+  const bool olderMeridiem = older.ends_with(L" AM") || older.ends_with(L" PM");
+  CHECK(olderMeridiem);
   CHECK(RelativeTime(now + tick, now) == L"just now");
   // Z8.8: months/years past the day band instead of "400d ago". (A large
   // `now` base: 400 days of ticks exceeds this test's 1e14 base epoch.)
   constexpr std::uint64_t nowLarge = 1'000'000'000'000'000ull;
   CHECK(RelativeTime(nowLarge - 29 * 24 * 60 * 60 * tick, nowLarge) == L"29d ago");
-  CHECK(RelativeTime(nowLarge - 30 * 24 * 60 * 60 * tick, nowLarge) == L"1mo ago");
-  CHECK(RelativeTime(nowLarge - 95 * 24 * 60 * 60 * tick, nowLarge) == L"3mo ago");
-  CHECK(RelativeTime(nowLarge - 400 * 24 * 60 * 60 * tick, nowLarge) == L"1y ago");
-  CHECK(RelativeTime(nowLarge - 800 * 24 * 60 * 60 * tick, nowLarge) == L"2y ago");
+  CHECK(RelativeTime(nowLarge - 30 * 24 * 60 * 60 * tick, nowLarge) == L"1 month ago");
+  CHECK(RelativeTime(nowLarge - 95 * 24 * 60 * 60 * tick, nowLarge) == L"3 months ago");
+  CHECK(RelativeTime(nowLarge - 400 * 24 * 60 * 60 * tick, nowLarge) == L"1 year ago");
+  CHECK(RelativeTime(nowLarge - 800 * 24 * 60 * 60 * tick, nowLarge) == L"2 years ago");
 }
 
 TEST_CASE("clipboard Z8.9: classification uses raw text, not the flattened preview") {
@@ -605,6 +606,50 @@ TEST_CASE("clipboard Z6: capture-follow by entry-text key across Push+Rank (inte
   // Gone/fallback behaviour.
   CHECK_EQ(selectionFollowingEntryKey(keys, true, L"not present"), 0u);
   CHECK_EQ(selectionFollowingEntryKey(keys, false, keyBravo), 0u);
+}
+
+TEST_CASE("clipboard AA5: hidden multi-capture keeps the first derived key") {
+  // While hidden, refreshResults does not run between captures, so
+  // results[] indices go stale after the first Push. The follow key is
+  // derived ONCE (before the first Push); later captures must not
+  // re-derive it from the stale ranking.
+  History history(Limits(10, 1 << 20));
+  REQUIRE(history.Push(L"alpha entry", 100));
+  REQUIRE(history.Push(L"bravo entry", 200));
+  REQUIRE(history.Push(L"charlie entry", 300));
+  std::array<tapir::fuzzy::Result, 16> results{};
+  REQUIRE_EQ(history.Rank(L"", results), 3u);
+  // Selected = bravo (result position 1) before going hidden.
+  const Entry* bravo = history.EntryAt(results[1].index);
+  REQUIRE(bravo != nullptr);
+  bool pending = false;
+  std::wstring key;
+  const auto maybeDerive = [&](std::wstring_view selectedText) {
+    if (tapir::popup::captureFollowKeyNeedsDerivation(pending, true,
+                                                      selectedText)) {
+      key = std::wstring(selectedText);
+      pending = true;
+    }
+  };
+  maybeDerive(bravo->text);
+  REQUIRE(pending);
+  REQUIRE(history.Push(L"delta entry", 400)); // hidden capture 1 (no rank)
+  // A stale re-derive would read results[1] = the OLD bravo index, which
+  // after the insert names a different entry (simulated here); the
+  // pending guard refuses it, keeping the pre-Push key.
+  maybeDerive(L"charlie entry");
+  REQUIRE(history.Push(L"echo entry", 500)); // hidden capture 2 (no rank)
+  maybeDerive(L"delta entry");
+  CHECK_EQ(key, L"bravo entry");
+  // On show, the consumed-once key lands back on bravo.
+  const std::size_t count = history.Rank(L"", results);
+  std::vector<std::wstring_view> keys;
+  for (std::size_t i = 0; i < count; ++i) {
+    const Entry* e = history.EntryAt(results[i].index);
+    keys.push_back(e != nullptr ? std::wstring_view(e->text) : std::wstring_view{});
+  }
+  // [echo, delta, charlie, bravo, alpha]
+  CHECK_EQ(tapir::popup::selectionFollowingEntryKey(keys, true, key), 3u);
 }
 
 TEST_CASE("clipboard: URLs classify as Link") {
