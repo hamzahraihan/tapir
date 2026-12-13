@@ -22,7 +22,8 @@ enum class ClipboardKind : std::uint8_t { Text, Link, Code, Path, Image };
 // paste; `folded` is the case-folded normalized preview used by the fuzzy
 // scorer. The single-line display preview is derived from `text` on demand
 // (History::PreviewAt) instead of being stored as a third copy of every
-// entry. `kind` is derived from the preview and is not persisted. `filetime`
+// entry. `kind` is derived from the RAW text (Z8.9: the flattened preview
+// destroys line-start code evidence) and is not persisted. `filetime`
 // and `pinned` are the persisted fields from the settled history.dat record
 // format.
 struct Entry {

@@ -18,6 +18,8 @@ using tapir::status::copyFailure;
 using tapir::status::ctrlZUnavailableInMenu;
 using tapir::status::ctrlZUnavailableOnApps;
 using tapir::status::noActionMatchesFilter;
+using tapir::status::noActionsAvailable;
+using tapir::status::undoInvalidatedByCapture;
 using tapir::status::pinUnavailableInMenu;
 using tapir::status::cutText;
 using tapir::status::deleteFailure;
@@ -78,18 +80,21 @@ TEST_CASE("the launch failure is its own sentence") {
 }
 
 TEST_CASE("a deleted entry is named by its preview on one line, with the undo hint") {
+    // Z5: the preview budget is 6 chars (5 + ellipsis when truncated) so an
+    // ordinary delete sentence fits whole on one bar line at 680 DIP.
     CHECK(deletedEntry(L"curl https://example.com") ==
-          L"Deleted \"curl https://example.com\" (Ctrl+Z to undo)");
+          L"Deleted \"curl \u2026\" (Ctrl+Z to undo)");
+    CHECK(deletedEntry(L"short") == L"Deleted \"short\" (Ctrl+Z to undo)");
     CHECK(deletedEntry(L"") == L"Deleted clipboard item (Ctrl+Z to undo)");
 
     const std::wstring longPreview(100, L'a');
     const std::wstring text = deletedEntry(longPreview);
     const std::wstring suffix = L" (Ctrl+Z to undo)";
     // The undo tail must survive bar ellipsization: the preview budget for
-    // undo-hinted sentences is shrunk (24 chars) so sentence + tail stays
+    // undo-hinted sentences is shrunk (6 chars) so sentence + tail stays
     // well inside the line even in the compound (triple) state.
-    CHECK(text.size() == std::wstring(L"Deleted \"").size() + 23 + 1 + 1 + suffix.size());
-    CHECK(text.size() <= 64);
+    CHECK(text.size() == std::wstring(L"Deleted \"").size() + 5 + 1 + 1 + suffix.size());
+    CHECK(text.size() <= 36);
     CHECK(text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0);
     CHECK(text[text.size() - suffix.size() - 1] == L'"');
     CHECK(text[text.size() - suffix.size() - 2] == L'\u2026');
@@ -181,9 +186,13 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
     CHECK(nothingToCut() == L"\u2715 Nothing to cut");
     CHECK(pinUnavailableOnApps() == L"\u2715 Ctrl+P is unavailable in Apps");
     CHECK(pinUnavailableInMenu() == L"\u2715 Ctrl+P is unavailable in menu");
-    CHECK(ctrlZUnavailableOnApps() == L"\u2715 Ctrl+Z is unavailable in Apps");
-    CHECK(ctrlZUnavailableInMenu() == L"\u2715 Ctrl+Z is unavailable in menu");
+    // Z4: the unavailable wording says what Ctrl+Z DOES here (undo text).
+    CHECK(ctrlZUnavailableOnApps() == L"\u2715 Ctrl+Z undoes text here");
+    CHECK(ctrlZUnavailableInMenu() == L"\u2715 Ctrl+Z undoes filter text here");
     CHECK(noActionMatchesFilter() == L"\u2715 No action matches the filter");
+    CHECK(noActionsAvailable() == L"\u2715 No actions available");
+    CHECK(undoInvalidatedByCapture() ==
+          L"New copy \u2014 the deletion can no longer be undone");
 }
 
 TEST_CASE("the clear-all arm sentence is a plain prompt naming the live count") {

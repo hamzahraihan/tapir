@@ -9,6 +9,7 @@
 #include "clipboard.h"
 #include "config.h"
 #include "history_codec.h"
+#include "popup_logic.h"
 
 namespace {
 
@@ -539,6 +540,71 @@ TEST_CASE("clipboard: relative time labels are stable for known tick deltas") {
   CHECK_EQ(older[6], L' ');
   CHECK_EQ(older[9], L':');
   CHECK(RelativeTime(now + tick, now) == L"just now");
+  // Z8.8: months/years past the day band instead of "400d ago". (A large
+  // `now` base: 400 days of ticks exceeds this test's 1e14 base epoch.)
+  constexpr std::uint64_t nowLarge = 1'000'000'000'000'000ull;
+  CHECK(RelativeTime(nowLarge - 29 * 24 * 60 * 60 * tick, nowLarge) == L"29d ago");
+  CHECK(RelativeTime(nowLarge - 30 * 24 * 60 * 60 * tick, nowLarge) == L"1mo ago");
+  CHECK(RelativeTime(nowLarge - 95 * 24 * 60 * 60 * tick, nowLarge) == L"3mo ago");
+  CHECK(RelativeTime(nowLarge - 400 * 24 * 60 * 60 * tick, nowLarge) == L"1y ago");
+  CHECK(RelativeTime(nowLarge - 800 * 24 * 60 * 60 * tick, nowLarge) == L"2y ago");
+}
+
+TEST_CASE("clipboard Z8.9: classification uses raw text, not the flattened preview") {
+  // Line-start keyword evidence survives only in the RAW text: flattening
+  // to the one-line preview buries `def` mid-line with no strong density.
+  const std::wstring raw = L"some prose here\ndef f(x):\n    return x";
+  CHECK(Classify(raw) == ClipboardKind::Code);
+  CHECK(Classify(NormalizePreview(raw)) == ClipboardKind::Text);
+  History history(Limits(10, 1 << 20));
+  REQUIRE(history.Push(raw, 100));
+  REQUIRE(history.EntryAt(0) != nullptr);
+  CHECK(history.EntryAt(0)->kind == ClipboardKind::Code);
+  // Trailing whitespace/newlines must not defeat single-token path evidence.
+  CHECK(Classify(L"src\\main.cpp\n") == ClipboardKind::Path);
+}
+
+TEST_CASE("clipboard Z6: capture-follow by entry-text key across Push+Rank (integration)") {
+  using tapir::popup::selectionFollowingEntryKey;
+  History history(Limits(10, 1 << 20));
+  REQUIRE(history.Push(L"alpha entry", 100));
+  REQUIRE(history.Push(L"bravo entry", 200));
+  REQUIRE(history.Push(L"charlie entry", 300));
+  std::array<tapir::fuzzy::Result, 16> results{};
+  const auto keysOf = [&]() {
+    const std::size_t count = history.Rank(L"", results);
+    std::vector<std::wstring_view> keys;
+    keys.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      const Entry* e = history.EntryAt(results[i].index);
+      keys.push_back(e != nullptr ? std::wstring_view(e->text) : std::wstring_view{});
+    }
+    return keys;
+  };
+  // Entries newest-first: [charlie, bravo, alpha]; bravo selected (pos 1).
+  std::vector<std::wstring_view> keys = keysOf();
+  REQUIRE_EQ(keys.size(), 3u);
+  const std::wstring keyBravo(keys[1]);
+  const std::wstring keyCharlieBefore(keys[0]);
+  // Capture inserts delta at the front: [delta, charlie, bravo, alpha].
+  // Positional follow of index 1 would now land on charlie (the Z6 defect);
+  // the text key lands back on bravo at 2.
+  REQUIRE(history.Push(L"delta entry", 400));
+  keys = keysOf();
+  REQUIRE_EQ(keys.size(), 4u);
+  CHECK_EQ(selectionFollowingEntryKey(keys, true, keyBravo), 2u);
+  CHECK_EQ(selectionFollowingEntryKey(keys, true, keyCharlieBefore), 1u);
+  // Dedupe re-copy of bravo moves it to the front (filetime refreshes, text
+  // key stays stable): [bravo, delta, charlie, alpha].
+  const std::wstring keyDelta(keys[0]);
+  REQUIRE(history.Push(L"bravo entry", 500));
+  keys = keysOf();
+  REQUIRE_EQ(keys.size(), 4u);
+  CHECK_EQ(selectionFollowingEntryKey(keys, true, keyDelta), 1u);
+  CHECK_EQ(selectionFollowingEntryKey(keys, true, keyBravo), 0u);
+  // Gone/fallback behaviour.
+  CHECK_EQ(selectionFollowingEntryKey(keys, true, L"not present"), 0u);
+  CHECK_EQ(selectionFollowingEntryKey(keys, false, keyBravo), 0u);
 }
 
 TEST_CASE("clipboard: URLs classify as Link") {

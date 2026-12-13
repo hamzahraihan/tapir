@@ -11,11 +11,40 @@ inline constexpr double kMinimumTextContrastRatio = 4.5;
 // tint at the configured backdrop opacity (default 0.95, range 0.0–1.0)
 // over the DWM acrylic backdrop, so correcting to exactly 4.5:1 against the
 // solid surfaces could dip below 4.5:1 once composited; correcting to
-// 4.6:1 against the raw surfaces keeps the margin. The guarantee assumes
-// backdrop_opacity at its default (0.95): below that, the composited
-// ground shifts toward the unknown backdrop and no ratio is guaranteed.
-// The high-contrast path keeps the 4.5:1 minimum unchanged.
+// 4.6:1 against the raw surfaces keeps the margin. The high-contrast path
+// keeps the 4.5:1 minimum unchanged.
+//
+// Z3 (critique #15): the dual-extreme 4.6:1 guarantee below holds for
+// the BUILTIN presets at every configured backdrop_opacity below 1.0
+// (verified by test over all presets/tokens/grounds). It is NOT claimed
+// for arbitrary custom theme colors: with surfaces at opposite
+// luminances no single text color can clear 4.6:1 over both extreme
+// blends at once, so custom themes get the same correction procedure
+// but no dual-extreme guarantee. Two mechanisms, chosen because a pure
+// worst-case recompute is impossible at low opacity (at opacity 0 the
+// ground is the unknown backdrop itself: a text color would need
+// luminance >= 0.18 to clear 4.6:1 on black AND <= 0.178 on white —
+// no such color exists):
+//  1. The effective tint opacity is clamped to a legible floor
+//     (kBackdropLegibilityFloorOpacity = 0.75): below ~0.65 even pure
+//     white/black text cannot clear 4.6:1 against BOTH extreme blends
+//     of a dark preset ground (white text needs ground luminance
+//     <= 0.178), while 0.75 clears with margin on every builtin preset.
+//  2. Below opacity 1.0, effectivePalette additionally corrects against
+//     worst-case grounds — each surface blended over a pure-black and a
+//     pure-white backdrop at the effective opacity — so the composited
+//     tint clears 4.6:1 over ANY backdrop under it (builtin presets).
+// At exactly 1.0 the tint is opaque and the solid-surface correction is
+// exact. (Pass-13 oracle: the boundary must be 1.0, not 0.95 — at the
+// 0.95 default, nord-light accent measured 4.38:1 vs bg-over-black.)
 inline constexpr double kCorrectedTextContrastRatio = 4.6;
+
+// Legibility floor for the backdrop tint opacity (see above).
+inline constexpr float kBackdropLegibilityFloorOpacity = 0.75f;
+
+// The tint opacity actually drawn (and corrected against): the
+// configured value clamped into [kBackdropLegibilityFloorOpacity, 1].
+float effectiveBackdropOpacity(float configured) noexcept;
 
 struct PaletteColors {
     Rgb background;
@@ -67,6 +96,9 @@ struct SystemPalette {
 // system palette; `muted` is a contrast-safe derivative, never a faded
 // blend, cleared against both the window color and the button-face
 // surface (the foreground is derived against both surfaces there too).
+// Below 1.0 effective opacity (Z3) the non-HC spans additionally include
+// worst-case backdrop blends and the tint opacity floors at 0.75, keeping
+// the 4.6:1 floor at every configured opacity.
 PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
                                const SystemPalette& system) noexcept;
 

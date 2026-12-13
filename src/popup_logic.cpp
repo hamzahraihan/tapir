@@ -342,6 +342,13 @@ bool showUndoHint(bool hasSnapshot) noexcept {
   return hasSnapshot;
 }
 
+CtrlZAction ctrlZAction(bool menuOpen, bool appsMode, bool hasTextUndo) noexcept {
+  if (hasTextUndo) return CtrlZAction::TextUndo;
+  if (menuOpen) return CtrlZAction::UnavailableMenu;
+  if (appsMode) return CtrlZAction::UnavailableApps;
+  return CtrlZAction::UndoDelete;
+}
+
 namespace {
 // Per-character estimates (DIP at textScale 1) for the key-cap (11pt),
 // label (11pt) and status (12pt semibold) tiers, taken from DirectWrite
@@ -355,10 +362,10 @@ constexpr float kStatusCharDip = 5.82f;
 // wide-initial label chars are worth roughly 10 DIP at factor 1 of
 // underestimate on a full bar, and the band widens with the text factor).
 // Err toward wrapping: a false wrap costs one bar line, a false fit can
-// ellipsize the status sentence away entirely. Sized so the
-// ordinary-delete sentence at 680 DIP (post-yield estimate 669.5 DIP)
-// fits whole on line 1 at factor 1 (the bar still wraps on the yield,
-// Y2, flowing the yielded cap to line 2).
+// ellipsize the status sentence away entirely. Z2's measured verdict
+// feedback corrects a false wrap at draw time, so the estimate may err
+// toward wrapping safely; the ordinary-delete sentence (Z5-shortened)
+// fits whole on line 1 at factor 1 either way (post-yield).
 constexpr float kWrapSafetyMarginBaseDip = 10.0f;
 
 float capWidthAt(std::span<const float> widths, std::size_t i) noexcept {
@@ -587,14 +594,23 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                                              rightCaps.size() < kMaxBarCaps ? rightCaps.size()
                                                                              : kMaxBarCaps),
                       statusW, floorW, hasStatus);
+  // Y2 wrap-on-yield + Z2: the shared needs-wrap verdict (a yielded left
+  // cap flows to line 2 when wrapped, so wrap instead of vanishing
+  // unwrapped on one line).
+  return barLayoutNeedsWrap(decision);
+}
+
+bool barLayoutNeedsWrap(const BarLayoutDecision& decision) noexcept {
   if (decision.primaryEllipsized || decision.statusEllipsized) return true;
-  // Y2 wrap-on-yield: a yielded left cap flows to line 2 when wrapped,
-  // so wrap instead of vanishing unwrapped on one line.
   if (decision.leftCapYielded) return true;
   for (std::size_t i = 0; i < decision.rightCount; ++i) {
     if (!decision.rightShown[i]) return true;
   }
   return false;
+}
+
+bool wrapVerdictMismatch(bool heightWrapped, bool drawnWrapped) noexcept {
+  return heightWrapped != drawnWrapped;
 }
 
 int modePillAt(float xDip, float yDip, float pillTopDip, float pillHeightDip,
@@ -699,6 +715,16 @@ std::size_t selectionFollowingCapture(
   return 0;
 }
 
+std::size_t selectionFollowingEntryKey(
+    std::span<const std::wstring_view> resultKeys, bool hadSelection,
+    std::wstring_view previousKey) noexcept {
+  if (!hadSelection || previousKey.empty()) return 0;
+  for (std::size_t i = 0; i < resultKeys.size(); ++i) {
+    if (resultKeys[i] == previousKey) return i;
+  }
+  return 0;
+}
+
 float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept {
   return std::clamp(wantedDip, 0.0f, std::max(0.0f, maxDip));
 }
@@ -715,6 +741,12 @@ AtPointTarget atPointTarget(const AtPointBands& bands) noexcept {
   // Outside the window on either edge (Y4b): Root, never a row/pane hit.
   if (totalWidthDip <= 0.0f || bands.xDip < 0.0f || bands.yDip < 0.0f ||
       bands.xDip >= totalWidthDip) {
+    return AtPointTarget::Root;
+  }
+  // Z8.4/K4: below the window bottom is outside too (both APIs' Root
+  // entry), never the pane's selected row or a row band. A zero bottom
+  // means the caller supplied no live geometry: unbounded, as before.
+  if (bands.windowHeightDip > 0.0f && bands.yDip >= bands.windowHeightDip) {
     return AtPointTarget::Root;
   }
   if (bands.yDip < bands.searchHeightDip && bands.xDip < bands.listWidthDip) {
@@ -750,12 +782,33 @@ int resultRowAtY(float yDip, std::size_t rowCount,
   return -1;
 }
 
+namespace {
+
+// Z8.6: does section `i` intersect the drawn window? Its rows span
+// [firstRows[i], firstRows[i+1]) (to the end for the last section), so it
+// intersects iff it starts inside the window or contains its first row.
+bool sectionIntersectsWindow(std::span<const std::size_t> firstRows, std::size_t i,
+                             std::size_t scrollOffset, std::size_t visibleCount) noexcept {
+  if (visibleCount == 0 || i >= firstRows.size()) return false;
+  if (firstRows[i] >= scrollOffset + visibleCount) return false;
+  if (i + 1 < firstRows.size() && firstRows[i + 1] <= scrollOffset) return false;
+  return true;
+}
+
+// Rebased header position within the window: a section that starts above
+// the window pins its header at the top (visible row 0).
+std::size_t rebasedHeaderRow(std::size_t firstRow, std::size_t scrollOffset) noexcept {
+  return firstRow >= scrollOffset ? firstRow - scrollOffset : 0;
+}
+
+} // namespace
+
 std::size_t visibleSectionHeaderCount(std::span<const std::size_t> firstRows,
                                       std::size_t scrollOffset,
                                       std::size_t visibleCount) noexcept {
   std::size_t count = 0;
-  for (const std::size_t firstRow : firstRows) {
-    if (firstRow >= scrollOffset && firstRow - scrollOffset < visibleCount) {
+  for (std::size_t i = 0; i < firstRows.size(); ++i) {
+    if (sectionIntersectsWindow(firstRows, i, scrollOffset, visibleCount)) {
       ++count;
     }
   }
@@ -767,10 +820,11 @@ std::size_t visibleSectionHeaderRows(std::span<const std::size_t> firstRows,
                                      std::size_t visibleCount,
                                      std::span<std::size_t> outRebased) noexcept {
   std::size_t written = 0;
-  for (const std::size_t firstRow : firstRows) {
-    if (firstRow >= scrollOffset && firstRow - scrollOffset < visibleCount &&
-        written < outRebased.size()) {
-      outRebased[written++] = firstRow - scrollOffset;
+  for (std::size_t i = 0; i < firstRows.size(); ++i) {
+    if (!sectionIntersectsWindow(firstRows, i, scrollOffset, visibleCount)) continue;
+    const std::size_t rebased = rebasedHeaderRow(firstRows[i], scrollOffset);
+    if (rebased < visibleCount && written < outRebased.size()) {
+      outRebased[written++] = rebased;
     }
   }
   return written;
@@ -780,10 +834,18 @@ std::size_t sectionHeadersAboveRow(std::span<const std::size_t> firstRows,
                                    std::size_t scrollOffset,
                                    std::size_t visibleIndex) noexcept {
   std::size_t count = 0;
-  for (const std::size_t firstRow : firstRows) {
-    if (firstRow >= scrollOffset && firstRow - scrollOffset <= visibleIndex) {
-      ++count;
+  for (std::size_t i = 0; i < firstRows.size(); ++i) {
+    const std::size_t firstRow = firstRows[i];
+    std::size_t pos = 0;
+    if (firstRow >= scrollOffset) {
+      pos = firstRow - scrollOffset;
+    } else {
+      // Above the window: only the section containing the first visible
+      // row contributes (pinned at rebased 0); earlier sections are gone.
+      if (i + 1 < firstRows.size() && firstRows[i + 1] <= scrollOffset) continue;
+      pos = 0;
     }
+    if (pos <= visibleIndex) ++count;
   }
   return count;
 }

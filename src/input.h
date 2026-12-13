@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 #include <utility>
 
 namespace tapir::input {
@@ -28,11 +29,23 @@ public:
     void collapseSelection();                        // collapse to active caret end
     std::wstring selectedText() const;
     void replace(std::wstring_view text);            // replace selection, caret after
+    // Z4: one-step-per-edit undo of user typing edits (insert/replace/
+    // backspace/deleteForward/clear). `assign` is programmatic (mode
+    // switch, ghost accept) and clears the stack instead of pushing.
+    bool undo();
+    bool hasUndo() const noexcept;
 
 private:
+    struct State {
+        std::wstring text;
+        std::size_t caret = 0;
+        std::size_t anchor = 0;
+    };
+    void pushUndoState();
     std::wstring text_;
     std::size_t caret_ = 0;
     std::size_t anchor_ = 0;
+    std::vector<State> undoStack_;
 };
 
 } // namespace tapir::input

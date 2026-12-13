@@ -208,6 +208,69 @@ TEST_CASE("insert replaces current selection") {
     CHECK_FALSE(b.hasSelection());
 }
 
+TEST_CASE("TextBuffer undo restores typing edits step by step (Z4)") {
+    TextBuffer b;
+    CHECK_FALSE(b.hasUndo());
+    CHECK_FALSE(b.undo());
+    b.insert(L"hi");
+    CHECK(b.hasUndo());
+    CHECK(b.value() == L"hi");
+    b.insert(L"!");
+    CHECK(b.value() == L"hi!");
+    CHECK(b.undo());
+    CHECK(b.value() == L"hi");
+    CHECK(b.caret() == 2);
+    CHECK(b.undo());
+    CHECK(b.value().empty());
+    CHECK_FALSE(b.undo());
+}
+
+TEST_CASE("TextBuffer undo covers backspace, deleteForward, replace and clear (Z4)") {
+    TextBuffer b;
+    b.assign(L"abc");
+    b.backspace();
+    CHECK(b.value() == L"ab");
+    CHECK(b.undo());
+    CHECK(b.value() == L"abc");
+    CHECK(b.caret() == 3);
+
+    b.moveHome(false);
+    b.deleteForward();
+    CHECK(b.value() == L"bc");
+    CHECK(b.undo());
+    CHECK(b.value() == L"abc");
+
+    b.selectAll();
+    b.replace(L"x");
+    CHECK(b.value() == L"x");
+    CHECK(b.undo());
+    CHECK(b.value() == L"abc");
+
+    b.clear();
+    CHECK(b.value().empty());
+    CHECK(b.undo());
+    CHECK(b.value() == L"abc");
+}
+
+TEST_CASE("TextBuffer assign clears undo and no-op edits push nothing (Z4)") {
+    TextBuffer b;
+    b.insert(L"hi");
+    b.assign(L"mode query");
+    CHECK_FALSE(b.hasUndo());
+    CHECK_FALSE(b.undo());
+    CHECK(b.value() == L"mode query");
+
+    TextBuffer c;
+    c.assign(L"ab");
+    c.moveHome(false);
+    c.backspace(); // no-op at start: no step pushed
+    CHECK_FALSE(c.hasUndo());
+    c.deleteForward();
+    CHECK(c.hasUndo());
+    CHECK(c.undo());
+    CHECK(c.value() == L"ab");
+}
+
 TEST_CASE("extend flag controls anchor on movement") {
     TextBuffer b;
     b.assign(L"abc");

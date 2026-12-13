@@ -36,6 +36,10 @@ AppState::~AppState() = default;
 
 void app::refreshResults(AppState& app) {
     if (app.appsMode) {
+        // A pending capture key belongs to the clipboard ranking; an Apps
+        // re-rank must not let it leak into a later clipboard rank.
+        app.captureFollowPending = false;
+        app.captureFollowKey.clear();
         if (app.appIndex != nullptr) {
             auto fresh = app.appIndex->Current();
             if (fresh != nullptr && fresh != app.snapshot) app.snapshot = std::move(fresh);
@@ -90,10 +94,38 @@ void app::refreshResults(AppState& app) {
     app.selected = 0;
     app.scrollOffset = 0;
     app.hoveredRow = -1;
-    if (app.clipboard == nullptr) return;
+    if (app.clipboard == nullptr) {
+        app.captureFollowPending = false;
+        app.captureFollowKey.clear();
+        return;
+    }
     app.rankedClipboardRevision = app.clipboardRevision;
     app.resultCount = app.clipboard->Rank(app.rankedFoldedQuery, app.results);
-    if (hadSelection && app.resultCount > 0) {
+    if (app.captureFollowPending) {
+        // Z6: a capture just mutated entries_ (Push before this rank), so
+        // positional identity is wrong — resolve by the pre-Push text key
+        // captured in the WM_CLIPBOARDUPDATE handler. Consumed once.
+        const std::wstring key = app.captureFollowKey;
+        app.captureFollowPending = false;
+        app.captureFollowKey.clear();
+        if (app.resultCount > 0) {
+            std::array<std::wstring_view, kMaxResults> resultKeys{};
+            const std::size_t rows =
+                std::min(app.resultCount, resultKeys.size());
+            for (std::size_t i = 0; i < rows; ++i) {
+                const clipboard::Entry* entry =
+                    app.clipboard->EntryAt(app.results[i].index);
+                resultKeys[i] = entry != nullptr ? std::wstring_view(entry->text)
+                                                  : std::wstring_view{};
+            }
+            app.selected = popup::selectionFollowingEntryKey(
+                std::span<const std::wstring_view>(resultKeys.data(), rows), true, key);
+        }
+    } else if (hadSelection && app.resultCount > 0) {
+        // K3 (kept, Z8 disposition): non-capture re-ranks (query edits,
+        // pin) keep positional follow — entries_ is unchanged between
+        // ranks there, so the index still names the same entry. Only a
+        // capture mutates entries_ before the rank, and it now keys.
         std::array<std::size_t, kMaxResults> entryIndices{};
         const std::size_t rows =
             std::min(app.resultCount, entryIndices.size());

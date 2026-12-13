@@ -82,6 +82,13 @@ std::wstring ctrlZUnavailableInMenu();
 // Menu Enter with a filter that matched no actions (the selection exists;
 // the filter is what came up empty).
 std::wstring noActionMatchesFilter();
+// Z8.7: Menu Enter with no actions at all and no filter typed (e.g. the
+// Apps empty state, whose menu lists no actions) — distinct from the
+// filter-matched-nothing sentence above.
+std::wstring noActionsAvailable();
+// Z4: replacing sentence when a clipboard capture invalidates the undo
+// snapshot a live "(Ctrl+Z to undo)" promise depended on.
+std::wstring undoInvalidatedByCapture();
 // Failure sentences for the remaining silent paths, same cause +
 // prescription shape as the failure sentences above: a paste with no
 // item selected, a refused removal, and a clear-all with nothing

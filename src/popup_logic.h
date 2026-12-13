@@ -142,10 +142,14 @@ std::wstring forSelectedItemLabel(std::wstring_view nameOrPreview);
 std::wstring accessibleRootDescription(std::wstring_view status,
                                        std::wstring_view emptyLabel,
                                        bool showEmptyState);
-// X4: the Search HelpText fold appends the status sentence (single-space
-// joined) so pull-model UIA/MSAA clients can read it there too. The Root
-// description keeps carrying it as well (intentional duplication for
-// pull clients; no live-region push is built).
+// X4/Z1: the Search HelpText fold appends the status sentence
+// (single-space joined) so pull-model UIA/MSAA clients can read it
+// there too. The Root description keeps carrying it as well
+// (intentional duplication for pull clients). setStatus/clearStatus
+// raise UIA property-changed for both (Search HelpText, Root
+// description-as-HelpText since accDescription has no UIA mapping);
+// whether AT announces those raises unprompted remains probe-contingent
+// (NVDA/Narrator) per ui-spec §4.5.
 std::wstring withStatusSentence(std::wstring_view helpText,
                                 std::wstring_view status);
 // Menu-open announcement for assistive tech: names the target item (when
@@ -185,6 +189,13 @@ bool selectionOffscreen(std::size_t selected, std::size_t scrollOffset,
 // Undo-cap visibility: shown exactly while a deletion snapshot exists
 // (the two-line wrap, not suppression, now makes the room for it).
 bool showUndoHint(bool hasSnapshot) noexcept;
+// Z4: what Ctrl+Z means at the key site. A text-undo step in the active
+// edit buffer (query, or the menu filter while the menu is open) wins in
+// every context; otherwise Clipboard restores the deletion, while Apps
+// and the open menu report unavailable (their sentences say Ctrl+Z
+// undoes text here). `hasTextUndo` is the active buffer's hasUndo().
+enum class CtrlZAction { TextUndo, UndoDelete, UnavailableApps, UnavailableMenu };
+CtrlZAction ctrlZAction(bool menuOpen, bool appsMode, bool hasTextUndo) noexcept;
 
 // One command-bar cap block's texts for the wrap estimator below.
 // `yieldRank` mirrors the renderer's measured precedence net: when a
@@ -203,15 +214,17 @@ struct BarCapText {
 // precedence yields in decideBarLayout. Y2 wrap-on-yield: when ANY left
 // cap yields to make the sentence fit, the bar wraps so the yielded caps
 // flow to line 2 instead of vanishing unwrapped (an ordinary delete at
-// 680 DIP therefore wraps: Pin yields, sentence fits whole on line 1).
+// 680 DIP wraps under the ESTIMATE — Pin yields, sentence fits whole on
+// line 1; Z2's measured feedback decides the drawn height).
 // This is an
 // assembly-time ESTIMATE: the per-char constants are DirectWrite averages
 // for the Segoe UI formats and assume those metrics (a configured
 // theme.font can differ), and the status floor is the tail-aware estimate
 // below. desiredHeightDip shares this estimate via buildCommandBar; the
-// renderer re-decides with measured widths at draw time, so estimate and
-// draw can disagree at the margin (W7) — there is no measured-height
-// feedback into the window height.
+// renderer re-decides with measured widths at draw time, and Z2 feeds
+// that measured verdict back into the window height (one bounded
+// redraw/reposition when the verdicts disagree — see barLayoutNeedsWrap),
+// so a custom theme.font is covered by construction.
 bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                      bool funnelLabelShown,
                      std::span<const BarCapText> leftCaps,
@@ -260,6 +273,14 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   std::span<const float> rightWidthsDip,
                                   float statusWidthDip, float statusFloorDip,
                                   bool hasStatus) noexcept;
+// Z2: whether a (measured or estimated) decision needs the two-line bar:
+// any left cap yielded off line 1, the primary or the status ellipsizes,
+// or a right cap is hidden. The painter records this verdict from its
+// measured decision; the window compares it with the height verdict.
+bool barLayoutNeedsWrap(const BarLayoutDecision& decision) noexcept;
+// Z2: height verdict (estimated, sizes the window) vs drawn verdict
+// (measured by the painter) disagree — the bounded feedback case.
+bool wrapVerdictMismatch(bool heightWrapped, bool drawnWrapped) noexcept;
 // Per-character width estimates (DIP at textScale 1) shared by the wrap
 // estimator and callers that need the same estimates to feed
 // decideBarLayout.
@@ -358,6 +379,15 @@ std::size_t countLeadingLaunched(
 std::size_t selectionFollowingCapture(
     std::span<const std::size_t> resultEntryIndices, bool hadSelection,
     std::size_t previousEntryIndex) noexcept;
+// Z6: selection position after a capture re-ranks, resolved by a STABLE
+// entry key captured BEFORE the Push (the selected entry's full text —
+// Push dedupes by text, so text is unique among entries and survives
+// insert/move-to-front and filetime refresh, unlike a positional index).
+// `resultKeys` are the post-rank entry texts in result order. Falls back
+// to the top (0) with no prior selection, an empty key, or no match.
+std::size_t selectionFollowingEntryKey(
+    std::span<const std::wstring_view> resultKeys, bool hadSelection,
+    std::wstring_view previousKey) noexcept;
 // Y5: stored details-pane scroll offset clamped to the measured maximum
 // (and to 0 below), so wheel-up responds immediately after overscroll.
 float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept;
@@ -384,6 +414,10 @@ struct AtPointBands {
     bool hasSelection = false;
     bool emptyState = false;
     bool menuOpen = false;
+    // Z8.4/K4: window bottom in DIP; points at or below it map to Root
+    // (both APIs) instead of the pane/search bands. 0 = unbounded (the
+    // pre-Z8.4 behaviour, kept for callers without live geometry).
+    float windowHeightDip = 0.0f;
 };
 AtPointTarget atPointTarget(const AtPointBands& bands) noexcept;
 // Maps a point inside the result list to the row under it. Section headers are
@@ -392,13 +426,16 @@ AtPointTarget atPointTarget(const AtPointBands& bands) noexcept;
 int resultRowAtY(float yDip, std::size_t rowCount,
                  std::span<const std::size_t> headerRows, float searchHeightDip,
                  float headerHeightDip, float rowHeightDip) noexcept;
-// Scroll-aware section-header planning (W4): section first-rows are
+// Scroll-aware section-header planning (W4+Z8.6): section first-rows are
 // absolute result indices; a header is reserved/drawn exactly when its
-// first row lies inside the drawn window
-// [scrollOffset, scrollOffset+visibleCount). All four consumers (height
-// reservation, draw skip, hit-test rebase, UIA Results rect) must use
-// these so a scrolled-off header reserves nothing anywhere. The empty
-// state passes an empty section list (no header above the empty label).
+// section intersects the drawn window
+// [scrollOffset, scrollOffset+visibleCount) — including the section that
+// contains the first visible row when scrolled mid-section, whose header
+// pins above that row (rebased 0) so visible rows are never unlabelled.
+// All four consumers (height reservation, draw skip, hit-test rebase,
+// UIA Results rect) must use these so a scrolled-off section's header
+// reserves nothing anywhere. The empty state passes an empty section
+// list (no header above the empty label).
 std::size_t visibleSectionHeaderCount(std::span<const std::size_t> firstRows,
                                       std::size_t scrollOffset,
                                       std::size_t visibleCount) noexcept;

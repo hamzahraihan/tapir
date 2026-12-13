@@ -10,6 +10,7 @@ using tapir::Settings;
 using tapir::render::PaletteColors;
 using tapir::render::SystemPalette;
 using tapir::render::contrastRatio;
+using tapir::render::effectiveBackdropOpacity;
 using tapir::render::effectivePalette;
 using tapir::render::kCorrectedTextContrastRatio;
 using tapir::render::kMinimumTextContrastRatio;
@@ -86,6 +87,10 @@ TEST_CASE("non high contrast preserves a readable configured muted unchanged") {
     theme.muted = rgb(0xa6, 0xad, 0xc8);
     theme.surface = rgb(0x31, 0x32, 0x44);
     theme.selection = rgb(0xcb, 0xa6, 0xf7);
+    // Opaque tint: spans are exactly the solid surfaces this test is
+    // about. At the 0.95 default the Z3 worst-case correction may adjust
+    // muted against backdrop extremes (covered by the Z3 boundary test).
+    theme.backdropOpacity = 1.0f;
     REQUIRE(contrastRatio(theme.muted, theme.background) >= kMinimumTextContrastRatio);
     REQUIRE(contrastRatio(theme.muted, theme.surface) >= kMinimumTextContrastRatio);
 
@@ -199,6 +204,10 @@ TEST_CASE("effective foreground clears corrected contrast on background, surface
             theme.muted = preset->muted;
             theme.surface = preset->surface;
             theme.selection = preset->selection;
+            // Opaque tint (see muted-preservation test): verbatim is the
+            // solid-span claim; 0.95-default worst-case behavior is the
+            // Z3 boundary test's.
+            theme.backdropOpacity = 1.0f;
 
             const PaletteColors palette =
                 effectivePalette(theme, false, highContrastBlack());
@@ -324,6 +333,7 @@ TEST_CASE("ghost text is walked toward the foreground when the derived blend fai
     theme.muted = rgb(12, 204, 177);
     theme.surface = rgb(2, 69, 0);
     theme.selection = rgb(85, 24, 83);
+    theme.backdropOpacity = 1.0f; // solid-span floor walk (see above)
 
     const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
     const Rgb derived = blendOver(palette.muted, palette.foreground, 0.65);
@@ -496,6 +506,10 @@ TEST_CASE("muted is corrected against the blended details-pane surface") {
     theme.muted = rgb(0x28, 0x28, 0x28);
     theme.surface = rgb(0x40, 0xc0, 0x00);
     theme.selection = rgb(0x00, 0x00, 0x00);
+    // Opaque tint: this cross-hue custom theme is the documented case
+    // where dual-extreme 4.6 is impossible (spec §4.2); pin to solid
+    // spans to test the details-blend correction itself.
+    theme.backdropOpacity = 1.0f;
     const Rgb detailsBlend = blendOver(theme.surface, theme.background, 0.55);
     REQUIRE(contrastRatio(theme.muted, theme.background) >= kCorrectedTextContrastRatio);
     REQUIRE(contrastRatio(theme.muted, theme.surface) >= kCorrectedTextContrastRatio);
@@ -646,6 +660,108 @@ TEST_CASE("ghost and status tokens map consistently in high contrast") {
     const PaletteColors palette = effectivePalette(Settings::Theme{}, true, highContrastBlack());
     CHECK(palette.ghostText == palette.muted);
     CHECK(palette.statusText == palette.foreground);
+}
+
+TEST_CASE("Z3 backdrop opacity floor keeps the 4.6 correction at every opacity") {
+    // The configured opacity is clamped to a legible floor (0.75); below
+    // 0.95 the correction additionally runs against worst-case grounds:
+    // each surface blended over a pure-black and a pure-white backdrop at
+    // the effective opacity (the acrylic tint draws over an unknown
+    // compositor backdrop). All six text tokens must clear 4.6:1 on the
+    // grounds they render on, for every builtin preset.
+    CHECK(effectiveBackdropOpacity(0.0f) == doctest::Approx(0.75));
+    CHECK(effectiveBackdropOpacity(0.5f) == doctest::Approx(0.75));
+    CHECK(effectiveBackdropOpacity(0.85f) == doctest::Approx(0.85));
+    CHECK(effectiveBackdropOpacity(0.95f) == doctest::Approx(0.95));
+    CHECK(effectiveBackdropOpacity(1.0f) == doctest::Approx(1.0));
+
+    const Rgb black{0, 0, 0};
+    const Rgb white{255, 255, 255};
+    for (const float configured : {0.0f, 0.5f, 0.75f, 0.85f}) {
+        const double opacity = effectiveBackdropOpacity(configured);
+        const auto overBackdrop = [&](Rgb surface, Rgb backdrop) {
+            return blendOver(surface, backdrop, opacity);
+        };
+        for (const auto& name : tapir::themes::builtinPresetNames()) {
+            for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+                CAPTURE(configured);
+                const auto preset = tapir::themes::builtinPalette(name, mode);
+                REQUIRE(preset.has_value());
+                Settings::Theme theme;
+                theme.background = preset->background;
+                theme.foreground = preset->foreground;
+                theme.accent = preset->accent;
+                theme.muted = preset->muted;
+                theme.surface = preset->surface;
+                theme.selection = preset->selection;
+                theme.backdropOpacity = configured;
+                const PaletteColors palette =
+                    effectivePalette(theme, false, highContrastBlack());
+                const Rgb grounds[] = {
+                    overBackdrop(palette.background, black),
+                    overBackdrop(palette.background, white),
+                    overBackdrop(palette.surface, black),
+                    overBackdrop(palette.surface, white),
+                };
+                const Rgb tokens[] = {palette.foreground, palette.muted, palette.accent,
+                                      palette.ghostText, palette.statusText, palette.failureText};
+                for (const Rgb token : tokens) {
+                    for (const Rgb ground : grounds) {
+                        CAPTURE(contrastRatio(token, ground));
+                        CHECK(contrastRatio(token, ground) >= kCorrectedTextContrastRatio);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Z3 boundary: worst-case correction holds at 0.949/0.95/0.99 and exactly 1.0") {
+    // Oracle blocker (pass-13 re-gate): the worst-case correction must NOT
+    // switch off at the default 0.95 — nord-light accent measured 4.38:1
+    // vs bg-over-black there. At exactly 1.0 the tint is opaque, so the
+    // solid-ground correction is exact and the extreme grounds coincide
+    // with the solid surfaces. All builtin presets, corrected tokens
+    // (fg/muted/accent/ghost + failure span) vs BOTH extreme grounds.
+    const Rgb black{0, 0, 0};
+    const Rgb white{255, 255, 255};
+    for (const float configured : {0.949f, 0.95f, 0.99f, 1.0f}) {
+        const double opacity = effectiveBackdropOpacity(configured);
+        const auto overBackdrop = [&](Rgb surface, Rgb backdrop) {
+            return blendOver(surface, backdrop, opacity);
+        };
+        for (const auto& name : tapir::themes::builtinPresetNames()) {
+            for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+                CAPTURE(configured);
+                const auto preset = tapir::themes::builtinPalette(name, mode);
+                REQUIRE(preset.has_value());
+                Settings::Theme theme;
+                theme.background = preset->background;
+                theme.foreground = preset->foreground;
+                theme.accent = preset->accent;
+                theme.muted = preset->muted;
+                theme.surface = preset->surface;
+                theme.selection = preset->selection;
+                theme.backdropOpacity = configured;
+                const PaletteColors palette =
+                    effectivePalette(theme, false, highContrastBlack());
+                const Rgb grounds[] = {
+                    overBackdrop(palette.background, black),
+                    overBackdrop(palette.background, white),
+                    overBackdrop(palette.surface, black),
+                    overBackdrop(palette.surface, white),
+                };
+                const Rgb tokens[] = {palette.foreground, palette.muted, palette.accent,
+                                      palette.ghostText, palette.failureText};
+                for (const Rgb token : tokens) {
+                    for (const Rgb ground : grounds) {
+                        CAPTURE(contrastRatio(token, ground));
+                        CHECK(contrastRatio(token, ground) >= kCorrectedTextContrastRatio);
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("muted stays derived from foreground while preserving contrast") {

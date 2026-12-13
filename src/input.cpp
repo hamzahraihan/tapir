@@ -26,13 +26,41 @@ std::pair<std::size_t, std::size_t> TextBuffer::selection() const noexcept {
         : std::pair<std::size_t, std::size_t>{anchor_, caret_};
 }
 
+void TextBuffer::pushUndoState() {
+    // One step per edit, newest last; cap the stack so a long typing
+    // session cannot grow it without bound (oldest steps drop first).
+    constexpr std::size_t kMaxUndoSteps = 100;
+    if (undoStack_.size() >= kMaxUndoSteps) {
+        undoStack_.erase(undoStack_.begin());
+    }
+    undoStack_.push_back(State{text_, caret_, anchor_});
+}
+
+bool TextBuffer::undo() {
+    if (undoStack_.empty()) return false;
+    State state = std::move(undoStack_.back());
+    undoStack_.pop_back();
+    text_ = std::move(state.text);
+    caret_ = state.caret;
+    anchor_ = state.anchor;
+    return true;
+}
+
+bool TextBuffer::hasUndo() const noexcept {
+    return !undoStack_.empty();
+}
+
 void TextBuffer::assign(std::wstring_view text) {
+    // Programmatic replacement (mode-switch retention, ghost accept):
+    // not a user edit, and undo must never cross it into another query.
+    undoStack_.clear();
     text_.assign(text);
     caret_ = text_.size();
     anchor_ = caret_;
 }
 
 void TextBuffer::clear() {
+    if (!text_.empty()) pushUndoState();
     text_.clear();
     caret_ = 0;
     anchor_ = 0;
@@ -44,6 +72,9 @@ void TextBuffer::insert(std::wstring_view text) {
 
 void TextBuffer::replace(std::wstring_view text) {
     const auto [first, last] = selection();
+    // No-op replacements (empty selection, empty insert) push no step.
+    if (first == last && text.empty()) return;
+    pushUndoState();
     text_.replace(first, last - first, text);
     caret_ = first + text.size();
     anchor_ = caret_;
@@ -55,6 +86,7 @@ void TextBuffer::backspace() {
         return;
     }
     if (caret_ == 0) return;
+    pushUndoState();
     text_.erase(caret_ - 1, 1);
     --caret_;
     anchor_ = caret_;
@@ -66,6 +98,7 @@ void TextBuffer::deleteForward() {
         return;
     }
     if (caret_ >= text_.size()) return;
+    pushUndoState();
     text_.erase(caret_, 1);
     anchor_ = caret_;
 }

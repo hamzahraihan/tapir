@@ -121,6 +121,11 @@ struct CommandBarView {
     // the second Ctrl+Shift+Delete (W3). Empty otherwise.
     std::wstring_view confirmKey;
     std::wstring_view confirmLabel;
+    // Z7: Details cap (left segment, kind 9), present in Clipboard mode
+    // while the details pane is closed and a selection exists; clicking
+    // (or Ctrl+D) toggles the pane like the menu's Toggle details item.
+    std::wstring_view detailsKey;
+    std::wstring_view detailsLabel;
     bool showMore = true;
     bool showFilter = false;
     wchar_t filterGlyph = 0;
@@ -165,7 +170,8 @@ struct PaletteView {
     // clearStatus call sites in window.cpp); it never stacks. It CAN
     // change the bar height: a sentence that does not fit beside the caps
     // wraps the bar to two lines (buildCommandBar's estimated verdict;
-    // the renderer re-decides measured at draw time).
+    // the renderer re-decides measured at draw time and Z2 feeds that
+    // verdict back into the window height).
     std::wstring_view status;
     std::wstring_view emptyLabel;
     bool showEmptyState = false;
@@ -196,17 +202,22 @@ public:
     int modePillAt(float xDip, float yDip) const;
     // Command-bar cap at the DIP point, or -1: 1 primary (Enter/Esc slot),
     // 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete,
-    // 8 clear-all Confirm.
+    // 8 clear-all Confirm, 9 Details.
     // Rects cover glyph+label and are those of the most recent draw.
     int capAt(float xDip, float yDip) const;
     // X5: line on which the given cap kind (1 primary, 2 Actions/Esc,
-    // 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete, 8 Confirm) was
-    // drawn in the most recent command-bar draw: 0 not drawn, 1 line 1,
-    // 2 line 2; -1 when no bar frame has been drawn yet (caller falls
-    // back to its estimates). Lets the spoken bar hints consume the
-    // measured drawn set (previous frame, ≤1 frame lag) instead of
-    // re-estimating widths.
+    // 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete, 8 Confirm,
+    // 9 Details) was drawn in the most recent command-bar draw: 0 not
+    // drawn, 1 line 1, 2 line 2; -1 when no bar frame has been drawn yet
+    // (caller falls back to its estimates). Lets the spoken bar hints
+    // consume the measured drawn set (previous frame, ≤1 frame lag)
+    // instead of re-estimating widths.
     int drawnCapLine(int kind) const;
+    // Z2: whether the most recent bar draw's MEASURED layout decision
+    // needs two lines (popup::barLayoutNeedsWrap): 1 needs wrap, 0 fits
+    // one line, -1 no bar frame drawn yet. The window feeds a verdict
+    // that disagrees with the height verdict back into its height once.
+    int drawnBarWrapped() const;
     // Y5: measured maximum details-pane scroll offset (DIP) from the most
     // recent draw (0 when the pane was hidden or its text fits). The
     // window clamps the stored wheel offset to it so wheel-up responds

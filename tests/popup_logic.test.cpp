@@ -1071,20 +1071,27 @@ TEST_CASE("W4 section-header planning is scroll-aware") {
     const std::array<std::size_t, 1> recent{0};
     const std::array<std::size_t, 2> two{0, 7};
     std::array<std::size_t, 2> out{};
-    // Clipboard "Recent" scrolled off the top: nothing reserved or drawn.
-    CHECK_EQ(visibleSectionHeaderCount(recent, 3, 8), 0U);
-    CHECK_EQ(visibleSectionHeaderRows(recent, 3, 8, out), 0U);
+    // Z8.6: the section containing the first visible row keeps its header
+    // reserved/drawn at the top even when scrolled mid-section, so the
+    // visible rows are never unlabelled.
+    CHECK_EQ(visibleSectionHeaderCount(recent, 3, 8), 1U);
+    REQUIRE_EQ(visibleSectionHeaderRows(recent, 3, 8, out), 1U);
+    CHECK_EQ(out[0], 0U);
     // At the top both headers show, rebased identity.
     CHECK_EQ(visibleSectionHeaderCount(two, 0, 8), 2U);
     REQUIRE_EQ(visibleSectionHeaderRows(two, 0, 8, out), 2U);
     CHECK_EQ(out[0], 0U);
     CHECK_EQ(out[1], 7U);
-    // Scrolled past the first: it drops, the second rebases onto the window.
-    CHECK_EQ(visibleSectionHeaderCount(two, 3, 8), 1U);
-    REQUIRE_EQ(visibleSectionHeaderRows(two, 3, 8, out), 1U);
-    CHECK_EQ(out[0], 4U);
-    // Scrolled past both: none.
-    CHECK_EQ(visibleSectionHeaderCount(two, 8, 8), 0U);
+    // Scrolled mid-Frequent: its header pins at the top (rebased 0) and the
+    // All apps header rebases onto the window.
+    CHECK_EQ(visibleSectionHeaderCount(two, 3, 8), 2U);
+    REQUIRE_EQ(visibleSectionHeaderRows(two, 3, 8, out), 2U);
+    CHECK_EQ(out[0], 0U);
+    CHECK_EQ(out[1], 4U);
+    // Scrolled into the last section: only its header, pinned at the top.
+    CHECK_EQ(visibleSectionHeaderCount(two, 8, 8), 1U);
+    REQUIRE_EQ(visibleSectionHeaderRows(two, 8, 8, out), 1U);
+    CHECK_EQ(out[0], 0U);
     // A header exactly at the window end is out; exactly at its start is in.
     CHECK_EQ(visibleSectionHeaderCount(two, 0, 7), 1U);
     CHECK_EQ(visibleSectionHeaderCount(two, 7, 8), 1U);
@@ -1101,9 +1108,11 @@ TEST_CASE("W4 section-header planning is scroll-aware") {
     const std::array<std::size_t, 2> bestOther{0, 1};
     CHECK_EQ(sectionHeadersAboveRow(bestOther, 0, 0), 1U);
     CHECK_EQ(sectionHeadersAboveRow(bestOther, 0, 3), 2U);
-    CHECK_EQ(sectionHeadersAboveRow(bestOther, 1, 0), 1U); // "Best match" scrolled off
-    CHECK_EQ(sectionHeadersAboveRow(bestOther, 2, 0), 0U); // both scrolled off
-    CHECK_EQ(sectionHeadersAboveRow(recent, 3, 5), 0U);
+    CHECK_EQ(sectionHeadersAboveRow(bestOther, 1, 0), 1U); // "Other" header at row 1
+    // Z8.6: scrolled past both first-rows, the containing ("Other") section
+    // header is pinned above the first visible row.
+    CHECK_EQ(sectionHeadersAboveRow(bestOther, 2, 0), 1U);
+    CHECK_EQ(sectionHeadersAboveRow(recent, 3, 5), 1U);
 }
 
 TEST_CASE("W7 wrap safety margin scales with the text factor") {
@@ -1257,6 +1266,21 @@ TEST_CASE("Y4 AT point bands: pane, right bound, empty state, search") {
     bar.xDip = 100.0f;
     bar.yDip = 600.0f;
     CHECK(tapir::popup::atPointTarget(bar) == AtPointTarget::Other);
+    // Z8.4/K4: with a window bottom, points below it map to Root in both
+    // APIs — never the pane's selected row or the search band. A zero
+    // bottom (default) keeps the old unbounded behaviour above.
+    AtPointBands below = pane;
+    below.windowHeightDip = 400.0f;
+    below.yDip = 450.0f; // below the window, inside the pane column
+    CHECK(tapir::popup::atPointTarget(below) == AtPointTarget::Root);
+    below.xDip = 100.0f;
+    below.yDip = 500.0f; // below the window, inside the list column
+    CHECK(tapir::popup::atPointTarget(below) == AtPointTarget::Root);
+    below.yDip = 400.0f; // exactly at the bottom edge: outside
+    CHECK(tapir::popup::atPointTarget(below) == AtPointTarget::Root);
+    below.xDip = 500.0f;
+    below.yDip = 399.0f; // still inside: pane mapping intact
+    CHECK(tapir::popup::atPointTarget(below) == AtPointTarget::PaneSelectedRow);
     // No selection: pane point is not a selected-row hit.
     AtPointBands nosel = pane;
     nosel.hasSelection = false;
@@ -1296,6 +1320,83 @@ TEST_CASE("Y7.10 selection follows the same entry across a capture") {
     CHECK_EQ(selectionFollowingCapture(after, false, 11), 0U);
     CHECK_EQ(selectionFollowingCapture(std::span<const std::size_t>{}, true, 11), 0U);
     (void)before;
+}
+
+TEST_CASE("Z2 measured bar verdict drives the wrap decision") {
+    using tapir::popup::BarLayoutDecision;
+    BarLayoutDecision fit{};
+    CHECK_FALSE(tapir::popup::barLayoutNeedsWrap(fit));
+    BarLayoutDecision yielded = fit;
+    yielded.leftCapYielded = true;
+    CHECK(tapir::popup::barLayoutNeedsWrap(yielded));
+    BarLayoutDecision ellipsizedPrimary = fit;
+    ellipsizedPrimary.primaryEllipsized = true;
+    CHECK(tapir::popup::barLayoutNeedsWrap(ellipsizedPrimary));
+    BarLayoutDecision ellipsizedStatus = fit;
+    ellipsizedStatus.statusEllipsized = true;
+    CHECK(tapir::popup::barLayoutNeedsWrap(ellipsizedStatus));
+    BarLayoutDecision hiddenRight = fit;
+    hiddenRight.rightCount = 3;
+    hiddenRight.rightShown[0] = true;
+    hiddenRight.rightShown[1] = false;
+    hiddenRight.rightShown[2] = true;
+    CHECK(tapir::popup::barLayoutNeedsWrap(hiddenRight));
+    // Height verdict vs drawn verdict mismatch (either direction).
+    CHECK(tapir::popup::wrapVerdictMismatch(true, false));
+    CHECK(tapir::popup::wrapVerdictMismatch(false, true));
+    CHECK_FALSE(tapir::popup::wrapVerdictMismatch(true, true));
+    CHECK_FALSE(tapir::popup::wrapVerdictMismatch(false, false));
+}
+
+TEST_CASE("Z5 ordinary-delete estimate trigger: unwrapped decision yields a left cap") {
+    using tapir::popup::BarCapText;
+    // The builder's Shift+Enter/Details estimate-drops fire on exactly
+    // this trigger (unwrapped decision wraps on a left yield under an
+    // undo-promising sentence), after which the measured draw decides
+    // the final one-line fit. Sentence = the Z5-shortened delete form.
+    const std::array<BarCapText, 4> left{
+        BarCapText{L"Del", L" Delete", 2}, BarCapText{L"Ctrl+P", L" Pin", 1},
+        BarCapText{L"Ctrl+Z", L" Undo delete", 3}, BarCapText{L"Ctrl+D", L" Details", 1}};
+    const std::array<BarCapText, 3> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Shift+Enter", L" Copy"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::wstring_view sentence = L"Deleted \"charl\u2026\" (Ctrl+Z to undo)";
+    CHECK(tapir::popup::statusPromisesUndo(sentence));
+    std::array<float, 4> leftW{};
+    for (std::size_t i = 0; i < left.size(); ++i)
+        leftW[i] = tapir::popup::estimatedCapBlockDip(left[i], 1.0f);
+    std::array<float, 3> rightW{};
+    for (std::size_t i = 0; i < right.size(); ++i)
+        rightW[i] = tapir::popup::estimatedCapBlockDip(right[i], 1.0f);
+    const BarLayoutDecision d = decideBarLayout(
+        680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), false, 16.0f, left, leftW,
+        right, rightW, tapir::popup::estimatedStatusWidthDip(sentence, 1.0f),
+        tapir::popup::estimatedStatusFloorDip(sentence, 1.0f), true);
+    CHECK(d.leftCapYielded); // builder drops Shift+Enter + Details here (Z5)
+}
+
+TEST_CASE("Z4 Ctrl+Z precedence: text undo first, then delete undo, else wording") {
+    using tapir::popup::CtrlZAction;
+    // A text-undo step wins in every context (query, Apps, menu filter).
+    CHECK(tapir::popup::ctrlZAction(false, false, true) == CtrlZAction::TextUndo);
+    CHECK(tapir::popup::ctrlZAction(false, true, true) == CtrlZAction::TextUndo);
+    CHECK(tapir::popup::ctrlZAction(true, false, true) == CtrlZAction::TextUndo);
+    // Clipboard without a text step: restore the deletion.
+    CHECK(tapir::popup::ctrlZAction(false, false, false) == CtrlZAction::UndoDelete);
+    // Apps / menu without a text step: unavailable (wording says text undo).
+    CHECK(tapir::popup::ctrlZAction(false, true, false) == CtrlZAction::UnavailableApps);
+    CHECK(tapir::popup::ctrlZAction(true, false, false) == CtrlZAction::UnavailableMenu);
+}
+
+TEST_CASE("Z6 selection follows the entry-text key, not a positional index") {
+    using tapir::popup::selectionFollowingEntryKey;
+    const std::array<std::wstring_view, 4> after{L"delta", L"charlie", L"bravo", L"alpha"};
+    CHECK_EQ(selectionFollowingEntryKey(after, true, L"bravo"), 2U);
+    CHECK_EQ(selectionFollowingEntryKey(after, true, L"delta"), 0U);
+    CHECK_EQ(selectionFollowingEntryKey(after, true, L"missing"), 0U);
+    CHECK_EQ(selectionFollowingEntryKey(after, false, L"bravo"), 0U);
+    CHECK_EQ(selectionFollowingEntryKey(after, true, L""), 0U);
+    CHECK_EQ(selectionFollowingEntryKey(std::span<const std::wstring_view>{}, true, L"bravo"), 0U);
 }
 
 TEST_CASE("W3 clear-all confirm cap shows exactly while armed in the bar") {

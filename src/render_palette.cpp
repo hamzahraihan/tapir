@@ -1,6 +1,7 @@
 #include "render_palette.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <span>
@@ -163,19 +164,20 @@ Rgb correctedForeground(Rgb foreground, std::span<const Rgb> backgrounds) noexce
 // the foreground, but a blend of two passing colors can still dip below
 // the corrected floor on the background (the only ground ghost text draws
 // on — the search row). Keep the derived blend verbatim when it clears
-// the floor; otherwise walk it toward the foreground only as far as the
-// floor demands (the foreground itself clears the background, so the walk
-// always terminates there at the latest).
-Rgb flooredGhostText(Rgb muted, Rgb foreground, Rgb background) noexcept {
+// the floor on every ground in `backgrounds` (Z3 adds the worst-case
+// backdrop blends below 1.0); otherwise walk it toward the foreground
+// only as far as the floor demands (the foreground itself clears those
+// grounds, so the walk always terminates there at the latest).
+Rgb flooredGhostText(Rgb muted, Rgb foreground, std::span<const Rgb> backgrounds) noexcept {
     constexpr double kDerivedMutedWeight = 0.65;
     Rgb candidate = blend(muted, foreground, kDerivedMutedWeight);
-    if (contrastRatio(candidate, background) >= kCorrectedTextContrastRatio) return candidate;
+    if (passesTextContrast(candidate, backgrounds, kCorrectedTextContrastRatio)) return candidate;
     constexpr int kSteps = 100;
     for (int step = 1; step <= kSteps; ++step) {
         const double weightMuted =
             kDerivedMutedWeight * (1.0 - static_cast<double>(step) / kSteps);
         candidate = blend(muted, foreground, weightMuted);
-        if (contrastRatio(candidate, background) >= kCorrectedTextContrastRatio)
+        if (passesTextContrast(candidate, backgrounds, kCorrectedTextContrastRatio))
             return candidate;
     }
     return foreground;
@@ -217,6 +219,10 @@ PaletteColors themePalette(const Settings::Theme& theme) noexcept {
 
 } // namespace
 
+float effectiveBackdropOpacity(float configured) noexcept {
+    return std::clamp(configured, kBackdropLegibilityFloorOpacity, 1.0f);
+}
+
 PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
                                const SystemPalette& system) noexcept {
     if (!highContrast) {
@@ -239,50 +245,89 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         // each token only as far as clearing its spans demands, so a
         // configured color that already reads is never touched. (Only
         // catppuccin-dark and kanagawa-dark come back fully verbatim.)
-        const Rgb mutedSurfaces[]{palette.background, palette.surface,
-                                  blend(palette.surface, palette.background, 0.55),
-                                  blend(palette.selection, palette.background, 0.10),
-                                  blend(palette.selection, palette.background, 0.05)};
+        // Z3: below 1.0 effective opacity the tint composites over an
+        // unknown backdrop; correct against worst-case grounds too (each
+        // base surface blended over pure black / pure white at the
+        // effective, floor-clamped opacity — see render_palette.h). At
+        // exactly 1.0 the tint is opaque and the solid-ground correction
+        // is exact. (Pass-13 oracle: switching this off at >= 0.95 left
+        // the DEFAULT opacity failing — e.g. nord-light accent 4.38:1 vs
+        // bg-over-black — so the boundary is 1.0, not 0.95. Float compare:
+        // 0.95f widens to just under double 0.95.)
+        const float opacityFloat = effectiveBackdropOpacity(theme.backdropOpacity);
+        const double opacity = opacityFloat;
+        const bool worstCase = opacityFloat < 1.0f;
+        const auto appendExtremes = [&](Rgb* surfaces, std::size_t& count,
+                                        std::size_t baseCount) {
+            if (!worstCase) return;
+            for (std::size_t i = 0; i < baseCount; ++i) {
+                surfaces[count++] = blend(surfaces[i], kBlack, opacity);
+                surfaces[count++] = blend(surfaces[i], kWhite, opacity);
+            }
+        };
+        std::array<Rgb, 15> mutedSurfaces{palette.background, palette.surface,
+                                          blend(palette.surface, palette.background, 0.55),
+                                          blend(palette.selection, palette.background, 0.10),
+                                          blend(palette.selection, palette.background, 0.05)};
+        std::size_t mutedCount = 5;
+        appendExtremes(mutedSurfaces.data(), mutedCount, 5);
         // Foreground additionally draws as menu-row labels over the
         // selection fill composited on the menu card's surface
         // (`blend(selection, surface, 0.10)` in render.cpp) — that span is
         // foreground-only: muted never sits there, and accent there is a
         // 3-DIP graphic bar, not text. All ten builtin preset foregrounds
         // already clear it (worst 5.00:1) and stay verbatim.
-        const Rgb foregroundSurfaces[]{palette.background, palette.surface,
-                                       blend(palette.surface, palette.background, 0.55),
-                                       blend(palette.selection, palette.background, 0.10),
-                                       blend(palette.selection, palette.background, 0.05),
-                                       blend(palette.selection, palette.surface, 0.10)};
+        std::array<Rgb, 18> foregroundSurfaces{palette.background, palette.surface,
+                                               blend(palette.surface, palette.background, 0.55),
+                                               blend(palette.selection, palette.background, 0.10),
+                                               blend(palette.selection, palette.background, 0.05),
+                                               blend(palette.selection, palette.surface, 0.10)};
+        std::size_t foregroundCount = 6;
+        appendExtremes(foregroundSurfaces.data(), foregroundCount, 6);
         // Foreground is corrected first: muted and accent then walk toward
         // a foreground that itself reads everywhere they render, and
         // selection/status text (both the foreground token) inherit the
         // guarantee. The foreground token is verbatim on all ten builtin
         // presets; muted/accent below are corrected per token, only when
         // they fail their spans (see the span note above).
-        palette.foreground = correctedForeground(palette.foreground, foregroundSurfaces);
+        palette.foreground = correctedForeground(
+            palette.foreground,
+            std::span<const Rgb>(foregroundSurfaces.data(), foregroundCount));
         palette.selectionForeground = palette.foreground;
-        palette.muted =
-            correctedTextColor(palette.foreground, mutedSurfaces, palette.muted);
+        palette.muted = correctedTextColor(
+            palette.foreground,
+            std::span<const Rgb>(mutedSurfaces.data(), mutedCount), palette.muted);
         // Accent is text too: matched characters, the active pill label and
         // the pin glyph sit on the background, on the 0.10-alpha selection
         // fill over it (selected row, pill), and on the 0.05 hover fill; the
         // letter-tile glyph sits on surface. Correcting the token itself
         // also only strengthens its graphic uses (caret, selection bars,
         // scroll thumb), which share the hue either way.
-        const Rgb accentSurfaces[]{palette.background, palette.surface,
-                                   blend(palette.selection, palette.background, 0.10),
-                                   blend(palette.selection, palette.background, 0.05)};
-        palette.accent =
-            correctedTextColor(palette.foreground, accentSurfaces, palette.accent);
+        std::array<Rgb, 12> accentSurfaces{palette.background, palette.surface,
+                                           blend(palette.selection, palette.background, 0.10),
+                                           blend(palette.selection, palette.background, 0.05)};
+        std::size_t accentCount = 4;
+        appendExtremes(accentSurfaces.data(), accentCount, 4);
+        palette.accent = correctedTextColor(
+            palette.foreground,
+            std::span<const Rgb>(accentSurfaces.data(), accentCount), palette.accent);
         // Ghost completion reads as a step from the corrected muted toward
         // the foreground (0.35 foreground share — clearly dimmer than typed
         // text), floored at the corrected ratio on the background so a
         // custom theme's derived blend cannot dip under it; the status
         // sentence is full-strength foreground. Both derive from the
         // corrected tokens, never literals.
-        palette.ghostText =
-            flooredGhostText(palette.muted, palette.foreground, palette.background);
+        std::array<Rgb, 5> ghostSurfaces{palette.background};
+        std::size_t ghostCount = 1;
+        if (worstCase) {
+            ghostSurfaces[ghostCount++] = blend(palette.background, kBlack, opacity);
+            ghostSurfaces[ghostCount++] = blend(palette.background, kWhite, opacity);
+            ghostSurfaces[ghostCount++] = blend(palette.surface, kBlack, opacity);
+            ghostSurfaces[ghostCount++] = blend(palette.surface, kWhite, opacity);
+        }
+        palette.ghostText = flooredGhostText(
+            palette.muted, palette.foreground,
+            std::span<const Rgb>(ghostSurfaces.data(), ghostCount));
         palette.statusText = palette.foreground;
         // Failures draw in the corrected accent: distinct from the
         // foreground confirmations without hardcoding a red anywhere.

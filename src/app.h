@@ -146,6 +146,18 @@ struct AppState {
     // Runtime details-pane toggle (menu action), initialized from
     // settings.window.detailsPane at window creation; config untouched.
     bool detailsOpen = false;
+    // Z6: stable capture-follow key (the selected entry's full text,
+    // captured before a clipboard Push mutates entries_) consumed by the
+    // next clipboard re-rank in refreshResults, then cleared.
+    std::wstring captureFollowKey;
+    bool captureFollowPending = false;
+    // Z2: measured bar-wrap verdict from the painter's last draw, keyed by
+    // the bar signature it was measured for (-1/empty = none). The bar
+    // builder substitutes it for the estimated wrap verdict on a matching
+    // signature, so window height follows measured widths (custom fonts
+    // included) instead of the Segoe per-char estimate.
+    int barWrapMeasureOverride = -1;
+    std::wstring barWrapMeasureSignature;
 };
 
 namespace app {

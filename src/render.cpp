@@ -142,12 +142,15 @@ struct Painter::Impl {
     float modePillHeightDip = 0.0f;
     // Clickable command-bar cap rects (DIP, glyph+label) from the most
     // recent draw. Kinds: 1 primary, 2 Actions/Esc slot, 3 Del, 4 Pin,
-    // 5 Undo, 6 Shift+Enter, 7 ghost Complete, 8 clear-all Confirm.
+    // 5 Undo, 6 Shift+Enter, 7 ghost Complete, 8 clear-all Confirm,
+    // 9 Details.
     // drawnCapLine[kind] (X5): line the kind was drawn on in that draw
     // (0 not drawn, 1 line 1, 2 line 2); barDrawnValid is false until a
-    // command bar has actually been drawn.
-    std::array<int, 9> drawnCapLine{};
+    // command bar has actually been drawn. drawnBarWrapped (Z2) is the
+    // measured needs-wrap verdict of that draw (-1 none, 0 fits, 1 wrap).
+    std::array<int, 10> drawnCapLine{};
     bool barDrawnValid = false;
+    int drawnBarWrapped = -1;
     struct CapHit {
         float left = 0.0f;
         float top = 0.0f;
@@ -155,7 +158,7 @@ struct Painter::Impl {
         float height = 0.0f;
         int kind = -1;
     };
-    std::array<CapHit, 8> caps{};
+    std::array<CapHit, 12> caps{};
     std::size_t capCount = 0;
     // Y5: measured max details scroll (DIP) from the most recent pane draw.
     float detailsMaxScrollDip = 0.0f;
@@ -296,7 +299,10 @@ bool recreateBrushes(Impl& p) {
 
     bool ok = true;
     ok = makeBrush(c.background, 1.0f, p.background) && ok;
-    ok = makeBrush(c.background, p.theme.backdropOpacity, p.backgroundTint) && ok;
+    // Z3: the tint alpha is the floor-clamped effective opacity, matching
+    // the opacity effectivePalette corrected against.
+    ok = makeBrush(c.background, effectiveBackdropOpacity(p.theme.backdropOpacity),
+                   p.backgroundTint) && ok;
     ok = makeBrush(c.foreground, 1.0f, p.foreground) && ok;
     ok = makeBrush(c.muted, 1.0f, p.muted) && ok;
     ok = makeBrush(c.ghostText, 1.0f, p.ghostText) && ok;
@@ -522,40 +528,88 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                     std::wstring_view(&view.glyph, 1), glyphX, 0.0f, glyphW, height);
     }
 
+    // Z8.11: caret-visible horizontal window for over-long queries. When
+    // the text is wider than its box (only then — gated by the cached
+    // saturated measure), draw from the smallest start index whose span
+    // to the caret fits, so typing at the end (and a mid-text caret) stays
+    // visible instead of clipping the tail with the caret pinned past the
+    // edge. Stateless: the window recomputes from (text, caret) each draw.
+    const std::size_t textN = view.text.size();
+    const std::size_t caretAt = view.caret < textN ? view.caret : textN;
+    IDWriteTextFormat* textFormat = formatFor(p, tapir::util::TextFormatId::text);
+    const auto searchWidthOf = [&](std::wstring_view part) {
+        return textFormat != nullptr
+                   ? textWidthCustom(p, textFormat, part, 10000.0f * scale, height)
+                   : 0.0f;
+    };
+    std::size_t firstVisible = 0;
+    if (textN > 0 && textFormat != nullptr &&
+        measurePrefix(p, tapir::util::TextFormatId::text, view.text, textW, height,
+                      textN) >= textW &&
+        searchWidthOf(view.text) > textW) {
+        std::size_t lo = 0, hi = caretAt;
+        while (lo < hi) {
+            const std::size_t mid = lo + (hi - lo) / 2;
+            if (searchWidthOf(view.text.substr(mid, caretAt - mid)) <= textW) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        firstVisible = lo;
+    }
+    const std::wstring_view visibleText = view.text.substr(firstVisible);
+    const auto relX = [&](std::size_t idx) {
+        if (idx <= firstVisible) return textX;
+        // Fast path (text fits): the cached prefix measure, as before.
+        if (firstVisible == 0) {
+            return textX + measurePrefix(p, tapir::util::TextFormatId::text, view.text,
+                                         textW, height, idx);
+        }
+        return textX + std::min(
+                           searchWidthOf(view.text.substr(firstVisible,
+                                                          idx - firstVisible)),
+                           textW);
+    };
+
     if (view.text.empty()) {
         drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(), view.placeholder,
                      textX, 0.0f, textW, height);
     } else {
-        const std::size_t n = view.text.size();
+        const std::size_t n = textN;
         std::size_t first = view.selection.first < n ? view.selection.first : n;
         std::size_t last = view.selection.second < n ? view.selection.second : n;
         if (first > last) std::swap(first, last);
 
         if (p.highContrast && first != last) {
-            const float x1 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                    view.text, textW, height, first);
-            const float x2 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                    view.text, textW, height, last);
-            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
-                         view.text.substr(0, first), textX, 0.0f,
-                         std::max(0.0f, x1 - textX), height);
+            const float x1 = relX(first);
+            const float x2 = relX(last);
+            if (first > firstVisible) {
+                drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
+                             visibleText.substr(0, first - firstVisible), textX, 0.0f,
+                             std::max(0.0f, x1 - textX), height);
+            }
             p.target->FillRectangle(D2D1::RectF(x1, 12.0f * scale, x2,
                                                  height - 12.0f * scale),
                                      p.selection.Get());
-            drawSegment(p, tapir::util::TextFormatId::text, p.selectionForeground.Get(),
-                         view.text.substr(first, last - first), x1, 0.0f,
-                         std::max(0.0f, x2 - x1), height);
-            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
-                         view.text.substr(last), x2, 0.0f,
-                         std::max(0.0f, textX + textW - x2), height);
+            const std::size_t selStart = std::max(first, firstVisible);
+            if (last > selStart) {
+                drawSegment(p, tapir::util::TextFormatId::text, p.selectionForeground.Get(),
+                             view.text.substr(selStart, last - selStart), x1, 0.0f,
+                             std::max(0.0f, x2 - x1), height);
+            }
+            const std::size_t afterStart = std::max(last, firstVisible);
+            if (afterStart < n) {
+                drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
+                             view.text.substr(afterStart), relX(afterStart), 0.0f,
+                             std::max(0.0f, textX + textW - relX(afterStart)), height);
+            }
         } else {
-            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), view.text,
+            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), visibleText,
                          textX, 0.0f, textW, height);
             if (first != last) {
-                const float x1 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                        view.text, textW, height, first);
-                const float x2 = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                        view.text, textW, height, last);
+                const float x1 = relX(first);
+                const float x2 = relX(last);
                 p.target->FillRectangle(D2D1::RectF(x1, 12.0f * scale, x2,
                                                      height - 12.0f * scale),
                                          p.selection.Get());
@@ -565,15 +619,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
 
     if (!view.text.empty() && !view.ghost.empty() &&
         view.selection.first == view.selection.second && view.caret == view.text.size()) {
-        const float caretX = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                    view.text, textW, height, view.caret);
+        const float caretX = relX(view.caret);
         drawSegment(p, tapir::util::TextFormatId::text, p.ghostText.Get(), view.ghost, caretX, 0.0f,
                      std::max(0.0f, textX + textW - caretX), height);
     }
 
     if (view.focused) {
-        const float caretX = textX + measurePrefix(p, tapir::util::TextFormatId::text,
-                                                    view.text, textW, height, view.caret);
+        const float caretX = relX(view.caret);
         p.target->FillRectangle(D2D1::RectF(caretX, 12.0f * scale,
                                              caretX + scale, height - 12.0f * scale),
                                  p.accent.Get());
@@ -1072,6 +1124,12 @@ std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view te
             hi = mid - 1;
         }
     }
+    // Z8.3: below one ellipsis width draw nothing (mirror the mode-2
+    // guard) instead of a clipped ellipsis sliver.
+    if (lo == 0 &&
+        textWidthCustom(p, format, L"\u2026", wide, h) > maxW) {
+        return {};
+    }
     if (wordBoundary) lo = popup::wordBoundaryPrefixLength(text, lo);
     std::wstring fitted(text.substr(0, lo));
     fitted.push_back(L'\u2026');
@@ -1086,7 +1144,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     p.barDrawnValid = true;
     const float capH = popup::keycapHeightDip(p.textScale);
     const auto storeCap = [&](float x, float y, float w, int kind, int line = 1) {
-        if (kind >= 1 && kind <= 8) p.drawnCapLine[static_cast<std::size_t>(kind)] = line;
+        if (kind >= 1 && kind <= 9) p.drawnCapLine[static_cast<std::size_t>(kind)] = line;
         if (p.capCount < p.caps.size()) {
             p.caps[p.capCount++] = {x / scale, y / scale, w / scale, capH, kind};
         }
@@ -1145,17 +1203,17 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                                      10000.0f * scale, singleH)
                   : 0.0f;
 
-    // Left caps in builder order (Del, Pin, Undo, Complete, Confirm) with
-    // their yield ranks and hit kinds (3 Del, 4 Pin, 5 Undo, 7 Complete,
-    // 8 Confirm).
+    // Left caps in builder order (Del, Pin, Undo, Complete, Confirm,
+    // Details) with their yield ranks and hit kinds (3 Del, 4 Pin,
+    // 5 Undo, 7 Complete, 8 Confirm, 9 Details).
     struct LeftCap {
         std::wstring_view key;
         std::wstring_view label;
         int kind;
     };
-    std::array<LeftCap, 5> leftCaps{};
-    std::array<popup::BarCapText, 5> leftTexts{};
-    std::array<float, 5> leftWidthsPx{};
+    std::array<LeftCap, 6> leftCaps{};
+    std::array<popup::BarCapText, 6> leftTexts{};
+    std::array<float, 6> leftWidthsPx{};
     std::size_t leftCount = 0;
     const auto addLeftCap = [&](std::wstring_view key, std::wstring_view label,
                                 int yieldRank, int kind) {
@@ -1171,6 +1229,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     addLeftCap(bar.undoKey, bar.undoLabel, 3, 5);
     addLeftCap(bar.completeKey, bar.completeLabel, 4, 7);
     addLeftCap(bar.confirmKey, bar.confirmLabel, 0, 8);
+    addLeftCap(bar.detailsKey, bar.detailsLabel, 1, 9);
 
     // Present right caps in builder order (primary, Shift+Enter, Actions);
     // all anchor on line 1 in both modes.
@@ -1214,6 +1273,8 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         std::span<const popup::BarCapText>(rightTexts.data(), rightCount),
         std::span<const float>(rightDip.data(), rightCount), statusW / scale,
         statusFloorW / scale, hasStatus);
+    // Z2: record this MEASURED verdict for the window's height feedback.
+    p.drawnBarWrapped = popup::barLayoutNeedsWrap(decision) ? 1 : 0;
 
     // Left-segment hints on line 1 in builder order; caps the decision
     // yields vanish unwrapped, and flow to line 2 (from the left margin)
@@ -1500,8 +1561,13 @@ int Painter::capAt(float xDip, float yDip) const {
 
 int Painter::drawnCapLine(int kind) const {
     if (!impl_ || !impl_->barDrawnValid) return -1;
-    if (kind < 1 || kind > 8) return 0;
+    if (kind < 1 || kind > 9) return 0;
     return impl_->drawnCapLine[static_cast<std::size_t>(kind)];
+}
+
+int Painter::drawnBarWrapped() const {
+    if (!impl_ || !impl_->barDrawnValid) return -1;
+    return impl_->drawnBarWrapped;
 }
 
 float Painter::detailsMaxScrollDip() const {
@@ -1541,6 +1607,7 @@ void Painter::draw(const PaletteView& view) {
     p.capCount = 0;
     p.drawnCapLine.fill(0);
     p.barDrawnValid = false;
+    p.drawnBarWrapped = -1;
     // If the text-size factor moved without an applySettings recreation
     // (e.g. a settings broadcast that skipped it), recreate formats and
     // drop cached layouts here so no frame mixes old/new text metrics.
@@ -1563,11 +1630,12 @@ void Painter::draw(const PaletteView& view) {
     const float shownRows = view.rowCount > 0 ? static_cast<float>(view.rowCount)
                                                : (view.showEmptyState ? 1.0f : 0.0f);
 
-    // Scroll-aware header reserve (W4): only headers whose first row lies
-    // inside the drawn window reserve height — the same set the draw loop
-    // below actually paints. (The old `firstRow < rowCount` compared an
-    // absolute index against the window size, reserving scrolled-off
-    // headers as a blank strip.)
+    // Scroll-aware header reserve (W4+Z8.6): headers of sections that
+    // intersect the drawn window reserve height — including the section
+    // containing the first visible row when scrolled mid-section — the
+    // same set the draw loop below actually paints. (The old
+    // `firstRow < rowCount` compared an absolute index against the window
+    // size, reserving scrolled-off headers as a blank strip.)
     const std::size_t sectionLimit =
         (listVisible && view.sections != nullptr)
             ? std::min<std::size_t>(view.sectionCount, 2)
@@ -1634,8 +1702,18 @@ void Painter::draw(const PaletteView& view) {
                 // Bound by sectionLimit, NOT the reserved headerCount: a
                 // scrolled-off leading section must be skippable so a
                 // later in-window header ("Other") still draws (W4).
+                // Z8.6: at the first visible row, the section CONTAINING
+                // that row (started above the window) still paints its
+                // header once, pinned above the row — visible rows are
+                // never unlabelled mid-section.
                 while (nextSection < sectionLimit &&
                        view.sections[nextSection].firstRow < absoluteRow) {
+                    const bool containsRow =
+                        nextSection + 1 >= sectionLimit ||
+                        view.sections[nextSection + 1].firstRow > absoluteRow;
+                    if (i == 0 && containsRow) {
+                        drawHeader(view.sections[nextSection].text);
+                    }
                     ++nextSection;
                 }
                 if (nextSection < sectionLimit &&

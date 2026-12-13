@@ -347,11 +347,16 @@ bool UsesSimpleTailEllipsis(ClipboardKind kind) noexcept {
 
 ClipboardKind Classify(std::wstring_view text) noexcept {
   // Trimmed-start semantics: classification keys off the first real
-  // character, so leading whitespace/newlines (common in copied text) do
-  // not defeat it, and a scheme mentioned mid-sentence is not a Link.
-  while (!text.empty() && (text.front() == L' ' || text.front() == L'\t' ||
-                           text.front() == L'\r' || text.front() == L'\n')) {
+  // character, so leading whitespace/newlines (common in copied text, and
+  // Unicode spaces in raw copies — Z8.9 classifies the RAW text) do not
+  // defeat it, and a scheme mentioned mid-sentence is not a Link.
+  // Trailing preview-whitespace trims too, so a copied path ending in a
+  // newline keeps its single-token path evidence.
+  while (!text.empty() && IsPreviewWhitespace(text.front())) {
     text.remove_prefix(1);
+  }
+  while (!text.empty() && IsPreviewWhitespace(text.back())) {
+    text.remove_suffix(1);
   }
   if (text.empty()) return ClipboardKind::Text;
 
@@ -412,7 +417,16 @@ std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
   if (delta < ticksPerDay) {
     return std::to_wstring(delta / ticksPerHour) + L"h ago";
   }
-  return std::to_wstring(delta / ticksPerDay) + L"d ago";
+  const std::uint64_t days = delta / ticksPerDay;
+  if (days < 30) {
+    return std::to_wstring(days) + L"d ago";
+  }
+  // Z8.8: months/years past the day band ("400d ago" told the user
+  // nothing; "1y ago" does). Month = 30 days, year = 365 days.
+  if (days < 365) {
+    return std::to_wstring(days / 30) + L"mo ago";
+  }
+  return std::to_wstring(days / 365) + L"y ago";
 }
 
 std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
@@ -575,7 +589,9 @@ bool History::Push(std::wstring text, std::uint64_t filetime) {
   const std::wstring preview = MakePreview(entry.text);
   fuzzy::FoldInto(preview, entry.folded);
   entry.aligned = entry.folded.size() == preview.size();
-  entry.kind = Classify(preview);
+  // Z8.9: classify the RAW text — line-start code evidence is destroyed
+  // by the whitespace-flattened preview (multi-line code read as Text).
+  entry.kind = Classify(entry.text);
   entry.filetime = filetime;
   entries_.insert(entries_.begin(), std::move(entry));
   ApplyCaps();
@@ -654,7 +670,7 @@ void History::Load(const history::Records& records) {
     const std::wstring preview = MakePreview(entry.text);
     fuzzy::FoldInto(preview, entry.folded);
     entry.aligned = entry.folded.size() == preview.size();
-    entry.kind = Classify(preview);
+    entry.kind = Classify(entry.text); // Z8.9: raw, not the flattened preview
     entry.filetime = record.filetime;
     entry.pinned = record.pinned;
     entries_.push_back(std::move(entry));
