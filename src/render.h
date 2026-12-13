@@ -88,6 +88,14 @@ struct MenuRowView {
 struct MoreMenuView {
     const MenuRowView* rows = nullptr;
     std::size_t rowCount = 0;
+    // AD10: viewport slice (absolute first row + how many draw); zero
+    // visibleRowCount falls back to drawing every row (legacy callers).
+    std::size_t firstVisibleRow = 0;
+    std::size_t visibleRowCount = 0;
+    // AD7: help rows are explanations, not actions — the painter drops
+    // the selection pill (focus accent stays) so they don't read as
+    // actionable.
+    bool help = false;
     // "For <selected item>" naming line at the top of the card; empty when
     // the menu has no selected item to name (the band is then omitted).
     std::wstring_view itemLabel;

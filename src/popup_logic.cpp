@@ -63,7 +63,7 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpText, L"Shift+Enter — copy only (Clipboard)"},
       {MoreAction::HelpText, L"Del — delete entry or forward-delete text"},
       {MoreAction::HelpText, L"Ctrl+Z — undo text / deletion"},
-      {MoreAction::HelpText, L"Ctrl+D — toggle details pane"},
+      {MoreAction::HelpText, L"Ctrl+D (clipboard) — toggle details pane"},
       {MoreAction::HelpText, L"Ctrl+K — actions menu"},
       {MoreAction::HelpText, L"Esc — close menu / clear / hide"},
       // AC10: previously omitted chords and mouse paths, one line each.
@@ -73,6 +73,9 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpText, L"Right — accept ghost completion"},
       {MoreAction::HelpText, L"Right-click row — actions menu"},
       {MoreAction::HelpText, L"Click a cap — run its action"},
+      // AD11: caret-end Delete sentence, two-press offscreen Enter.
+      {MoreAction::HelpText, L"Del at end — nothing after the cursor"},
+      {MoreAction::HelpText, L"Enter offscreen — scrolls first, press again"},
   };
   return kHelp;
 }
@@ -162,6 +165,47 @@ bool menuNamesItem(bool menuOpen, bool hasSelection) noexcept {
 
 int detailsEntryIndex(std::size_t selected, std::size_t totalCount) noexcept {
     return selected < totalCount ? static_cast<int>(selected) : -1;
+}
+
+int effectiveTargetIndex(int hoveredRow, std::size_t scrollOffset,
+                         std::size_t selected, std::size_t totalCount,
+                         bool menuOpen) noexcept {
+    // AD1: hover binds only with the menu closed (openMoreMenu clears the
+    // hover anyway; the gate keeps the pure rule honest for any caller).
+    if (hoveredRow >= 0 && !menuOpen) {
+        const std::size_t absoluteHover =
+            scrollOffset + static_cast<std::size_t>(hoveredRow);
+        const int hoverIndex = detailsEntryIndex(absoluteHover, totalCount);
+        if (hoverIndex >= 0) return hoverIndex;
+    }
+    return detailsEntryIndex(selected, totalCount);
+}
+
+bool deleteForwardWouldNoOp(std::wstring_view query, std::size_t caret,
+                            bool hasSelection) noexcept {
+    return !query.empty() && !hasSelection && caret >= query.size();
+}
+
+std::wstring rebuildUndoStatusTail(std::wstring_view status, bool textUndoNext) {
+    constexpr std::wstring_view kUndoTail = L" (Ctrl+Z to undo)";
+    constexpr std::wstring_view kUndoTextTail = L" (Ctrl+Z undo text first)";
+    const auto strip = [&](std::wstring_view tail) -> std::wstring {
+        if (status.size() >= tail.size() &&
+            status.substr(status.size() - tail.size()) == tail) {
+            std::wstring out(status.substr(0, status.size() - tail.size()));
+            out.append(textUndoNext ? kUndoTextTail : kUndoTail);
+            return out;
+        }
+        return {};
+    };
+    if (std::wstring out = strip(kUndoTextTail); !out.empty()) return out;
+    if (std::wstring out = strip(kUndoTail); !out.empty()) return out;
+    return std::wstring(status);
+}
+
+std::wstring_view primaryCapLabel(bool selectionOffscreen, bool appsMode) noexcept {
+    if (selectionOffscreen) return L" Scroll to entry";
+    return appsMode ? std::wstring_view(L" Open") : std::wstring_view(L" Paste");
 }
 
 bool queryChangedByEdit(std::wstring_view before, std::wstring_view now) noexcept {
@@ -449,7 +493,7 @@ std::wstring_view deleteCapLabel(bool appsMode, bool menuOpen, bool emptyState,
 }
 
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept {
-  return paneOpen ? std::wstring_view(L" Close") : std::wstring_view(L" Details");
+  return paneOpen ? std::wstring_view(L" Close details") : std::wstring_view(L" Details");
 }
 
 DeleteKeyAction deleteKeyAction(bool appsMode, bool menuOpen, bool ctrlShift,
@@ -520,19 +564,17 @@ float capWidthAt(std::span<const float> widths, std::size_t i) noexcept {
 } // namespace
 
 float estimatedCapBlockDip(const BarCapText& cap, float textScale) noexcept {
-  // AB9e/AC11 B(h) corrected: the ESTIMATOR scales the key padding (12)
-  // and key/label gap (6) with the text factor. The painter's padding is
-  // FIXED in DIP space (render draw runs at scale 1.0: keyCap adds its
-  // 12 DIP and drawActionBlock its 6 DIP unscaled), so at factor > 1 the
-  // estimate overstates those terms and errs toward wrapping — safe by
-  // construction, because Z2's measured-verdict feedback corrects a
-  // false wrap at draw time.
+  // AD10c: the painter's key padding (12 DIP) and key/label gap (6 DIP)
+  // are FIXED in DIP space (render draw runs at scale 1.0), so the
+  // estimator matches painter truth instead of scaling them (the AB9e
+  // scaling overstated widths at factor > 1 and erred toward wrapping;
+  // Z2's measured feedback also masked it). Only char terms scale.
   const float keyW =
-      static_cast<float>(cap.key.size()) * kKeyCharDip * textScale + 12.0f * textScale;
+      static_cast<float>(cap.key.size()) * kKeyCharDip * textScale + 12.0f;
   std::wstring_view label = cap.label;
   if (!label.empty() && label.front() == L' ') label.remove_prefix(1);
   const float labelW = static_cast<float>(label.size()) * kLabelCharDip * textScale;
-  return keyW + 6.0f * textScale + labelW;
+  return keyW + 6.0f + labelW;
 }
 
 float estimatedStatusWidthDip(std::wstring_view status, float textScale) noexcept {
@@ -622,12 +664,12 @@ float clampedAllocationDip(float wantedDip, float availableDip) noexcept {
 }
 
 float ellipsizedPrimaryMinWidthDip(std::wstring_view key, float textScale) noexcept {
-  // Estimator conventions (see estimatedCapBlockDip): char widths and
-  // the 12 DIP key padding / 6 DIP gap all scale with the factor (AB9e);
-  // the ellipsis is one label-tier character.
+  // Estimator conventions (see estimatedCapBlockDip / AD10c): char widths
+  // scale with the factor; the 12 DIP key padding / 6 DIP gap are fixed
+  // painter DIP; the ellipsis is one label-tier character.
   const float keyW =
-      static_cast<float>(key.size()) * kKeyCharDip * textScale + 12.0f * textScale;
-  return std::max(0.0f, keyW + 6.0f * textScale + kLabelCharDip * textScale);
+      static_cast<float>(key.size()) * kKeyCharDip * textScale + 12.0f;
+  return std::max(0.0f, keyW + 6.0f + kLabelCharDip * textScale);
 }
 
 float wrapSafetyMarginDip(float textScale) noexcept {
@@ -847,7 +889,7 @@ std::size_t ensureSelectionVisible(std::size_t selected, std::size_t scrollOffse
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip,
                        float headerHeightDip, float topGapDip,
-                       float rowPaddingDip) noexcept {
+                       float rowPaddingDip, std::size_t scrollOffset) noexcept {
   constexpr float kMenuLeftDip = 16.0f;
   constexpr float kMenuCardSidePaddingDip = 32.0f;
   constexpr float kMenuRowInsetDip = 4.0f;
@@ -857,16 +899,39 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   const float left = kMenuLeftDip + kMenuRowInsetDip;
   const float right = kMenuLeftDip + menuWidth - kMenuRowInsetDip;
   if (xDip < left || xDip >= right) return -1;
-  // AC10: no fixed row-count cap — the help list (14 entries) hit-tests
-  // by the same geometry as the action lists.
+  // AC10/AD10: no fixed row-count cap — the help list hit-tests by the
+  // same geometry as the action lists. AD10: `scrollOffset` is the menu
+  // viewport's first absolute row; drawn row i is absolute offset+i, and
+  // a point past the last absolute row hits nothing.
   const float top = searchHeightDip + topGapDip + headerHeightDip + rowPaddingDip;
   for (std::size_t i = 0; i < rowCount; ++i) {
     const float rowTop = top + static_cast<float>(i) * menuRowHeightDip;
     if (yDip >= rowTop && yDip < rowTop + menuRowHeightDip - kMenuRowBottomInsetDip) {
-      return static_cast<int>(i);
+      const std::size_t absolute = scrollOffset + i;
+      return absolute < rowCount ? static_cast<int>(absolute) : -1;
     }
   }
   return -1;
+}
+
+std::size_t menuVisibleRowCount(float availableDip, float rowHeightDip,
+                                std::size_t totalRows) noexcept {
+  if (totalRows == 0) return 0;
+  if (rowHeightDip <= 0.0f || availableDip <= 0.0f) {
+    // Degenerate height: no constraint when the row height is bogus; a
+    // zero-height band still shows one row (never an invisible menu).
+    if (rowHeightDip <= 0.0f) return totalRows;
+    return 1;
+  }
+  const std::size_t fit =
+      static_cast<std::size_t>(availableDip / rowHeightDip);
+  if (fit == 0) return 1;
+  return fit < totalRows ? fit : totalRows;
+}
+
+int clampToWorkAreaDip(int desiredDip, int workAreaDip) noexcept {
+  if (workAreaDip <= 0) return desiredDip;
+  return desiredDip < workAreaDip ? desiredDip : workAreaDip;
 }
 
 std::size_t frequentRowCount(std::span<const std::uint32_t> launchCounts) noexcept {
@@ -994,7 +1059,7 @@ AtPointTarget atPointTarget(const AtPointBands& bands) noexcept {
   // an offscreen selection by design. Menu-closed only (W6).
   if (!bands.menuOpen && bands.detailsShown && bands.hasSelection &&
       bands.xDip > bands.listWidthDip) {
-    return AtPointTarget::PaneSelectedRow;
+    return AtPointTarget::PaneDisplayedRow;
   }
   return AtPointTarget::Other;
 }

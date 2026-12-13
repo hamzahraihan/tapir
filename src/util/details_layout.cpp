@@ -6,7 +6,7 @@
 namespace tapir::details_layout {
 
 int paneWidthDip(float textScale) noexcept {
-    const float factor = std::clamp(textScale, 1.0f, 1.5f);
+    const float factor = std::clamp(textScale, 1.0f, 2.0f);
     return static_cast<int>(std::lround(static_cast<float>(kWidthDip) * factor));
 }
 

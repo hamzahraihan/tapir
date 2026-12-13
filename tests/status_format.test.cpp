@@ -123,18 +123,18 @@ TEST_CASE("AB4 the delete sentence tail follows the next-undo truth table") {
 
 TEST_CASE("AB5 scroll-first confirmation names the entry and the second Enter") {
     CHECK(tapir::status::scrolledToEntry(L"bravo two", false) ==
-          L"Scrolled to 'bravo two' \u2014 Enter again to paste");
+          L"Scrolled to \"bravo two\" \u2014 Enter again to paste");
     CHECK(tapir::status::scrolledToEntry(L"Google Chrome", true) ==
-          L"Scrolled to 'Google Chrome' \u2014 Enter again to open");
+          L"Scrolled to \"Google Chrome\" \u2014 Enter again to open");
     CHECK(tapir::status::scrolledToEntry(L"", false) ==
           L"Scrolled to selection \u2014 Enter again to paste");
     // The 24-char offscreen truncation stands (23 + ellipsis).
     const std::wstring longName(100, L'a');
     CHECK(tapir::status::scrolledToEntry(longName, false) ==
-          L"Scrolled to '" + std::wstring(23, L'a') + L"\u2026' \u2014 Enter again to paste");
+          L"Scrolled to \"" + std::wstring(23, L'a') + L"\u2026\" \u2014 Enter again to paste");
     // AC11 B(e): the copy-only path names its own verb, not "paste".
     CHECK(tapir::status::scrolledToEntry(L"bravo two", false, true) ==
-          L"Scrolled to 'bravo two' \u2014 Enter again to copy");
+          L"Scrolled to \"bravo two\" \u2014 Enter again to copy");
     CHECK(tapir::status::scrolledToEntry(L"", false, true) ==
           L"Scrolled to selection \u2014 Enter again to copy");
 }
@@ -324,6 +324,14 @@ TEST_CASE("copied search text is named, truncated like the deletion") {
     CHECK(text.size() == std::wstring(L"Copied \"").size() + 39 + 1 + 1);
     CHECK(text.back() == L'"');
     CHECK(text[text.size() - 2] == L'\u2026');
+}
+
+TEST_CASE("AD2/AD6/AD11 notice sentences are plain (no failure mark)") {
+    CHECK(tapir::status::nothingAfterCursor() == L"Nothing after the cursor");
+    CHECK(tapir::status::detailsClipboardOnly() == L"Details are for clipboard entries");
+    CHECK(tapir::status::clearAllCancelled() == L"Clear-all cancelled");
+    CHECK(tapir::status::detailsUnavailableInMenu() ==
+          L"\u2715 Ctrl+D is unavailable in menu");
 }
 
 TEST_CASE("a restored clear-all names how many entries came back") {

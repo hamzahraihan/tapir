@@ -56,6 +56,9 @@ std::wstring restoredCleared(std::size_t restored);
 std::wstring pinnedEntry(std::wstring_view preview);
 std::wstring unpinnedEntry(std::wstring_view preview);
 
+// NOTE (AD4 residue): retained for its tests — production no longer
+// calls this; the offscreen primary label is popup::primaryCapLabel's
+// `Scroll to entry` cue.
 // Primary-action label while the selection is wheel-scrolled offscreen:
 // leading space per the label convention, e.g. ` Open "Google Chrome"
 // (offscreen)`. The name truncates at 24 chars; in the triple state
@@ -80,6 +83,15 @@ std::wstring copyFailure();
 // Did-nothing sentences: the "Nothing…" family plus the mode-unavailable
 // notices. All carry the ✕ failure marking (via `failureSentence`) so the
 // accent failure color selected by the ✕ prefix at draw covers them too.
+// AD2: Delete at the caret end of a non-empty query deleted nothing.
+// A notice (no ✕), like the capture-invalidation sentence.
+std::wstring nothingAfterCursor();
+// AD6: Ctrl+D (and the details toggle) is Clipboard-only. Plain notice
+// in Apps; the menu-open form mirrors the pin-in-menu failure sentence.
+std::wstring detailsClipboardOnly();
+std::wstring detailsUnavailableInMenu();
+// AD11: typing disarmed a live clear-all arm.
+std::wstring clearAllCancelled();
 std::wstring nothingToUndo();
 std::wstring nothingSelected();
 std::wstring nothingToCopy();

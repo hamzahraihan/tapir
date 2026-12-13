@@ -94,8 +94,28 @@ std::wstring_view clipboardSectionLabel(bool queryEmpty) noexcept;
 bool menuNamesItem(bool menuOpen, bool hasSelection) noexcept;
 // Absolute entry index for the details pane, or -1 when there is no valid
 // selection in range. Viewport-independent: a wheel-scrolled-offscreen
-// selection still resolves (mirrors selectedPinned's absolute resolution).
+// selection still resolves (mirrors targetPinned's absolute resolution).
 int detailsEntryIndex(std::size_t selected, std::size_t totalCount) noexcept;
+// AD1: the one effective-target resolution shared by the details pane and
+// every entry-acting surface (Del/Pin/Details/primary caps, Delete/Pin
+// keys, Enter): while the mouse hovers a visible row (menu closed) that
+// row is the target; otherwise the keyboard selection is. Returns -1
+// when neither resolves in range. A hovered row is visible by
+// construction, so the AD4 scroll-first funnel activates it directly.
+int effectiveTargetIndex(int hoveredRow, std::size_t scrollOffset,
+                         std::size_t selected, std::size_t totalCount,
+                         bool menuOpen) noexcept;
+// AD2: forward-delete would change nothing (non-empty query, collapsed
+// selection, caret at the end) — the handler explains instead of no-oping.
+bool deleteForwardWouldNoOp(std::wstring_view query, std::size_t caret,
+                            bool hasSelection) noexcept;
+// AD3: a delete-confirmation sentence rebuilt with the tail naming the
+// NEXT Ctrl+Z step now (text-first while a text step remains, else the
+// delete tail); a sentence carrying neither tail passes through unchanged.
+std::wstring rebuildUndoStatusTail(std::wstring_view status, bool textUndoNext);
+// AD4: primary cap label while the selection is offscreen is the scroll
+// cue (" Scroll to entry", key Enter); onscreen it is the mode verb.
+std::wstring_view primaryCapLabel(bool selectionOffscreen, bool appsMode) noexcept;
 // True when an edit changed the query text — status sentences clear on
 // query-changing edits (typing, Backspace/Delete repairs), not on
 // navigation keys that leave the text alone.
@@ -460,7 +480,16 @@ std::size_t ensureSelectionVisible(std::size_t selected, std::size_t scrollOffse
 int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t rowCount,
                        float searchHeightDip, float menuRowHeightDip,
                        float headerHeightDip = 0.0f, float topGapDip = 8.0f,
-                       float rowPaddingDip = 6.0f) noexcept;
+                       float rowPaddingDip = 6.0f,
+                       std::size_t scrollOffset = 0) noexcept;
+// AD10: how many menu rows fit in `availableDip` of row band (floor,
+// at least 1 when rows exist, never more than the total). A degenerate
+// row height returns the total (no viewport constraint).
+std::size_t menuVisibleRowCount(float availableDip, float rowHeightDip,
+                                std::size_t totalRows) noexcept;
+// AD10: window height clamped to the monitor work area (<= 0 work area
+// means unbounded — no live geometry supplied).
+int clampToWorkAreaDip(int desiredDip, int workAreaDip) noexcept;
 // Length of the leading run of rows that were launched before. Empty-query
 // ranking puts launched apps first, so the Frequent group - ranked by launch
 // count, not by any timestamp - is always a prefix of the rows in display order.
@@ -526,7 +555,16 @@ bool isWhitespaceOnlyText(std::wstring_view text) noexcept;
 // (the empty label sits in the Results rect) -> Root; anything else ->
 // Other (the caller resolves rows/menu items/containers, and
 // in-window points such as the command bar still land on Root, W6).
-enum class AtPointTarget { Root, Search, PaneSelectedRow, Other };
+enum class AtPointTarget {
+    Root,
+    Search,
+    PaneDisplayedRow,
+    // AD9: the pane shows the DISPLAYED entry (hovered row while
+    // hovering, else the selection); PaneSelectedRow is kept as an
+    // alias of the displayed-row value for the older Y4 callers/tests.
+    PaneSelectedRow = PaneDisplayedRow,
+    Other
+};
 struct AtPointBands {
     float xDip = 0.0f;
     float yDip = 0.0f;

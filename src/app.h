@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "anim.h"
@@ -31,10 +32,11 @@ struct Entry;
 } // namespace clipboard
 
 inline constexpr std::size_t kMaxResults = 256;
-// AB1/AC10: covers the clipboard list + Help (7) and the 14-entry help
-// list (the original 8 chords plus paging, pane scroll, clear-all,
-// ghost accept, right-click menu and clickable caps).
-inline constexpr std::size_t kMaxMoreActions = 14;
+// AB1/AC10/AD11: covers the clipboard list + Help (7) and the 16-entry
+// help list (the original 8 chords plus paging, pane scroll, clear-all,
+// ghost accept, right-click menu, clickable caps, caret-end Delete and
+// two-press offscreen Enter). AD10's menu viewport makes 16 reachable.
+inline constexpr std::size_t kMaxMoreActions = 16;
 inline constexpr unsigned int kIndexReadyMessage = WM_APP + 1;
 inline constexpr unsigned int kSettingsChangedMessage = WM_APP + 2;
 inline constexpr unsigned int kStartMenuChangedMessage = WM_APP + 7;
@@ -136,6 +138,11 @@ struct AppState {
     // leave the query unchanged do not clear it (see the clearStatus call
     // sites in window.cpp).
     std::wstring statusText;
+    // AD8: a capture invalidated the delete-undo snapshot while hidden;
+    // the sentence is stashed here and applied on the next show (only if
+    // no newer setStatus landed meanwhile — setStatus clears it).
+    std::optional<std::wstring> pendingStatusOnShow;
+    // (AD3 preservation rides statusRevision below, not a flag.)
     // Clear-all arm-and-confirm: the first invocation arms with the live
     // unpinned count and shows the arm sentence; a second invocation at
     // the same count executes (popup::clearAllConfirmed). Any
@@ -145,6 +152,13 @@ struct AppState {
     input::TextBuffer moreFilter;
     std::size_t moreSelected = 0;
     std::size_t moreCount = 0;
+    // AD10: first absolute menu row in the (work-area-capped) menu
+    // viewport; kept so the selected row stays visible and hit-testing
+    // matches the painted rows.
+    std::size_t moreScrollOffset = 0;
+    // AD3: bumped by setStatus/clearStatus so dispatchEditing can tell a
+    // handler-set sentence (even an identical rebuild) from a stale one.
+    std::uint64_t statusRevision = 0;
     std::array<popup::MoreItem, kMaxMoreActions> moreItems{};
     // Live label for the clear-all menu item ("Delete all unpinned (n)"),
     // owned here because MoreItem labels are views.

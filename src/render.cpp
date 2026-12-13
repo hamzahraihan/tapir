@@ -517,9 +517,29 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                            ? 0.0f
                            : textWidth(p, tapir::util::TextFormatId::key, modeKey,
                                        80.0f * scale, capH * scale) + 12.0f * scale;
-    const float slotW = activeW + inactiveW + keyW +
-                        (keyW > 0.0f && (activeW > 0.0f || inactiveW > 0.0f)
-                             ? 8.0f * scale : 0.0f);
+    // AD11: mode pills occupy FIXED slots (Apps left, Clipboard right)
+    // in both modes, so a mode switch restyles a slot instead of
+    // swapping pill positions. Slot widths measure each label in the
+    // mode format either way, keeping the pair's total stable.
+    const bool modePair =
+        (active == L"Apps" || active == L"Clipboard") && !inactive.empty();
+    const auto fixedSlotW = [&](std::wstring_view label) {
+        return label.empty()
+                   ? 0.0f
+                   : textWidthCustom(p, p.modeFormat.Get(), label,
+                                     pillMeasure, pillH * scale) +
+                         16.0f * scale;
+    };
+    const float appsSlotW =
+        modePair ? fixedSlotW(view.activeModeIndex == 0 ? active : inactive)
+                 : 0.0f;
+    const float clipboardSlotW =
+        modePair ? fixedSlotW(view.activeModeIndex == 1 ? active : inactive)
+                 : 0.0f;
+    const float pillsW = modePair ? appsSlotW + clipboardSlotW
+                                  : activeW + inactiveW;
+    const float slotW = pillsW + keyW +
+                        (keyW > 0.0f && pillsW > 0.0f ? 8.0f * scale : 0.0f);
 
     float textW = width - textX - slotW - 12.0f * scale;
     // Y7.8: clear last draw's pill rects BEFORE the early return below,
@@ -653,9 +673,45 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     p.modePillCount = 0;
     p.modePillTopDip = pillTop / scale;
     p.modePillHeightDip = pillH;
-    const bool modePillsShown =
-        (active == L"Apps" || active == L"Clipboard") && !inactive.empty();
-    if (!active.empty()) {
+    const bool modePillsShown = modePair;
+    if (modePillsShown) {
+        // AD11: fixed slots — Apps always left, Clipboard always right;
+        // the active slot restyles in place on a mode switch. Hit rects
+        // store the SLOT's mode (0 Apps, 1 Clipboard), not the role.
+        const std::wstring_view slotLabels[2] = {
+            view.activeModeIndex == 0 ? active : inactive,
+            view.activeModeIndex == 1 ? active : inactive};
+        const float slotWidths[2] = {appsSlotW, clipboardSlotW};
+        for (int slot = 0; slot < 2; ++slot) {
+            const float wdt = slotWidths[slot];
+            const bool isActive =
+                static_cast<std::size_t>(slot) == view.activeModeIndex;
+            if (p.modePillCount < p.modePills.size()) {
+                p.modePills[p.modePillCount++] = {x / scale, wdt / scale, slot};
+            }
+            if (isActive) {
+                const D2D1_RECT_F pill =
+                    D2D1::RectF(x, pillTop, x + wdt, pillTop + pillH * scale);
+                ID2D1Brush* pillTextBrush =
+                    p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
+                fillRounded(p, pill, pillH * 0.5f * scale, p.selection.Get());
+                drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush,
+                                  slotLabels[slot], x + 8.0f * scale, pillTop,
+                                  wdt - 16.0f * scale, pillH * scale, false);
+            } else {
+                drawSegmentCustom(p, p.labelFormat.Get(), p.muted.Get(),
+                                  slotLabels[slot], x + 6.0f * scale, 0.0f,
+                                  wdt - 12.0f * scale, height, false);
+                p.target->DrawRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(x, pillTop, x + wdt,
+                                    pillTop + pillH * scale),
+                        pillH * 0.5f * scale, pillH * 0.5f * scale),
+                    p.muted.Get(), scale);
+            }
+            x += wdt;
+        }
+    } else if (!active.empty()) {
         const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + activeW,
                                              pillTop + pillH * scale);
         ID2D1Brush* pillTextBrush =
@@ -670,11 +726,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         }
         x += activeW;
     }
-    if (!inactive.empty()) {
-        if (modePillsShown) {
-            p.modePills[p.modePillCount++] = {x / scale, inactiveW / scale,
-                                              1 - static_cast<int>(view.activeModeIndex)};
-        }
+    if (!modePillsShown && !inactive.empty()) {
         drawSegmentCustom(p, p.labelFormat.Get(), p.muted.Get(), inactive,
                           x + 6.0f * scale, 0.0f, inactiveW - 12.0f * scale,
                           height, false);
@@ -957,7 +1009,17 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
     if (menu.rowCount == 0 && menu.rows == nullptr) return y;
 
     const bool empty = menu.rowCount == 0;
-    const std::size_t count = empty ? 1 : menu.rowCount;
+    // AD10: draw only the visible viewport slice; the card height,
+    // hit-testing and AT rects all key on the same slice.
+    const std::size_t firstRow =
+        empty ? 0 : std::min(menu.firstVisibleRow, menu.rowCount - 1);
+    const std::size_t visibleCount =
+        empty ? 1
+              : (menu.visibleRowCount > 0
+                     ? std::min(menu.visibleRowCount,
+                                menu.rowCount - firstRow)
+                     : menu.rowCount - firstRow);
+    const std::size_t count = visibleCount;
     const float x = 16.0f * scale;
     // Naming band for the selected item (section-header height, muted
     // section-style text); omitted entirely when there is no item to name.
@@ -982,15 +1044,18 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
         const D2D1_RECT_F row = D2D1::RectF(x + 4.0f * scale, rowY,
                                              x + menuWidth - 4.0f * scale,
                                              rowY + rowHeight - 2.0f * scale);
-        const bool selected = !empty && menu.rows[i].selected;
+        const bool selected = !empty && menu.rows[firstRow + i].selected;
         if (selected) {
-            fillRounded(p, row, 5.0f * scale, p.selection.Get());
+            // AD7: help rows carry no action pill (focus accent below
+            // stays, so keyboard position still reads).
+            if (!menu.help) fillRounded(p, row, 5.0f * scale, p.selection.Get());
             p.target->FillRectangle(
                 D2D1::RectF(x + 8.0f * scale, rowY + 6.0f * scale,
                             x + 11.0f * scale, rowY + rowHeight - 8.0f * scale),
                 p.highContrast ? p.selectionForeground.Get() : p.accent.Get());
         }
-        const std::wstring_view label = empty ? L"No actions" : menu.rows[i].label;
+        const std::wstring_view label =
+            empty ? L"No actions" : menu.rows[firstRow + i].label;
         const tapir::util::TextFormatId labelFormat =
             empty ? tapir::util::TextFormatId::subtitle : tapir::util::TextFormatId::title;
         ID2D1Brush* labelBrush =

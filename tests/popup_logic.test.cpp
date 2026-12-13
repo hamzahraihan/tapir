@@ -320,13 +320,13 @@ TEST_CASE("no selection withholds row-dependent actions but keeps context action
 
 TEST_CASE("AB1 help items list the core chords and modes") {
     const auto items = tapir::popup::helpItems();
-    REQUIRE_EQ(items.size(), 14U);
+    REQUIRE_EQ(items.size(), 16U);
     CHECK_EQ(items[0].label, L"Tab — switch Apps / Clipboard");
     CHECK_EQ(items[1].label, L"Enter — open / paste selected");
     CHECK_EQ(items[2].label, L"Shift+Enter — copy only (Clipboard)");
     CHECK_EQ(items[3].label, L"Del — delete entry or forward-delete text");
     CHECK_EQ(items[4].label, L"Ctrl+Z — undo text / deletion");
-    CHECK_EQ(items[5].label, L"Ctrl+D — toggle details pane");
+    CHECK_EQ(items[5].label, L"Ctrl+D (clipboard) — toggle details pane");
     CHECK_EQ(items[6].label, L"Ctrl+K — actions menu");
     CHECK_EQ(items[7].label, L"Esc — close menu / clear / hide");
     // AC10: the previously omitted chords/mouse paths, one line each.
@@ -336,12 +336,16 @@ TEST_CASE("AB1 help items list the core chords and modes") {
     CHECK_EQ(items[11].label, L"Right — accept ghost completion");
     CHECK_EQ(items[12].label, L"Right-click row — actions menu");
     CHECK_EQ(items[13].label, L"Click a cap — run its action");
+    // AD11: caret-end Delete, qualified Ctrl+D (above), two-press Enter.
+    CHECK_EQ(items[14].label, L"Del at end — nothing after the cursor");
+    CHECK_EQ(items[15].label, L"Enter offscreen — scrolls first, press again");
     for (const auto& item : items) CHECK(item.action == MoreAction::HelpText);
-    MoreItem out[14]{};
-    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 14U);
+    MoreItem out[16]{};
+    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 16U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"tab", out), 1U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"ctrl+z", out), 1U);
-    CHECK_EQ(tapir::popup::filterHelpItems(L"page", out), 2U);
+    // AD11: "page" also subsequence-matches "press again" in the new entry.
+    CHECK_EQ(tapir::popup::filterHelpItems(L"page", out), 3U);
 }
 
 TEST_CASE("accessible root description falls back to the empty-state label") {
@@ -1279,7 +1283,7 @@ TEST_CASE("Y4 AT point bands: pane, right bound, empty state, search") {
                             true, true, false, false};
     // Pane point maps to the selected row even with no visibility input
     // (an offscreen selection still shows in the pane by design).
-    CHECK(tapir::popup::atPointTarget(pane) == AtPointTarget::PaneSelectedRow);
+    CHECK(tapir::popup::atPointTarget(pane) == AtPointTarget::PaneDisplayedRow);
     // Outside the window on the right -> Root, never the pane/row.
     AtPointBands outside = pane;
     outside.xDip = 680.0f; // == list+pane
@@ -1319,7 +1323,7 @@ TEST_CASE("Y4 AT point bands: pane, right bound, empty state, search") {
     CHECK(tapir::popup::atPointTarget(below) == AtPointTarget::Root);
     below.xDip = 500.0f;
     below.yDip = 399.0f; // still inside: pane mapping intact
-    CHECK(tapir::popup::atPointTarget(below) == AtPointTarget::PaneSelectedRow);
+    CHECK(tapir::popup::atPointTarget(below) == AtPointTarget::PaneDisplayedRow);
     // No selection: pane point is not a selected-row hit.
     AtPointBands nosel = pane;
     nosel.hasSelection = false;
@@ -1567,13 +1571,14 @@ TEST_CASE("AB3 rank-1 caps yield as a group so Details flows to line 2 with Pin"
     CHECK_FALSE(d.statusEllipsized);
 }
 
-TEST_CASE("AB9e estimator cap padding scales with the text factor") {
+TEST_CASE("AB9e/AD10c estimator cap padding is fixed DIP (painter truth)") {
     const tapir::popup::BarCapText cap{L"Del", L" Delete", 0};
-    // At 1.0: key 3*5.15+12, gap 6, label 6*5.35. At 2.0 every term doubles.
+    // At 1.0: key 3*5.15+12, gap 6, label 6*5.35. At 2.0 only the char
+    // terms scale; the painter's 12/6 DIP padding is fixed (scale=1.0 draw).
     CHECK_EQ(tapir::popup::estimatedCapBlockDip(cap, 1.0f), doctest::Approx(65.55f));
-    CHECK_EQ(tapir::popup::estimatedCapBlockDip(cap, 2.0f), doctest::Approx(131.1f));
+    CHECK_EQ(tapir::popup::estimatedCapBlockDip(cap, 2.0f), doctest::Approx(113.1f));
     CHECK_EQ(tapir::popup::ellipsizedPrimaryMinWidthDip(L"Enter", 2.0f),
-             doctest::Approx((5.0f * 5.15f * 2.0f + 24.0f) + 12.0f + 5.35f * 2.0f));
+             doctest::Approx((5.0f * 5.15f * 2.0f + 12.0f) + 6.0f + 5.35f * 2.0f));
 }
 
 TEST_CASE("AB4 statusPromisesUndo accepts the undo-text-first tail end-anchored") {
@@ -1587,7 +1592,7 @@ TEST_CASE("AB4 statusPromisesUndo accepts the undo-text-first tail end-anchored"
 
 TEST_CASE("AB7 details cap labels the close action while the pane is open") {
     CHECK_EQ(tapir::popup::detailsCapLabel(false), L" Details");
-    CHECK_EQ(tapir::popup::detailsCapLabel(true), L" Close");
+    CHECK_EQ(tapir::popup::detailsCapLabel(true), L" Close details");
 }
 
 TEST_CASE("AB7 keyboard pane scroll clamps to the measured maximum") {
@@ -1707,4 +1712,125 @@ TEST_CASE("AC11 B(h) bar right reserve is a caller-scaled margin") {
     const BarLayoutDecision large = decideBarLayout(
         680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 160.0f);
     CHECK_FALSE(large.leftShown[0]);
+}
+
+TEST_CASE("AD1 effective target is the hovered visible row, else the selection") {
+    using tapir::popup::effectiveTargetIndex;
+    // Hover active (visible row 2 under scroll offset 10) binds caps/pane.
+    CHECK_EQ(effectiveTargetIndex(2, 10, 0, 20, false), 12);
+    // No hover: keyboard selection targets.
+    CHECK_EQ(effectiveTargetIndex(-1, 10, 3, 20, false), 3);
+    // Menu open: hover never binds (the menu targets the selection).
+    CHECK_EQ(effectiveTargetIndex(2, 10, 3, 20, true), 3);
+    // Hover past the end falls back to a valid selection.
+    CHECK_EQ(effectiveTargetIndex(9, 15, 3, 20, false), 3);
+    // No valid selection and no hover: none.
+    CHECK_EQ(effectiveTargetIndex(-1, 0, 0, 0, false), -1);
+    CHECK_EQ(effectiveTargetIndex(0, 0, 0, 0, false), -1);
+}
+
+TEST_CASE("AD2 forward delete no-ops only at caret end with collapsed selection") {
+    using tapir::popup::deleteForwardWouldNoOp;
+    CHECK(deleteForwardWouldNoOp(L"abc", 3, false));
+    CHECK_FALSE(deleteForwardWouldNoOp(L"abc", 1, false)); // caret mid-text acts
+    CHECK_FALSE(deleteForwardWouldNoOp(L"abc", 3, true));  // ranged selection acts
+    CHECK_FALSE(deleteForwardWouldNoOp(L"", 0, false));    // empty field deletes entry
+}
+
+TEST_CASE("AD3 undo tail rebuild follows the next-undo truth table") {
+    using tapir::popup::rebuildUndoStatusTail;
+    // Text step consumed: text-first tail becomes the delete tail.
+    CHECK_EQ(rebuildUndoStatusTail(L"Deleted \"x\" (Ctrl+Z undo text first)", false),
+             L"Deleted \"x\" (Ctrl+Z to undo)");
+    // A text step is (again) next: delete tail becomes text-first.
+    CHECK_EQ(rebuildUndoStatusTail(L"Deleted 2 clipboard items (Ctrl+Z to undo)", true),
+             L"Deleted 2 clipboard items (Ctrl+Z undo text first)");
+    // Already-correct tail is unchanged; non-undo sentences pass through.
+    CHECK_EQ(rebuildUndoStatusTail(L"Deleted \"x\" (Ctrl+Z to undo)", false),
+             L"Deleted \"x\" (Ctrl+Z to undo)");
+    CHECK_EQ(rebuildUndoStatusTail(L"Copied \"x\"", true), L"Copied \"x\"");
+}
+
+TEST_CASE("AD4 primary cap label is a scroll cue while the selection is offscreen") {
+    using tapir::popup::primaryCapLabel;
+    CHECK_EQ(primaryCapLabel(true, false), L" Scroll to entry");
+    CHECK_EQ(primaryCapLabel(true, true), L" Scroll to entry");
+    CHECK_EQ(primaryCapLabel(false, false), L" Paste");
+    CHECK_EQ(primaryCapLabel(false, true), L" Open");
+}
+
+TEST_CASE("AD9 pane point target kind is the displayed row") {
+    using tapir::popup::AtPointTarget;
+    tapir::popup::AtPointBands pane;
+    pane.xDip = 700.0f;
+    pane.yDip = 200.0f;
+    pane.listWidthDip = 680.0f;
+    pane.paneWidthDip = 280.0f;
+    pane.searchHeightDip = 62.0f;
+    pane.detailsShown = true;
+    pane.hasSelection = true;
+    CHECK(tapir::popup::atPointTarget(pane) == AtPointTarget::PaneDisplayedRow);
+    // No displayed entry (no selection/hover target): pane point is Other.
+    pane.hasSelection = false;
+    CHECK(tapir::popup::atPointTarget(pane) == tapir::popup::AtPointTarget::Other);
+}
+
+TEST_CASE("AD10 menu visible rows and height clamp are pure and bounded") {
+    using tapir::popup::clampToWorkAreaDip;
+    using tapir::popup::menuVisibleRowCount;
+    CHECK_EQ(menuVisibleRowCount(360.0f, 36.0f, 16), 10U);
+    CHECK_EQ(menuVisibleRowCount(360.0f, 36.0f, 5), 5U);
+    CHECK_EQ(menuVisibleRowCount(10.0f, 36.0f, 16), 1U); // at least one row
+    CHECK_EQ(menuVisibleRowCount(360.0f, 36.0f, 0), 0U);
+    CHECK_EQ(menuVisibleRowCount(360.0f, 0.0f, 16), 16U); // degenerate row height
+    CHECK_EQ(clampToWorkAreaDip(981, 720), 720);
+    CHECK_EQ(clampToWorkAreaDip(500, 720), 500);
+    CHECK_EQ(clampToWorkAreaDip(500, 0), 500); // 0 work area = unbounded
+}
+
+TEST_CASE("AD5 line-2 relative order is stable across status lengths (partial)") {
+    using tapir::popup::BarCapText;
+    // AD5 partial (see ui-spec deviation): line1/line2 membership still
+    // follows wrap-on-yield (AA1/Z5 win over full stabilization), but the
+    // RELATIVE line-2 order never changes with sentence length.
+    const std::array<BarCapText, 6> left{
+        BarCapText{L"Del", L" Delete", 2},
+        BarCapText{L"Ctrl+P", L" Pin", 1},
+        BarCapText{L"Ctrl+Z", L" Undo", 3},
+        BarCapText{L"Right", L" Complete", 4},
+        BarCapText{L"Ctrl+Shift+Delete", L" Delete all", 0},
+        BarCapText{L"Ctrl+D", L" Details", 1}};
+    const std::array<float, 6> leftW{50.0f, 50.0f, 50.0f, 50.0f, 50.0f, 50.0f};
+    const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
+    const std::array<float, 1> rightW{100.0f};
+    const BarLayoutDecision shorty = decideBarLayout(
+        680.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
+    const BarLayoutDecision longy = decideBarLayout(
+        680.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
+    REQUIRE_EQ(shorty.line2Count, 2U);
+    REQUIRE_EQ(longy.line2Count, 4U);
+    // The heavier state's line 2 starts with the lighter state's whole
+    // line 2, in the same order (Pin, Details, then Del, Undo).
+    CHECK_EQ(longy.line2Order[0], shorty.line2Order[0]);
+    CHECK_EQ(longy.line2Order[1], shorty.line2Order[1]);
+    CHECK_EQ(longy.line2Order[2], 0U); // Del
+    CHECK_EQ(longy.line2Order[3], 2U); // Undo
+}
+
+TEST_CASE("AD10 menu hit-test accounts for the scroll offset") {
+    const float search = 62.0f;
+    const float rowH = 36.0f;
+    // Offset 5: the first drawn row is absolute row 5.
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, 680.0f, 16, search, rowH,
+                                0.0f, 8.0f, 6.0f, 5),
+             5);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f + rowH, 680.0f, 16, search, rowH,
+                                0.0f, 8.0f, 6.0f, 5),
+             6);
+    // A point past the drawn window (offset + visible span we pass as
+    // rowCount is the absolute count; the window caller bounds it) — here
+    // offset beyond the count hits nothing.
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 14.0f, 680.0f, 16, search, rowH,
+                                0.0f, 8.0f, 6.0f, 16),
+             -1);
 }

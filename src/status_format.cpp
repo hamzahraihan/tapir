@@ -127,10 +127,10 @@ std::wstring scrolledToEntry(std::wstring_view name, bool appsMode, bool copyOnl
             shown = name.substr(0, kMaxNameChars - 1);
             truncated = true;
         }
-        text.push_back(L'\'');
+        text.push_back(L'"');
         text.append(shown);
         if (truncated) text.push_back(L'\u2026');
-        text.push_back(L'\'');
+        text.push_back(L'"');
     }
     text += appsMode ? L" \u2014 Enter again to open"
                      : (copyOnly ? L" \u2014 Enter again to copy"
@@ -185,6 +185,22 @@ std::wstring copyFailure() {
 
 std::wstring nothingSelected() {
     return failureSentence(L"Nothing selected");
+}
+
+std::wstring nothingAfterCursor() {
+    return L"Nothing after the cursor";
+}
+
+std::wstring detailsClipboardOnly() {
+    return L"Details are for clipboard entries";
+}
+
+std::wstring detailsUnavailableInMenu() {
+    return failureSentence(L"Ctrl+D is unavailable in menu");
+}
+
+std::wstring clearAllCancelled() {
+    return L"Clear-all cancelled";
 }
 
 std::wstring nothingToUndo() {
