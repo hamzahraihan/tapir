@@ -129,14 +129,19 @@ struct Painter::Impl {
     ComPtr<IDWriteTextFormat> sectionFormat;
     ComPtr<IDWriteTextFormat> modeFormat;
     ComPtr<IDWriteTextFormat> statusFormat;
+    // AH16: plain notices draw in normal weight so weight (plus the ✕ and
+    // hue) separates them from failure sentences, which stay semibold.
+    ComPtr<IDWriteTextFormat> statusNoticeFormat;
     float textScale = 1.0f;
     ComPtr<IDWriteTextFormat> detailsFormat;
     ComPtr<IDWriteTextFormat> detailsMonoFormat;
     tapir::util::BoundedTextLayoutCache<CachedLayout> layoutCache;
     CachedLayout scratchLayout;
     // Mode-pill hit rects from the most recent search-row draw (DIPs);
-    // empty while the menu's Actions pill is shown.
-    std::array<popup::ModePillHit, 3> modePills{}; // 2 pills + Tab chip (AA7.5)
+    // empty while the menu's Actions pill is shown. Only the two mode
+    // pills are stored - the Tab chip is a passive hint (AG8d) - so the
+    // third slot is spare capacity.
+    std::array<popup::ModePillHit, 3> modePills{};
     std::size_t modePillCount = 0;
     float modePillTopDip = 0.0f;
     float modePillHeightDip = 0.0f;
@@ -158,6 +163,8 @@ struct Painter::Impl {
     std::array<int, 11> drawnCapLine{}; // kinds 1..10 (AF8 adds Help)
     bool barDrawnValid = false;
     int drawnBarWrapped = -1;
+    // AH15: the list scroll thumb geometry of the most recent draw.
+    ScrollThumbInfo scrollThumb;
     struct CapHit {
         float left = 0.0f;
         float top = 0.0f;
@@ -358,6 +365,7 @@ bool createFormats(Impl& p) {
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.sectionFormat) ||
         !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.modeFormat) ||
         !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.statusFormat) ||
+        !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, p.statusNoticeFormat) ||
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsFormat) ||
         !makeFormat(monoFamily, 14.0f, DWRITE_FONT_WEIGHT_NORMAL, p.detailsMonoFormat)) {
         return false;
@@ -382,6 +390,7 @@ bool createFormats(Impl& p) {
     configureFormat(p.sectionFormat.Get());
     configureFormat(p.modeFormat.Get());
     configureFormat(p.statusFormat.Get());
+    configureFormat(p.statusNoticeFormat.Get());
     configureWrappedFormat(p.detailsFormat.Get());
     configureWrappedFormat(p.detailsMonoFormat.Get());
     return true;
@@ -548,12 +557,45 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const float clipboardSlotW =
         modePair ? fixedSlotW(view.activeModeIndex == 1 ? active : inactive)
                  : 0.0f;
-    const float pillsW = modePair ? appsSlotW + clipboardSlotW
-                                  : activeW + inactiveW;
-    const float slotW = pillsW + keyW +
-                        (keyW > 0.0f && pillsW > 0.0f ? 8.0f * scale : 0.0f);
-
-    float textW = width - textX - slotW - 12.0f * scale;
+    // AH12: the query field is the one thing this row must always show.
+    // At extreme narrow widths with 2.0x text the pills + Tab chip can eat
+    // the whole row (the old early return then drew NOTHING - no query, no
+    // pills, no chip). Yield the passive Tab chip first, then the inactive
+    // pill, then the active pill, keeping a legible minimum for the text.
+    constexpr float kMinSearchTextDip = 48.0f;
+    bool showTabChip = keyW > 0.0f;
+    bool showPairActive = modePair;
+    bool showPairInactive = modePair;
+    bool showActivePill = !modePair && !active.empty();
+    bool showInactivePill = !modePair && !inactive.empty();
+    float slotW = 0.0f;
+    float textW = 0.0f;
+    const auto recomputeSearchSlots = [&]() {
+        float pills = 0.0f;
+        if (modePair) {
+            if (showPairActive) {
+                pills += view.activeModeIndex == 0 ? appsSlotW : clipboardSlotW;
+            }
+            if (showPairInactive) {
+                pills += view.activeModeIndex == 0 ? clipboardSlotW : appsSlotW;
+            }
+        } else {
+            if (showActivePill) pills += activeW;
+            if (showInactivePill) pills += inactiveW;
+        }
+        slotW = pills + (showTabChip ? keyW : 0.0f) +
+                (showTabChip && pills > 0.0f ? 8.0f * scale : 0.0f);
+        textW = width - textX - slotW - 12.0f * scale;
+    };
+    recomputeSearchSlots();
+    const auto starved = [&]() {
+        return textW < kMinSearchTextDip * scale;
+    };
+    if (starved()) { showTabChip = false; recomputeSearchSlots(); }
+    if (starved() && modePair) { showPairInactive = false; recomputeSearchSlots(); }
+    if (starved() && modePair) { showPairActive = false; recomputeSearchSlots(); }
+    if (starved()) { showInactivePill = false; recomputeSearchSlots(); }
+    if (starved()) { showActivePill = false; recomputeSearchSlots(); }
     // Y7.8: clear last draw's pill rects BEFORE the early return below,
     // so a too-narrow frame cannot leave stale pills clickable.
     p.modePillCount = 0;
@@ -698,19 +740,21 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     p.modePillCount = 0;
     p.modePillTopDip = pillTop / scale;
     p.modePillHeightDip = pillH;
-    const bool modePillsShown = modePair;
-    if (modePillsShown) {
+    if (modePair) {
         // AD11: fixed slots — Apps always left, Clipboard always right;
         // the active slot restyles in place on a mode switch. Hit rects
         // store the SLOT's mode (0 Apps, 1 Clipboard), not the role.
+        // AH12: a slot yielded under width starvation is not drawn and not
+        // stored, so hit-testing never outlives the painted pill.
         const std::wstring_view slotLabels[2] = {
             view.activeModeIndex == 0 ? active : inactive,
             view.activeModeIndex == 1 ? active : inactive};
         const float slotWidths[2] = {appsSlotW, clipboardSlotW};
         for (int slot = 0; slot < 2; ++slot) {
-            const float wdt = slotWidths[slot];
             const bool isActive =
                 static_cast<std::size_t>(slot) == view.activeModeIndex;
+            if (isActive ? !showPairActive : !showPairInactive) continue;
+            const float wdt = slotWidths[slot];
             if (p.modePillCount < p.modePills.size()) {
                 p.modePills[p.modePillCount++] = {x / scale, wdt / scale, slot};
             }
@@ -736,35 +780,33 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             }
             x += wdt;
         }
-    } else if (!active.empty()) {
-        const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + activeW,
-                                             pillTop + pillH * scale);
-        ID2D1Brush* pillTextBrush =
-            p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
-        fillRounded(p, pill, pillH * 0.5f * scale, p.selection.Get());
-        drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush, active,
-                          x + 8.0f * scale, pillTop, activeW - 16.0f * scale,
-                          pillH * scale, false);
-        if (modePillsShown) {
-            p.modePills[p.modePillCount++] = {x / scale, activeW / scale,
-                                              static_cast<int>(view.activeModeIndex)};
+    } else {
+        if (showActivePill) {
+            const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + activeW,
+                                                 pillTop + pillH * scale);
+            ID2D1Brush* pillTextBrush =
+                p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
+            fillRounded(p, pill, pillH * 0.5f * scale, p.selection.Get());
+            drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush, active,
+                              x + 8.0f * scale, pillTop, activeW - 16.0f * scale,
+                              pillH * scale, false);
+            x += activeW;
         }
-        x += activeW;
+        if (showInactivePill) {
+            drawSegmentCustom(p, p.labelFormat.Get(), p.muted.Get(), inactive,
+                              x + 6.0f * scale, 0.0f, inactiveW - 12.0f * scale,
+                              height, false);
+            // AB9c: a subtle visible outline so the inactive pill reads as
+            // a clickable place, not bare text (its hit rect exists, AA7.5).
+            p.target->DrawRoundedRectangle(
+                D2D1::RoundedRect(
+                    D2D1::RectF(x, pillTop, x + inactiveW, pillTop + pillH * scale),
+                    pillH * 0.5f * scale, pillH * 0.5f * scale),
+                p.muted.Get(), scale);
+            x += inactiveW;
+        }
     }
-    if (!modePillsShown && !inactive.empty()) {
-        drawSegmentCustom(p, p.labelFormat.Get(), p.muted.Get(), inactive,
-                          x + 6.0f * scale, 0.0f, inactiveW - 12.0f * scale,
-                          height, false);
-        // AB9c: a subtle visible outline so the inactive pill reads as
-        // a clickable place, not bare text (its hit rect exists, AA7.5).
-        p.target->DrawRoundedRectangle(
-            D2D1::RoundedRect(
-                D2D1::RectF(x, pillTop, x + inactiveW, pillTop + pillH * scale),
-                pillH * 0.5f * scale, pillH * 0.5f * scale),
-            p.muted.Get(), scale);
-        x += inactiveW;
-    }
-    if (!modeKey.empty()) {
+    if (showTabChip) {
         x += 8.0f * scale;
         // AG8d: the Tab chip is a passive KEYBOARD hint now, not a third
         // mode-switch target - the two pills are the one affordance
@@ -881,15 +923,6 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
             fillRounded(p, D2D1::RectF(14.0f * scale, pillTop, 17.0f * scale, pillBottom),
                         1.5f * scale, pillBrush);
         }
-        // AG1: a bound row (hover == selection) is armed - the next click
-        // activates. The selection fill alone looked inert, so the armed
-        // row carries the hover outline too: fill + pill + outline reads
-        // "this is the target" instead of "this is just highlighted".
-        if (row.armed) {
-            p.target->DrawRoundedRectangle(
-                D2D1::RoundedRect(area, 8.0f * scale, 8.0f * scale),
-                highContrast ? p.foreground.Get() : p.accent.Get(), scale);
-        }
     } else if (row.hovered) {
         // Inspect-state hover (selection wheel-scrolled offscreen): the
         // subtle fill alone reads as selection at a glance, so the
@@ -966,7 +999,8 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     // the title reserve below consumes the measured stamp width.
     const float stampW =
         hasStamp ? textWidth(p, tapir::util::TextFormatId::label,
-                             row.timestampLabel, 220.0f * scale, subBoxH * scale)
+                             row.timestampLabel, scaledTextBoxDip(220.0f, factor),
+                             subBoxH * scale)
                  : 0.0f;
     const bool stampOnTitle = hasStamp && row.subtitle.empty();
 
@@ -1348,6 +1382,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // sentence arriving never moves a cap. `height` is the full bar
     // (barLines builder-sized lines).
     const bool hasStatusTop = !status.empty();
+    // AH16: the status format follows the sentence class - plain notices
+    // draw in normal weight, ✕ failures in semibold.
+    IDWriteTextFormat* statusFormat =
+        (!status.empty() && status.front() == L'\u2715') ? p.statusFormat.Get()
+                                                        : p.statusNoticeFormat.Get();
     const int barLinesTotal =
         bar.barLines > 0 ? bar.barLines
                          : (bar.wrapped ? 2 : 1) + (hasStatusTop ? 1 : 0);
@@ -1410,11 +1449,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // per-char estimates feed the same decision at assembly time).
     const bool hasStatus = !status.empty();
     const float statusW =
-        hasStatus ? textWidthCustom(p, p.statusFormat.Get(), status,
+        hasStatus ? textWidthCustom(p, statusFormat, status,
                                      10000.0f * scale, singleH)
                   : 0.0f;
     const float statusFloorW =
-        hasStatus ? textWidthCustom(p, p.statusFormat.Get(),
+        hasStatus ? textWidthCustom(p, statusFormat,
                                      popup::statusFloorText(status),
                                      10000.0f * scale, singleH)
                   : 0.0f;
@@ -1688,7 +1727,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         const float available = std::max(0.0f, width - 2.0f * barMargin);
         if (available > 0.0f) {
             const float ellipsisW =
-                textWidthCustom(p, p.statusFormat.Get(), L"\u2026",
+                textWidthCustom(p, statusFormat, L"\u2026",
                                 10000.0f * scale, singleH);
             std::wstring shown;
             bool haveShown = false;
@@ -1699,12 +1738,12 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 const std::wstring_view tail = popup::statusRemedyTail(status);
                 if (!tail.empty()) {
                     const float tailW = textWidthCustom(
-                        p, p.statusFormat.Get(), tail, 10000.0f * scale, singleH);
+                        p, statusFormat, tail, 10000.0f * scale, singleH);
                     const float headBudget = available - tailW;
                     if (headBudget >= ellipsisW) {
                         const std::wstring_view head =
                             status.substr(0, status.size() - tail.size());
-                        shown = fitToWidth(p, p.statusFormat.Get(), head,
+                        shown = fitToWidth(p, statusFormat, head,
                                            headBudget, singleH, true);
                         shown.append(tail);
                         haveShown = true;
@@ -1714,7 +1753,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                     // Y1: the untailed fit word-bounds too (the armed
                     // prompt has no remedy tail) — no bare mid-word stub
                     // where a boundary exists in the fitted run.
-                    shown = fitToWidth(p, p.statusFormat.Get(), status,
+                    shown = fitToWidth(p, statusFormat, status,
                                        available, singleH, true);
                     haveShown = true;
                 }
@@ -1724,7 +1763,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 ID2D1Brush* statusBrush =
                     shown.front() == L'\u2715' ? p.failureText.Get()
                                                : p.statusText.Get();
-                drawSegmentCustom(p, p.statusFormat.Get(), statusBrush, shown,
+                drawSegmentCustom(p, statusFormat, statusBrush, shown,
                                   barMargin, statusY, available, singleH);
             }
         }
@@ -1862,6 +1901,10 @@ float Painter::detailsMaxScrollDip() const {
     return impl_ != nullptr ? impl_->detailsMaxScrollDip : 0.0f;
 }
 
+ScrollThumbInfo Painter::scrollThumb() const {
+    return impl_ != nullptr ? impl_->scrollThumb : ScrollThumbInfo{};
+}
+
 void Painter::setTarget(ComPtr<ID2D1RenderTarget> target) {
     if (!impl_ || !target) return;
     impl_->target = std::move(target);
@@ -1897,6 +1940,7 @@ void Painter::draw(const PaletteView& view) {
     p.drawnCapLine.fill(0);
     p.barDrawnValid = false;
     p.drawnBarWrapped = -1;
+    p.scrollThumb = ScrollThumbInfo{};
     // If the text-size factor moved without an applySettings recreation
     // (e.g. a settings broadcast that skipped it), recreate formats and
     // drop cached layouts here so no frame mixes old/new text metrics.
@@ -2076,6 +2120,16 @@ void Painter::draw(const PaletteView& view) {
                 fillRounded(p, D2D1::RectF(trackX, thumbTop, trackX + 3.0f * scale,
                                             thumbTop + thumb.heightDip * scale),
                             scale, p.accent.Get());
+                // AH15: record the geometry so the window can drag it.
+                p.scrollThumb.shown = true;
+                p.scrollThumb.leftDip = trackX / scale;
+                p.scrollThumb.topDip = thumbTop / scale;
+                p.scrollThumb.widthDip = 3.0f;
+                p.scrollThumb.heightDip = thumb.heightDip;
+                p.scrollThumb.trackTopDip = searchHeight / scale;
+                p.scrollThumb.trackHeightDip = trackHeightDip;
+                p.scrollThumb.totalRows = view.totalRowCount;
+                p.scrollThumb.visibleRows = view.rowCount;
             }
         }
         drawCommandBar(p, view.commands, view.status, y, listWidth, barHeight, scale);

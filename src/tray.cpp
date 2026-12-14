@@ -12,7 +12,10 @@ namespace tapir::tray {
 namespace {
 
 constexpr UINT kTrayIconId = 1;
-constexpr const wchar_t* kAnimationsLabel = L"Show/Hide animation";
+// AH16: the toggle's label names the setting, and a Show item gives the
+// hidden popup a discoverable path from the tray (left click already toggles).
+constexpr const wchar_t* kShowLabel = L"Show";
+constexpr const wchar_t* kAnimationsLabel = L"Animations";
 constexpr const wchar_t* kSettingsLabel = L"Settings";
 constexpr const wchar_t* kRefreshIndexLabel = L"Refresh app index";
 constexpr const wchar_t* kOpenConfigLabel = L"Open config";
@@ -55,7 +58,8 @@ bool buildMenu() {
         discardMenu();
         return false;
     }
-    if (!appendItem(g_menu, Command::Animations, kAnimationsLabel, g_animationsChecked) ||
+    if (!appendItem(g_menu, Command::Show, kShowLabel, false) ||
+        !appendItem(g_menu, Command::Animations, kAnimationsLabel, g_animationsChecked) ||
         !appendItem(g_menu, Command::Settings, kSettingsLabel, false) ||
         !appendItem(g_menu, Command::RefreshIndex, kRefreshIndexLabel, false)) {
         DestroyMenu(openConfig);

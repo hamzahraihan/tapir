@@ -50,7 +50,14 @@ struct AppState {
     ~AppState();
 
     HWND popup = nullptr;
+    // AH16: row tooltip (launch target) owned by the popup; null if creation
+    // failed (the feature is then simply absent).
+    HWND tooltip = nullptr;
     HWND previous = nullptr;
+    // AH3: the hotkey text that is actually registered right now (empty
+    // when none). A rejected new hotkey restores this instead of leaving
+    // the launcher with none.
+    std::wstring activeHotkey;
     int hotkeyId = 1;
     config_file::Watcher configWatcher;
     bool visible = false;
@@ -67,6 +74,12 @@ struct AppState {
     popup::ModeQueryBuffers modeQueries;
     bool appsMode = true;
     bool focused = false;
+    // AH8: query retained by an Esc hide. The next show selects it, and the
+    // next Esc is the explicit second intent that clears it (any other key
+    // or a different hide path disarms). Holds the text at hide time so an
+    // edit can never make a later Esc clear something else.
+    std::wstring escRecallQuery;
+    bool escRecallArmed = false;
     bool pasteActive = false;
     std::uint64_t deactivationTick = 0;
     bool selfWritePending = false;
@@ -109,6 +122,8 @@ struct AppState {
     // AG8b: the minute-aligned timestamp redraw timer is armed (only while
     // visible and only when a drawn relative stamp is minute-granular).
     bool timestampTimerActive = false;
+    // AH6: the one-time "only text is saved" notice already fired this run.
+    bool nonTextNoticeShown = false;
     std::array<fuzzy::Result, kMaxResults> results{};
     // Bumped whenever refreshResults actually re-ranks, so window.cpp can emit
     // an accessibility structure event only when the visible data changed.
@@ -117,6 +132,14 @@ struct AppState {
     std::size_t selected = 0;
     std::size_t scrollOffset = 0;
     int hoveredRow = -1;
+    // AH15: list scrollbar thumb drag state (captured while the pointer
+    // holds the thumb; the thumb geometry comes from the last draw).
+    bool scrollDragActive = false;
+    float scrollDragStartYDip = 0.0f;
+    float scrollDragStartThumbTopDip = 0.0f;
+    float scrollDragTrackHeightDip = 0.0f;
+    std::size_t scrollDragTotalRows = 0;
+    std::size_t scrollDragVisibleRows = 0;
     // AE5: an IME composition is in flight in the query/filter field
     // (WM_IME_STARTCOMPOSITION..ENDCOMPOSITION). While composing,
     // Enter confirms the composition instead of activating — the
@@ -127,6 +150,9 @@ struct AppState {
     // the wheel handler clamps the stored offset to it.
     float detailsMaxScrollDip = 0;
     const clipboard::Entry* detailsEntry = nullptr;
+    // AG8c/verifier: code-point count of detailsEntry->text, computed once
+    // when the displayed entry changes (a 1 MB scan per draw otherwise).
+    std::size_t detailsCodePointCount = 0;
     std::wstring rankedQuery;
     // Pre-folded copy of rankedQuery, updated alongside it. Reused buffer;
     // no allocation after the first keystroke of the session.

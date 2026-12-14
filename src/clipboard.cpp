@@ -842,7 +842,21 @@ CaptureOutcome CaptureUpdateOutcome(const Settings::History& limits, History& ou
   }
 
   std::wstring text = ReadUnicodeText();
-  if (text.empty()) return CaptureOutcome::NoChange;
+  if (text.empty()) {
+    // AH6: a copy that carried no text format at all (an image, files, ...)
+    // is not a privacy case - report it so the UI can say once that only
+    // text is saved. A present-but-empty text, or an empty clipboard, stays
+    // silent. EnumClipboardFormats reuses this open clipboard (a nested
+    // IsClipboardFormatAvailable could re-enter it).
+    bool hasText = false;
+    bool hasAny = false;
+    for (UINT format = 0; (format = ::EnumClipboardFormats(format)) != 0;) {
+      hasAny = true;
+      if (format == CF_UNICODETEXT) hasText = true;
+    }
+    if (!hasText && hasAny) return CaptureOutcome::NonText;
+    return CaptureOutcome::NoChange;
+  }
   if (out.IsOversized(text)) return CaptureOutcome::TooLarge;
   return out.Push(std::move(text), NowFileTime()) ? CaptureOutcome::Changed
                                                   : CaptureOutcome::NoChange;

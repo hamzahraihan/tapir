@@ -168,8 +168,11 @@ bool CaptureUpdate(const Settings::History& limits, History& out);
 // AE13: outcome-aware capture. Privacy-blocked and ignored copies stay
 // NoChange (silent, fail-closed); a copy over the per-entry cap is
 // TooLarge so the window layer can surface one status notice instead
-// of the copy vanishing silently.
-enum class CaptureOutcome { NoChange, Changed, TooLarge };
+// of the copy vanishing silently. AH6: a copy carrying no text format at
+// all (image, files, ...) is NonText - not a privacy case - so the UI can
+// say once that only text is saved; a present-but-empty text stays
+// NoChange.
+enum class CaptureOutcome { NoChange, Changed, TooLarge, NonText };
 CaptureOutcome CaptureUpdateOutcome(const Settings::History& limits, History& out);
 
 }  // namespace tapir::clipboard

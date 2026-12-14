@@ -55,9 +55,7 @@ You can also download `tapir.exe` from the same release and run it from any fold
 
 ### First launch
 
-The popup starts hidden. Press `Ctrl+Space` to show it and press `Ctrl+Space` again to hide it. Clicking away or losing focus also hides it. If another app uses the hotkey, tapir shows a message once. Change `general.hotkey` in the config file and start tapir again.
-
-Startup is off by default. To turn it on, set `start_with_windows = true` in `[general]`. tapir then writes an HKCU `Run` value named `tapir` that points at the executable. Setting the key back to `false` removes the value.
+The popup starts hidden. Press `Ctrl+Space` to show it and press `Ctrl+Space` again to hide it. Clicking away or losing focus also hides it. If another app uses the hotkey, tapir shows a message once and the tray icon still opens the popup; pick another hotkey in Settings. Changing the hotkey to one that is unavailable keeps the previous hotkey active and says so. Startup is off by default. To turn it on, set `start_with_windows = true` in `[general]`. tapir then writes an HKCU `Run` value named `tapir` that points at the executable. Setting the key back to `false` removes the value.
 
 ### Update information
 
@@ -71,7 +69,7 @@ The check is entirely offline: tapir reads the local manifest and compares its v
 
 **Clipboard** - Press `Tab` to switch modes. tapir keeps text-only clipboard history, deduplicates consecutive copies, and protects sensitive copies. `Enter` pastes the selected entry into the window you came from. `Shift+Enter` copies it without pasting.
 
-Switching modes clears the query. In compact mode the list stays hidden until you type, then expands. Clipboard mode shows the list right away.
+Each mode keeps its own query: switching modes stores the outgoing text and restores the other mode's. In compact mode the list stays hidden until you type, then expands. Clipboard mode shows the list right away.
 
 ### Keyboard
 
@@ -87,13 +85,13 @@ Switching modes clears the query. In compact mode the list stays hidden until yo
 | `Ctrl+P` | Pin or unpin the selected clipboard entry. Apps ignores this key |
 | `Delete` | Remove the selected clipboard entry. In Apps, delete forward in the text field |
 | `Ctrl+Shift+Delete` | Clear all unpinned clipboard entries (press again at the same count to confirm) |
-| `Esc` | Close the More menu, then clear the query, then hide the popup |
+| `Esc` | Close the More menu, dismiss a status sentence, or hide the popup. The query is kept: after re-showing it is selected, and `Esc` clears it (a second press) before hiding |
 | `Home`, `End` | Move the text caret |
 | `Ctrl+Left`, `Ctrl+Right` | Move the caret one word |
 | `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Select all, copy, cut, and paste in the text field |
 | Focus loss | Hide the popup |
 
-You can also hover a row, click it to activate it, and use the wheel to scroll.
+You can also hover a row to inspect it, click a row once to select and activate it, and use the wheel or drag the scrollbar to scroll.
 
 ### More actions
 
@@ -108,7 +106,7 @@ Set `details_pane = true` in `[window]` to show a pane beside the list in Clipbo
 
 tapir reads `%USERPROFILE%\.config\tapir\config.toml`. On first run it creates the directory and a commented default file. It never overwrites an existing config on startup. Set `TAPIR_CONFIG_DIR` to use a different directory.
 
-The tray icon opens a Settings window. Every key can be edited there, and changes are written to `config.toml` when you press OK. The writer patches values in place, so comments and unknown keys survive. The tray menu toggles animations, refreshes the app index, opens the config folder, `config.toml`, and `tapir.log`, restarts tapir, and quits it. Left-clicking the tray icon shows or hides the popup.
+The tray icon opens a Settings window. Every key can be edited there, and changes are written to `config.toml` when you press OK. The writer patches values in place, so comments and unknown keys survive. The tray menu has Show, an Animations toggle, Settings, Refresh app index, Open config (folder / `config.toml` / `tapir.log`), Restart, and Quit. Left-clicking the tray icon shows or hides the popup.
 
 tapir watches the config directory and applies changes 300 ms after a change. Invalid TOML leaves the last good config in place and writes an error to the log. Missing keys use defaults. Unknown keys produce a warning in the log.
 
@@ -162,6 +160,7 @@ The default file is also the reference for every key and default:
 A few keys take a fixed set of values:
 
 - `general.hotkey` takes one key from `A` to `Z`, `0` to `9`, `F1` to `F12`, or `space`, with at least one modifier from `Ctrl`, `Alt`, `Shift`, and `Win`. Join the parts with `+`, for example `Ctrl+Alt+F12`.
+- `window.width` is the width of the result LIST. While the details pane is open the window is wider by the pane (280 DIP, scaled with the text factor), so the pane never squeezes the list below its floor.
 - `window.monitor` takes `cursor`, `active`, `primary`, or a 1-based monitor index.
 - `window.position` takes `upper-center` or `center`.
 - `theme.backdrop` takes `acrylic`, `mica`, or `none`. `acrylic` and `mica` ask DWM for the system material (transient and main-window variants); `none` draws the solid theme background.
@@ -173,7 +172,7 @@ A few keys take a fixed set of values:
 
 ## Privacy
 
-tapir captures text only, through `CF_UNICODETEXT`. It skips a copy that sets `ExcludeClipboardContentFromMonitorProcessing`. It also skips a copy that sets `CanIncludeInClipboardHistory` unless that format holds a `DWORD` equal to `1`. A present but unreadable value blocks capture; an absent format does not by itself block it. `CanUploadToCloudClipboard` is ignored. `history.ignore_processes` matches the executable file name of the app that owns the clipboard at capture time.
+tapir captures text only, through `CF_UNICODETEXT`. It skips a copy that sets `ExcludeClipboardContentFromMonitorProcessing`. It also skips a copy that sets `CanIncludeInClipboardHistory` unless that format holds a `DWORD` equal to `1`. A present but unreadable value blocks capture; an absent format does not by itself block it. `CanUploadToCloudClipboard` is ignored. A copy that carries no text at all (an image, files) is not saved and says so once per run; blocked copies stay silent. `history.ignore_processes` matches the executable file name of the app that owns the clipboard at capture time.
 
 History is protected with DPAPI by default. tapir writes `history.dat` to a temporary file and replaces it atomically, with writes debounced. A corrupt file is backed up and the app starts with fresh history. The log records reasons only and never contains clipboard text.
 
@@ -217,7 +216,7 @@ Two areas still need a person at a real desktop: mixed-DPI behavior across monit
 <summary>Tray and settings checklist</summary>
 
 1. Press the hotkey to show the popup, then left-click the tray icon to hide it; left-click again to show it.
-2. Right-click the tray icon. The menu has Show/Hide animation, Settings, Refresh app index, Open config (submenu: Config folder, config.toml, tapir.log), Restart, Quit. Toggle the animation item, confirm its checkmark follows, then edit `general.animations` in `config.toml` by hand and confirm the checkmark follows the reload. Choose Refresh app index and confirm results still update without a restart.
+2. Right-click the tray icon. The menu has Show, Animations, Settings, Refresh app index, Open config (submenu: Config folder, config.toml, tapir.log), Restart, Quit. Toggle Animations, confirm its checkmark follows, then edit `general.animations` in `config.toml` by hand and confirm the checkmark follows the reload. Choose Show with the popup hidden and confirm it appears; choose Refresh app index and confirm results still update without a restart.
 3. Open Settings from the tray. Check all five tabs, edit a value and a hotkey with Record, press Cancel and confirm nothing changed, then press OK and confirm the value persists after a restart. Check that comments and unknown keys remain in `config.toml`.
 4. Flip `privacy.encrypt_history` in Settings with an existing `history.dat`, confirm `history.dat.bak` appears and history still works after restart.
 5. Choose Restart from the tray menu and confirm the popup and tray icon come back. Choose Quit and confirm the process exits and the tray icon disappears.

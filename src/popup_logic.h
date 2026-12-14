@@ -67,12 +67,15 @@ int menuStepIndex(std::span<const MoreItem> items, int from, int delta) noexcept
 // (15 s: a cold AppsFolder enumeration is seconds, not minutes).
 inline constexpr std::int64_t kAppsSlowLoadMs = 15'000;
 // AG6: the Apps empty-state sentence, from index state instead of the
-// query alone. Not ready and still within the threshold -> building;
-// not ready past it -> load-failure sentence naming the tray rescan path;
-// ready but empty -> `No apps found` (never `try fewer letters` for a
-// query that is empty or an index that has nothing to match); only a
-// ready, non-empty index with a non-empty query that matched nothing
-// blames the query. `buildAgeMs` < 0 means unknown (treat as building).
+// query alone. A build in flight past the threshold admits a failure even
+// when an empty cached snapshot already marks the index ready (AH
+// verifier: ready is not enough); within it, or not ready at all ->
+// building; ready with no build in flight and empty -> `No apps found`
+// (never `try fewer letters` for a query that is empty or an index that
+// has nothing to match); only a ready, non-empty index with a non-empty
+// query that matched nothing blames the query. `buildAgeMs` < 0 means
+// unknown (treat as building). The threshold is strict: exactly 15 s
+// still loads, the flip happens past it.
 std::wstring_view appsEmptyLabel(bool indexReady, std::size_t appCount,
                                  bool hasQuery,
                                  std::int64_t buildAgeMs) noexcept;
@@ -126,20 +129,23 @@ bool menuNamesItem(bool menuOpen, bool hasSelection) noexcept;
 // selection in range. Viewport-independent: a wheel-scrolled-offscreen
 // selection still resolves (mirrors targetPinned's absolute resolution).
 int detailsEntryIndex(std::size_t selected, std::size_t totalCount) noexcept;
-// AD1: the one effective-target resolution shared by the details pane and
-// every entry-acting surface (Del/Pin/Details/primary caps, Delete/Pin
-// keys, Enter): while the mouse hovers a visible row (menu closed) that
-// row is the target; otherwise the keyboard selection is. Returns -1
-// when neither resolves in range. A hovered row is visible by
-// construction, so the AD4 scroll-first funnel activates it directly.
-int effectiveTargetIndex(int hoveredRow, std::size_t scrollOffset,
-                         std::size_t selected, std::size_t totalCount,
-                         bool menuOpen,
-                         // AE1: visible-row bound for revalidation — a
-                         // hovered row at/past it is stale (scrolled or
-                         // shrunk away) and never binds. Default unbounded.
-                         std::size_t visibleRows =
-                             static_cast<std::size_t>(-1)) noexcept;
+// AH2: the one CAP-target resolution shared by the details pane and every
+// entry-acting cap (Del/Pin/Details/primary/Shift+Enter labels and clicks):
+// while the mouse hovers a visible row (menu closed) that row is the target;
+// otherwise the keyboard selection is. Returns -1 when neither resolves in
+// range. A hovered row is visible by construction, so the AD4 scroll-first
+// funnel activates it directly.
+int capTargetIndex(int hoveredRow, std::size_t scrollOffset,
+                   std::size_t selected, std::size_t totalCount,
+                   bool menuOpen,
+                   // AE1: visible-row bound for revalidation — a
+                   // hovered row at/past it is stale (scrolled or
+                   // shrunk away) and never binds. Default unbounded.
+                   std::size_t visibleRows =
+                       static_cast<std::size_t>(-1)) noexcept;
+// AH2: the KEY target (Enter, Shift+Enter, Delete, Ctrl+P, Ctrl+D) is always
+// the keyboard selection; hover never re-binds a key. -1 when out of range.
+int keyTargetIndex(std::size_t selected, std::size_t totalCount) noexcept;
 // AD2: forward-delete would change nothing (non-empty query, collapsed
 // selection, caret at the end) — the handler explains instead of no-oping.
 bool deleteForwardWouldNoOp(std::wstring_view query, std::size_t caret,
@@ -325,8 +331,6 @@ bool actingOnHoveredRow(int hoveredRow, std::size_t scrollOffset,
 // AF1: cap label with the explicit acting-on-hovered marker appended
 // (" Paste (hovered)"); unchanged when not acting on hovered or empty.
 // Flows builder -> painter -> spoken hints -> Z2 signature.
-std::wstring hoverMarkedCapLabel(std::wstring_view label,
-                                 bool actingOnHovered);
 // AF11(iii): a present-but-empty clipboard text would destroy the
 // field's selected text if replaced in — blocked as a no-op with a
 // plain notice instead (a collapsed caret replace("") is already a
@@ -340,6 +344,12 @@ bool emptyPasteWouldDestroySelection(bool hasSelection) noexcept;
 // capture path itself (X1) still replaces a dead undo promise at once.
 enum class StatusPersistence { ClearOnEdit, PersistOnEdit };
 StatusPersistence statusPersistence(std::wstring_view status) noexcept;
+// AH8/AH13: what one Esc press means, in priority order. The query is never
+// destroyed by the first press: the menu closes, a live status sentence is
+// dismissed, a recalled query (re-shown after an Esc hide) is cleared as the
+// explicit second intent, and only otherwise does the popup hide.
+enum class EscAction { CloseMenu, DismissStatus, ClearRecalledQuery, Hide };
+EscAction escAction(bool menuOpen, bool statusLive, bool recalledQuery) noexcept;
 // AB7: the Details cap names its toggle from the pane state: " Details"
 // while closed, " Close" while open (kind/click/chord unchanged).
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept;
@@ -544,6 +554,11 @@ struct ScrollThumbGeometry {
 ScrollThumbGeometry listScrollThumb(std::size_t totalRows, std::size_t visibleRows,
                                     std::size_t scrollOffset,
                                     float trackHeightDip) noexcept;
+// AH15: inverse of listScrollThumb for a thumb drag - the first visible row
+// for a thumb top at `thumbTopDip` (relative to the track top), clamped to
+// the valid range. Returns 0 when there is no overflow or no track.
+std::size_t scrollOffsetForThumbTop(std::size_t totalRows, std::size_t visibleRows,
+                                    float thumbTopDip, float trackHeightDip) noexcept;
 // Wheel-scroll offset after `notches`: clamped to the valid range only.
 // The selection is not consulted — the view scrolls independently of it.
 std::size_t wheelScrollOffset(std::size_t totalRows, std::size_t visibleRows,
@@ -582,9 +597,6 @@ int clampToWorkAreaDip(int desiredDip, int workAreaDip) noexcept;
 std::size_t rowsFittingWorkArea(float workAreaDip, float fixedDip,
                                 float rowHeightDip,
                                 std::size_t wanted) noexcept;
-// AE4: first click binds, second click on the bound row activates.
-bool rowClickActivates(int hoveredRow, std::size_t selected,
-                       std::size_t scrollOffset, int clickedRow) noexcept;
 // AE10: menu selection inside the painted viewport slice.
 bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
                              std::size_t visibleCount) noexcept;

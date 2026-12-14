@@ -211,6 +211,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 }
             }
         }
+        if (hotkeyReady) app.activeHotkey = hotkeyText;
         if (hotkeyReady && !tapir::util::config::firstRunHintMarkerExists()) {
             // Only consume the one-time hint once the tray actually showed it;
             // a failed tray call leaves the marker absent so the next launch retries.

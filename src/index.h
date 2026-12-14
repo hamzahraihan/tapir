@@ -96,6 +96,15 @@ class Index {
   void LoadDemo();
   bool Ready() const;
   std::shared_ptr<const Snapshot> Current() const;
+  // AH verifier: the empty-state inputs read under ONE lock (three separate
+  // calls could disagree by a frame). buildAge is present only while a build
+  // is in flight - a cached-but-empty snapshot does not end the loading story.
+  struct LoadStatus {
+    bool ready = false;
+    std::size_t appCount = 0;
+    std::optional<std::chrono::steady_clock::duration> buildAge;
+  };
+  LoadStatus CurrentLoadStatus() const;
   // Time since the last successful publish, or nullopt when nothing has been
   // published yet. Used for the stale-on-show refresh: packaged (MSIX) installs
   // are not reliably reported by shell notifications.
@@ -158,8 +167,11 @@ class Index {
   // Stamped by Publish() under mutex_ so the stale-on-show check is race-free.
   std::optional<std::chrono::steady_clock::time_point> lastPublish_;
   // AG6: when the current build started (set by Start under mutex_);
-  // BuildAge reports from here until a snapshot is Ready.
+  // BuildAge reports from here until a snapshot is published.
   std::optional<std::chrono::steady_clock::time_point> buildStarted_;
+  // AH verifier: a build is running. A cached snapshot can mark the index
+  // ready before the first real build publishes; this keeps BuildAge honest.
+  bool buildInFlight_ = false;
   void RefreshWorker();
 };
 

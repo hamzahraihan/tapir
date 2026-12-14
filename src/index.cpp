@@ -512,9 +512,21 @@ std::optional<std::chrono::steady_clock::duration> Index::SnapshotAge() const {
 
 std::optional<std::chrono::steady_clock::duration> Index::BuildAge() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  // Ready wins: a published (even cached) snapshot ends the "loading" story.
-  if (snapshot_ != nullptr || !buildStarted_.has_value()) return std::nullopt;
+  // AH verifier: a cached snapshot no longer ends the loading story - only
+  // a published build does (buildInFlight_ clears in Publish).
+  if (!buildInFlight_ || !buildStarted_.has_value()) return std::nullopt;
   return std::chrono::steady_clock::now() - *buildStarted_;
+}
+
+Index::LoadStatus Index::CurrentLoadStatus() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  LoadStatus status;
+  status.ready = snapshot_ != nullptr;
+  status.appCount = snapshot_ != nullptr ? snapshot_->apps.size() : 0;
+  if (buildInFlight_ && buildStarted_.has_value()) {
+    status.buildAge = std::chrono::steady_clock::now() - *buildStarted_;
+  }
+  return status;
 }
 
 void Index::Start(const tapir::Settings& settings, HWND notifyWindow,
@@ -523,6 +535,7 @@ void Index::Start(const tapir::Settings& settings, HWND notifyWindow,
   if (worker_.joinable()) return;
   ++generation_;
   buildStarted_ = std::chrono::steady_clock::now();
+  buildInFlight_ = true;
   const std::uint64_t generation = generation_;
   sources_ = settings.index.sources;
   launchesPath_ = LaunchesPath();
@@ -601,6 +614,9 @@ void Index::RefreshWorker() {
       std::lock_guard<std::mutex> guard(mutex_);
       tableCopy = launchTable_;
       generation = refreshGeneration_;
+      // AH verifier: the in-flight refresh keeps BuildAge reporting.
+      buildStarted_ = std::chrono::steady_clock::now();
+      buildInFlight_ = true;
     }
     refreshBuilding_ = true;
     lock.unlock();
@@ -646,6 +662,7 @@ bool Index::Publish(std::shared_ptr<const Snapshot> built, std::uint64_t generat
     if (generation != generation_) return false;
     snapshot_ = std::move(built);
     lastPublish_ = std::chrono::steady_clock::now();
+    buildInFlight_ = false;
   }
   // Rebuilds churn thousands of temporary strings and hash sets on this
   // thread; hand the freed pages back to the OS instead of letting the CRT

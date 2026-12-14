@@ -405,8 +405,16 @@ TEST_CASE("AG6 apps empty-state wording follows index state, not the query") {
     CHECK_EQ(appsEmptyLabel(false, 0, false, -1), L"Loading apps...");
     CHECK_EQ(appsEmptyLabel(false, 0, true, 1000), L"Loading apps...");
     // Never ready past the threshold: admit it and name the rescan path.
+    // The threshold is strict ("past 15 s"): exactly at it still loads.
+    CHECK_EQ(appsEmptyLabel(false, 0, false, kAppsSlowLoadMs), L"Loading apps...");
     CHECK_EQ(appsEmptyLabel(false, 0, false, kAppsSlowLoadMs + 1),
-             L"Apps did not load \u2014 refresh from the tray menu");
+             L"Apps did not load \u2014 use Refresh app index in the tray menu");
+    // AH verifier: an EMPTY cached snapshot marks the index ready before the
+    // first real build publishes; the in-flight build age must still admit a
+    // stuck build instead of claiming `No apps found`.
+    CHECK_EQ(appsEmptyLabel(true, 0, false, kAppsSlowLoadMs + 1),
+             L"Apps did not load \u2014 use Refresh app index in the tray menu");
+    CHECK_EQ(appsEmptyLabel(true, 0, false, 1000), L"Loading apps...");
     // Ready but empty: never blame the query, even when one was typed.
     CHECK_EQ(appsEmptyLabel(true, 0, false, -1), L"No apps found");
     CHECK_EQ(appsEmptyLabel(true, 0, true, -1), L"No apps found");
@@ -992,6 +1000,43 @@ TEST_CASE("list scroll thumb shows only on overflow, sized and placed proportion
     const auto tiny = listScrollThumb(10000, 8, 0, 384.0f);
     CHECK(tiny.show);
     CHECK(tiny.heightDip == doctest::Approx(8.0f));
+}
+
+TEST_CASE("AH15 dragging the scroll thumb maps back to the scroll offset") {
+    using tapir::popup::scrollOffsetForThumbTop;
+    // Inverse of listScrollThumb: thumb top -> first visible row.
+    CHECK(scrollOffsetForThumbTop(16, 8, 0.0f, 384.0f) == 0);
+    CHECK(scrollOffsetForThumbTop(16, 8, 96.0f, 384.0f) == 4);
+    CHECK(scrollOffsetForThumbTop(16, 8, 192.0f, 384.0f) == 8);
+    // Out-of-range tops clamp to the track.
+    CHECK(scrollOffsetForThumbTop(16, 8, 999.0f, 384.0f) == 8);
+    CHECK(scrollOffsetForThumbTop(16, 8, -5.0f, 384.0f) == 0);
+    // No overflow (or no track): nothing to scroll.
+    CHECK(scrollOffsetForThumbTop(8, 8, 100.0f, 384.0f) == 0);
+    CHECK(scrollOffsetForThumbTop(16, 8, 100.0f, 0.0f) == 0);
+    // The window stores the TRACK-RELATIVE thumb top: the renderer reports
+    // the ABSOLUTE top (track top + offset, needed for the hit test), and
+    // the drag subtracts the track top once at drag start. This mirrors that
+    // call-site arithmetic (a regression here made the first move jump).
+    const float trackTopDip = 62.0f; // search row height at factor 1
+    const auto atMid = listScrollThumb(16, 8, 4, 384.0f);
+    const float absoluteTop = trackTopDip + atMid.offsetDip;
+    CHECK(scrollOffsetForThumbTop(16, 8, absoluteTop - trackTopDip, 384.0f) == 4);
+    CHECK(scrollOffsetForThumbTop(16, 8, absoluteTop, 384.0f) > 4);
+}
+
+TEST_CASE("AH8 the Esc ladder never destroys the query on the first press") {
+    using tapir::popup::EscAction;
+    using tapir::popup::escAction;
+    // Menu open: Esc closes the menu (existing first layer).
+    CHECK(escAction(true, true, true) == EscAction::CloseMenu);
+    // AH13: a live sentence is dismissed before hiding.
+    CHECK(escAction(false, true, false) == EscAction::DismissStatus);
+    // AH8: a recalled query (re-shown after an Esc hide) clears on the next
+    // Esc - the explicit second intent - instead of hiding again.
+    CHECK(escAction(false, false, true) == EscAction::ClearRecalledQuery);
+    // Otherwise Esc hides; the query text is retained.
+    CHECK(escAction(false, false, false) == EscAction::Hide);
 }
 
 TEST_CASE("selection offscreen only when the window scrolled past it") {
@@ -1812,23 +1857,29 @@ TEST_CASE("AC11 B(h) bar right reserve is a caller-scaled margin") {
     CHECK_FALSE(large.leftShown[0]);
 }
 
-TEST_CASE("AD1 effective target is the hovered visible row, else the selection") {
-    using tapir::popup::effectiveTargetIndex;
+TEST_CASE("AH2 caps target the hovered visible row, keys always the selection") {
+    using tapir::popup::capTargetIndex;
+    using tapir::popup::keyTargetIndex;
     // Hover active (visible row 2 under scroll offset 10) binds caps/pane.
-    CHECK_EQ(effectiveTargetIndex(2, 10, 0, 20, false), 12);
+    CHECK_EQ(capTargetIndex(2, 10, 0, 20, false), 12);
     // No hover: keyboard selection targets.
-    CHECK_EQ(effectiveTargetIndex(-1, 10, 3, 20, false), 3);
+    CHECK_EQ(capTargetIndex(-1, 10, 3, 20, false), 3);
     // Menu open: hover never binds (the menu targets the selection).
-    CHECK_EQ(effectiveTargetIndex(2, 10, 3, 20, true), 3);
+    CHECK_EQ(capTargetIndex(2, 10, 3, 20, true), 3);
     // Hover past the end falls back to a valid selection.
-    CHECK_EQ(effectiveTargetIndex(9, 15, 3, 20, false), 3);
+    CHECK_EQ(capTargetIndex(9, 15, 3, 20, false), 3);
     // No valid selection and no hover: none.
-    CHECK_EQ(effectiveTargetIndex(-1, 0, 0, 0, false), -1);
-    CHECK_EQ(effectiveTargetIndex(0, 0, 0, 0, false), -1);
+    CHECK_EQ(capTargetIndex(-1, 0, 0, 0, false), -1);
+    CHECK_EQ(capTargetIndex(0, 0, 0, 0, false), -1);
     // AE1: a hovered row outside the visible window (stale after a
     // scroll/shrink) never binds — activation falls back to selection.
-    CHECK_EQ(effectiveTargetIndex(5, 10, 3, 20, false, 4), 3);
-    CHECK_EQ(effectiveTargetIndex(3, 10, 0, 20, false, 4), 13);
+    CHECK_EQ(capTargetIndex(5, 10, 3, 20, false, 4), 3);
+    CHECK_EQ(capTargetIndex(3, 10, 0, 20, false, 4), 13);
+    // AH2: keys ignore the hover entirely.
+    CHECK_EQ(keyTargetIndex(3, 20), 3);
+    CHECK_EQ(keyTargetIndex(0, 0), -1);
+    CHECK_EQ(keyTargetIndex(19, 20), 19);
+    CHECK_EQ(keyTargetIndex(20, 20), -1);
 }
 
 TEST_CASE("AD2 forward delete no-ops only at caret end with collapsed selection") {
@@ -1987,23 +2038,6 @@ TEST_CASE("AE6 status presence never changes cap homes") {
     CHECK_EQ(withStatus.barLines, 3); // status + caps overflow
 }
 
-TEST_CASE("AE4 row click activates only on the already-bound target row") {
-    using tapir::popup::rowClickActivates;
-    // First click on a fresh row (no hover bind, other selection):
-    // select + bind only.
-    CHECK_FALSE(rowClickActivates(-1, 0, 0, 2));
-    // Hovered but not selected: first click selects + binds.
-    CHECK_FALSE(rowClickActivates(2, 0, 0, 2));
-    // Selected but not hovered: first click binds hover.
-    CHECK_FALSE(rowClickActivates(-1, 2, 0, 2));
-    // Second click on the bound row (hover + selection agree): activate.
-    CHECK(rowClickActivates(2, 2, 0, 2));
-    // Scrolled: visible row 1 under offset 10 is absolute 11.
-    CHECK(rowClickActivates(1, 11, 10, 1));
-    CHECK_FALSE(rowClickActivates(1, 11, 10, 0));
-    CHECK_FALSE(rowClickActivates(1, 11, 10, -1));
-}
-
 TEST_CASE("AE10 menu selection viewport predicate gates scroll-first confirmation") {
     using tapir::popup::menuSelectionInViewport;
     CHECK(menuSelectionInViewport(5, 5, 4));
@@ -2027,20 +2061,14 @@ TEST_CASE("AE3 rows fitting the work area clamp the list like the menu viewport"
     CHECK_EQ(rowsFittingWorkArea(1000.0f, 200.0f, 100.0f, 3), 3U);
 }
 
-TEST_CASE("AF1 acting-on-hovered marker labels only the hovered target") {
+TEST_CASE("AF1 acting-on-hovered is true only for a hovered non-selected row") {
     using tapir::popup::actingOnHoveredRow;
-    using tapir::popup::hoverMarkedCapLabel;
     // Hovered visible row != keyboard selection (menu closed): acting.
     CHECK(actingOnHoveredRow(2, 0, 0, false));
     CHECK(actingOnHoveredRow(1, 10, 0, false)); // scrolled window
     CHECK_FALSE(actingOnHoveredRow(0, 0, 0, false)); // hover == selection
     CHECK_FALSE(actingOnHoveredRow(-1, 0, 3, false)); // no hover
     CHECK_FALSE(actingOnHoveredRow(2, 0, 0, true)); // menu open: no bind
-    CHECK_EQ(hoverMarkedCapLabel(L" Paste", true), L" Paste (hovered)");
-    CHECK_EQ(hoverMarkedCapLabel(L" Pin", true), L" Pin (hovered)");
-    CHECK_EQ(hoverMarkedCapLabel(L" Delete", true), L" Delete (hovered)");
-    CHECK_EQ(hoverMarkedCapLabel(L" Paste", false), L" Paste");
-    CHECK_EQ(hoverMarkedCapLabel(L"", true), L"");
 }
 
 TEST_CASE("AF2 delete cap is dimmed exactly where forward delete no-ops") {
@@ -2092,7 +2120,6 @@ TEST_CASE("AF4 status persistence: failures and undo promises survive edits") {
           StatusPersistence::ClearOnEdit);
     CHECK(statusPersistence(L"Scrolled to \"abc\" \u2014 Enter again to paste") ==
           StatusPersistence::ClearOnEdit);
-    CHECK(statusPersistence(L"Click again to open") == StatusPersistence::ClearOnEdit);
     CHECK(statusPersistence(L"Clipboard is empty") == StatusPersistence::ClearOnEdit);
     CHECK(statusPersistence(L"") == StatusPersistence::ClearOnEdit);
 }

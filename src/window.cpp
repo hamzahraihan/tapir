@@ -44,6 +44,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -61,6 +62,9 @@ using tapir::kStartMenuChangedMessage;
 
 bool motionAllowed(const AppState& app) noexcept;
 void snapShow(AppState& app);
+// AH16: monitor work-area width in DIP (0 = unbounded/no live window),
+// defined with the height twin below; popupWidths clamps the list+pane to it.
+int monitorWorkWidthDip(const AppState& app) noexcept;
 
 // Accessibility node kinds and the focus-model switch (uia-search-menu.md §4-§7).
 // Declared before the event helpers so they can name nodes; the concrete
@@ -280,31 +284,31 @@ std::size_t fittingRowCount(const AppState& app) noexcept;
 
 bool detailsShown(const AppState& app) noexcept {
     return !app.appsMode && app.detailsOpen &&
-           popup::effectiveTargetIndex(app.hoveredRow, app.scrollOffset,
-                                       app.selected, app.resultCount,
-                                       app.moreMenuOpen,
-                                       fittingRowCount(app)) >= 0;
+           popup::capTargetIndex(app.hoveredRow, app.scrollOffset,
+                                 app.selected, app.resultCount,
+                                 app.moreMenuOpen,
+                                 fittingRowCount(app)) >= 0;
 }
 
-// Y7.3/AC8/AD1: the one effective target (popup::effectiveTargetIndex):
-// the hovered visible row while the mouse is over one (menu closed),
-// else the keyboard selection. The details pane previews it, and — since
-// AD1 — every entry-acting surface ACTs on it: Del/Pin/Details caps and
-// keys, the primary Enter/Paste and Shift+Enter caps, keyboard Enter,
-// UIA Invoke, and MSAA DoDefault (activateSelected retargets for the
-// flows; the AD4 scroll-first funnel judges the same target, and a
-// hovered row is visible by construction so it activates directly).
-// Mouse-leave (hoveredRow -1) restores keyboard-selection targeting
-// without ever moving the selection itself.
-int actionTargetIndex(const AppState& app) noexcept {
-    return popup::effectiveTargetIndex(app.hoveredRow, app.scrollOffset,
-                                       app.selected, app.resultCount,
-                                       app.moreMenuOpen,
-                                       fittingRowCount(app));
+// AH2 (user decision): CAPS (their labels and clicks) target the HOVERED
+// entry while one is bound; KEYS (Enter, Shift+Enter, Delete, Ctrl+P,
+// Ctrl+D) always target the KEYBOARD SELECTION. The details pane previews
+// the cap target (AC8: the hovered row), while the selection row is the
+// one every key acts on. Mouse-leave (hoveredRow -1) returns the caps to
+// the selection without ever moving it.
+int capActionTargetIndex(const AppState& app) noexcept {
+    return popup::capTargetIndex(app.hoveredRow, app.scrollOffset,
+                                 app.selected, app.resultCount,
+                                 app.moreMenuOpen,
+                                 fittingRowCount(app));
+}
+
+int keyActionTargetIndex(const AppState& app) noexcept {
+    return popup::keyTargetIndex(app.selected, app.resultCount);
 }
 
 int detailsDisplayIndex(const AppState& app) noexcept {
-    return actionTargetIndex(app);
+    return capActionTargetIndex(app);
 }
 
 // AE2: the details pane's FULL entry text (the visual pane scrolls the
@@ -365,7 +369,14 @@ details_layout::Widths popupWidths(const AppState& app) noexcept {
     // 2.0x in details_layout); the configured width stays the LIST width.
     const float factor = render::textScaleFactor();
     const int pane = show ? details_layout::paneWidthDip(factor) : 0;
-    return details_layout::partition(app.settings.window.widthDip + pane, show, factor);
+    int total = app.settings.window.widthDip + pane;
+    // AH16: never lay out wider than the monitor work area. placement
+    // clamps the WINDOW to the monitor, so an unclamped list+pane painted
+    // past its right edge (the pane and its scrollbar were clipped at
+    // 150% on a small screen). The partition keeps the 280 DIP list floor.
+    const int workWidth = monitorWorkWidthDip(app);
+    if (workWidth > 0) total = std::min(total, workWidth);
+    return details_layout::partition(total, show, factor);
 }
 
 placement::Rect activeWindowRect(const AppState& app) noexcept {
@@ -540,13 +551,6 @@ struct CommandBarBuild {
     // Owned label for the clear-all confirm cap (kind 8, W3); the view
     // carries a view into it, like offscreenLabel.
     std::wstring confirmLabel;
-    // AF1: owned hover-marked cap labels (" Paste (hovered)" etc.);
-    // the view carries views into whichever are non-empty this build.
-    std::wstring hoverPrimaryLabel;
-    std::wstring hoverPinLabel;
-    std::wstring hoverDeleteLabel;
-    std::wstring hoverShiftLabel;
-    std::wstring hoverDetailsLabel;
     bool wrapped = false;
     // Z2: identity of this exact bar (caps/status/width) for matching a
     // painter-measured wrap verdict back to a later build.
@@ -585,6 +589,18 @@ int monitorWorkHeightDip(const AppState& app) noexcept {
     const int heightPx = info.rcWork.bottom - info.rcWork.top;
     const float scale = static_cast<float>(app.dpi) / 96.0f;
     return scale > 0.0f ? static_cast<int>(heightPx / scale) : 0;
+}
+
+int monitorWorkWidthDip(const AppState& app) noexcept {
+    if (app.popup == nullptr) return 0;
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    const HMONITOR monitor =
+        MonitorFromWindow(app.popup, MONITOR_DEFAULTTONEAREST);
+    if (monitor == nullptr || !GetMonitorInfoW(monitor, &info)) return 0;
+    const int widthPx = info.rcWork.right - info.rcWork.left;
+    const float scale = static_cast<float>(app.dpi) / 96.0f;
+    return scale > 0.0f ? static_cast<int>(widthPx / scale) : 0;
 }
 
 std::size_t menuVisibleCountFor(const AppState& app,
@@ -628,7 +644,7 @@ std::size_t fittingRowCount(const AppState& app) noexcept {
     if (wanted == 0) return 0;
     // Re-entrancy guard: this count feeds buildCommandBar's bar-lines
     // estimate below, and buildCommandBar resolves its target through
-    // actionTargetIndex/detailsShown/popupWidths -- all of which call
+    // capActionTargetIndex/detailsShown/popupWidths -- all of which call
     // back into fittingRowCount for their visible-row bound. Without
     // the guard that cycle recurses until the stack blows (and the
     // catch(...) below converts the overflow into a busy freeze on the
@@ -783,16 +799,17 @@ std::wstring_view currentEmptyLabel(const AppState& app) {
         if (app.appIndex == nullptr) {
             return popup::appsEmptyLabel(false, 0, false, -1);
         }
-        std::size_t appCount = 0;
-        if (const auto snapshot = app.appIndex->Current()) {
-            appCount = snapshot->apps.size();
-        }
-        std::int64_t buildAgeMs = -1;
-        if (const auto age = app.appIndex->BuildAge()) {
-            buildAgeMs = static_cast<std::int64_t>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(*age).count());
-        }
-        return popup::appsEmptyLabel(app.appIndex->Ready(), appCount,
+        // AH verifier: one lock for ready/count/build age (three separate
+        // calls could disagree by a frame), and the age stays meaningful
+        // while a build is in flight over a cached snapshot.
+        const index::Index::LoadStatus state = app.appIndex->CurrentLoadStatus();
+        const std::int64_t buildAgeMs =
+            state.buildAge.has_value()
+                ? static_cast<std::int64_t>(
+                      std::chrono::duration_cast<std::chrono::milliseconds>(*state.buildAge)
+                          .count())
+                : -1;
+        return popup::appsEmptyLabel(state.ready, state.appCount,
                                      !app.text.value().empty(), buildAgeMs);
     }
     return (app.clipboard != nullptr && app.clipboard->Count() > 0)
@@ -800,11 +817,12 @@ std::wstring_view currentEmptyLabel(const AppState& app) {
                : std::wstring_view(L"Nothing copied yet \u2014 copy text and it will appear here");
 }
 
-// Whether the effective target's clipboard entry is pinned (false in
-// Apps mode or with no valid target) — drives the dynamic Pin/Unpin cap
-// and menu label. AD1: while hovering, the cap names the hovered entry.
+// Whether the CAP target's clipboard entry is pinned (false in Apps mode
+// or with no valid target) — drives the dynamic Pin/Unpin cap and menu
+// label. AH2: the cap names the hovered entry's state; the Ctrl+P key acts
+// on the selection.
 bool targetPinned(const AppState& app) {
-    const int target = actionTargetIndex(app);
+    const int target = capActionTargetIndex(app);
     if (app.appsMode || app.clipboard == nullptr || target < 0 ||
         static_cast<std::size_t>(target) >= app.results.size()) {
         return false;
@@ -829,18 +847,17 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         app.moreMenuOpen ? std::wstring_view{}
                          : popup::ghostSuffix(app::ghostTitle(app), app.text.value());
     build.view.filterGlyph = static_cast<wchar_t>(0xE71C);
-    // AD1 bind set (user decision): Del/Pin/Details AND the primary /
-    // Shift+Enter caps act on the EFFECTIVE TARGET (actionTargetIndex:
-    // hovered row while hovering, else selection). Offscreen is judged
-    // on that target below: when it has been wheel-scrolled out of the
-    // window, Enter scrolls it into view first — the primary cap says
-    // so plainly (`Enter Scroll to entry`, popup::primaryCapLabel).
-    const int targetIndex = actionTargetIndex(app);
-    // AD1+AD4 reconciliation: offscreen is judged on the EFFECTIVE
-    // TARGET. While hovering, the target is the visible hovered row
-    // (never offscreen; Enter activates it directly through the funnel)
-    // — judging on the selection would show a Scroll cue for a press
-    // that actually activates. With no hover, target == selection.
+    // AH2 (user decision): cap labels/clicks act on the CAP target (the
+    // hovered row while hovering), never the keyboard selection. Offscreen
+    // is judged on that target below: when it has been wheel-scrolled out
+    // of the window, the primary cap click scrolls it into view first —
+    // the primary cap says so plainly (`Enter Scroll to entry`,
+    // popup::primaryCapLabel).
+    const int targetIndex = capActionTargetIndex(app);
+    // AD1+AD4 reconciliation: offscreen is judged on the CAP TARGET. While
+    // hovering, the target is the visible hovered row (never offscreen)
+    // — judging on the selection would show a Scroll cue for a click
+    // that actually acts on the hovered row.
     const bool selectionOffscreen =
         !app.moreMenuOpen && !showEmptyState && targetIndex >= 0 &&
         popup::selectionOffscreen(static_cast<std::size_t>(targetIndex),
@@ -850,11 +867,13 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         selectionOffscreen
             ? std::wstring(popup::primaryCapLabel(true, app.appsMode))
             : std::wstring{};
-    // AF1: acting-on-hovered = the effective target IS the hovered row
-    // and differs from the keyboard selection (target==hovered!=sel).
-    // Entry-acting cap labels then carry an explicit "(hovered)"
-    // marker (builder -> painter -> spoken hints -> Z2 signature);
-    // the fill-vs-outline row distinction alone was too subtle.
+    // AH5: the split target is carried by the row chrome (the hovered row's
+    // outline + right pill mark the cap target, the selection fill + left
+    // pill mark the key target), not by a `(hovered)` suffix on up to five
+    // caps. The suffixes forced a wrap and a window reposition on every
+    // pointer move; they are gone from the drawn labels. Spoken hints still
+    // append the marker for AT (barHintText), and the Z2 signature carries
+    // the acting-hovered flag below.
     const bool actingHovered =
         popup::actingOnHoveredRow(app.hoveredRow, app.scrollOffset,
                                   app.selected, app.moreMenuOpen) &&
@@ -878,7 +897,7 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // impersonating the highlighted text as if Enter would perform it.
     build.view.primaryLabel =
         showEmptyState
-            ? (app.text.value().empty() ? L" Close" : L" Clear search")
+            ? L" Close"
             : (app.moreMenuOpen
                    ? (app.moreMenuHelp && app.moreCount > 0
                           ? std::wstring_view(L" Close")
@@ -893,12 +912,6 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // (activation only closes), so the Esc Close more-slot would be a
     // second, duplicate Close cap — collapse to the one primary cap
     // (Esc still closes the menu from the keyboard).
-    if (actingHovered && !selectionOffscreen && !app.moreMenuOpen &&
-        !showEmptyState) {
-        build.hoverPrimaryLabel =
-            popup::hoverMarkedCapLabel(build.view.primaryLabel, true);
-        build.view.primaryLabel = build.hoverPrimaryLabel;
-    }
     build.view.moreKey = app.moreMenuOpen ? L"Esc" : L"Ctrl+K";
     build.view.moreLabel = app.moreMenuOpen ? L" Close" : L" Actions";
     build.view.showMore = !(app.moreMenuOpen && app.moreMenuHelp);
@@ -928,22 +941,10 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.deleteDimmed = popup::deleteCapDimmed(
         app.appsMode, app.moreMenuOpen, showEmptyState, app.text.value(),
         app.text.caret(), app.text.hasSelection());
-    if (actingHovered && deleteLabel == L" Delete") {
-        // AF1: the entry-delete cap names the hovered entry it acts on
-        // ("Delete text" acts on the field text, never row-marked).
-        build.hoverDeleteLabel =
-            popup::hoverMarkedCapLabel(deleteLabel, true);
-        build.view.deleteLabel = build.hoverDeleteLabel;
-    }
     build.view.pinKey = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
     build.view.pinLabel = (app.appsMode || showEmptyState || app.moreMenuOpen)
                                  ? L""
                                  : popup::pinCapLabel(targetPinned(app));
-    if (actingHovered && !build.view.pinLabel.empty()) {
-        build.hoverPinLabel =
-            popup::hoverMarkedCapLabel(build.view.pinLabel, true);
-        build.view.pinLabel = build.hoverPinLabel;
-    }
     // Shift+Enter copies without pasting in Clipboard mode; in Apps it has
     // no action (only the explanatory sentence), so no cap there. The undo
     // cap tracks its snapshot — including the empty state right after a
@@ -962,12 +963,6 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             ? (selectionOffscreen ? std::wstring_view(L" Scroll to entry")
                                   : std::wstring_view(L" Copy"))
             : L"";
-    if (actingHovered && !selectionOffscreen &&
-        !build.view.shiftEnterLabel.empty()) {
-        build.hoverShiftLabel =
-            popup::hoverMarkedCapLabel(build.view.shiftEnterLabel, true);
-        build.view.shiftEnterLabel = build.hoverShiftLabel;
-    }
     // The undo cap shows while a snapshot exists, except while the More
     // menu is open (the bar there is Esc Close). Under bar load its
     // rank-3 yield wraps the bar so it flows to line 2 (AA1
@@ -996,14 +991,6 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.detailsKey = showDetailsCap ? L"Ctrl+D" : L"";
     build.view.detailsLabel =
         showDetailsCap ? popup::detailsCapLabel(detailsShown(app)) : L"";
-    if (actingHovered && showDetailsCap) {
-        // AF4(d) oracle extra: the Details cap toggles the pane for
-        // the acted-on (hovered) entry — mark it like the other
-        // entry-acting caps (spoken/signature flow via the view label).
-        build.hoverDetailsLabel =
-            popup::hoverMarkedCapLabel(build.view.detailsLabel, true);
-        build.view.detailsLabel = build.hoverDetailsLabel;
-    }
     // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
     // is always empty and this hint never appears there.
     const bool ghostOnScreen =
@@ -1139,6 +1126,11 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             // text, inert drawing + non-actionable spoken hint).
             appendPart(build.view.deleteDimmed ? std::wstring_view(L"dimmed")
                                                : std::wstring_view{});
+            // AH5/Z2: the split target is no longer a drawn label suffix,
+            // so its flag is signature input directly (a hover move that
+            // re-binds the caps is a new bar identity).
+            appendPart(actingHovered ? std::wstring_view(L"hovered")
+                                     : std::wstring_view{});
             appendPart(build.offscreenLabel);
             appendPart(build.view.showFilter ? std::wstring_view(L"filter")
                                              : std::wstring_view{});
@@ -1231,7 +1223,14 @@ std::wstring barHintText(const AppState& app) {
     const CommandBarBuild build = buildCommandBar(app, showEmpty);
     const render::CommandBarView& bar = build.view;
     std::wstring out;
-    const auto add = [&](std::wstring_view key, std::wstring_view label) {
+    // AH2/AH5: the drawn caps carry no `(hovered)` suffix (it forced wraps
+    // and window repositions on pointer moves), but the spoken hints still
+    // say when an entry-acting cap targets the hovered row instead of the
+    // selection - AT users do not see the row chrome.
+    const bool actingHovered = popup::actingOnHoveredRow(
+        app.hoveredRow, app.scrollOffset, app.selected, app.moreMenuOpen);
+    const auto add = [&](std::wstring_view key, std::wstring_view label,
+                         bool entryActing = false) {
         if (key.empty()) return;
         if (!out.empty()) out += L" ";
         out += key;
@@ -1241,6 +1240,7 @@ std::wstring barHintText(const AppState& app) {
             out += L" ";
             out += verb;
         }
+        if (entryActing && actingHovered) out += L" (hovered)";
         out += L".";
     };
     // Field order 0..5 = Del, Pin, Undo, Complete, Confirm, Details
@@ -1272,14 +1272,14 @@ std::wstring barHintText(const AppState& app) {
                 if (!out.empty()) out += L" ";
                 out += L"Del Delete text (nothing after cursor).";
             } else {
-                add(bar.deleteKey, bar.deleteLabel);
+                add(bar.deleteKey, bar.deleteLabel, bar.deleteLabel == L" Delete");
             }
             break;
-        case 1: add(bar.pinKey, bar.pinLabel); break;
+        case 1: add(bar.pinKey, bar.pinLabel, true); break;
         case 2: add(bar.undoKey, bar.undoLabel); break;
         case 3: add(bar.completeKey, bar.completeLabel); break;
         case 4: add(bar.confirmKey, bar.confirmLabel); break;
-        default: add(bar.detailsKey, bar.detailsLabel); break;
+        default: add(bar.detailsKey, bar.detailsLabel, true); break;
         }
     };
     const auto addLeftLine = [&](int line) {
@@ -1288,8 +1288,8 @@ std::wstring barHintText(const AppState& app) {
         }
     };
     addLeftLine(1);
-    if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel);
-    if (rightShown(1)) add(bar.shiftEnterKey, bar.shiftEnterLabel);
+    if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel, true);
+    if (rightShown(1)) add(bar.shiftEnterKey, bar.shiftEnterLabel, true);
     if (bar.showMore && rightShown(2)) add(bar.moreKey, bar.moreLabel);
     if (rightShown(3)) add(bar.helpKey, bar.helpLabel);
     // AC6: line-2 caps speak in the drawn (yield-rank) order; any field
@@ -1418,6 +1418,10 @@ void draw(AppState& app) {
         if (entry != app.detailsEntry) {
             app.detailsEntry = entry;
             app.detailsScrollDip = 0;
+            // AG8c/verifier: count code points once per displayed entry
+            // (entries are immutable while displayed), not on every draw.
+            app.detailsCodePointCount =
+                entry != nullptr ? input::codePointCount(entry->text) : 0;
         }
         view.details.text = entry != nullptr ? entry->text : std::wstring_view{};
         view.details.label = L"Details";
@@ -1451,7 +1455,7 @@ void draw(AppState& app) {
             footerCharCount = std::to_wstring(
                                   popup::isWhitespaceOnlyText(entry->text)
                                       ? std::size_t{0}
-                                      : input::codePointCount(entry->text)) +
+                                      : app.detailsCodePointCount) +
                               L" chars";
             view.details.footerCharCount = footerCharCount;
             // Absolute time, unlike the row's relative timestamp beside it:
@@ -1554,10 +1558,6 @@ void draw(AppState& app) {
         rows[i].matchedCount = result->matchedCount;
         rows[i].selected = isSelected;
         rows[i].hovered = static_cast<int>(i) == app.hoveredRow;
-        // AG1: hover and selection agree on this row, so a click would
-        // activate (rowClickActivates) - the armed state gets an outline.
-        rows[i].armed = isSelected && !app.moreMenuOpen &&
-                        static_cast<int>(i) == app.hoveredRow;
         if (isSelected && app.selectionAnimation.active()) {
             const float span = static_cast<float>(app.selectionFromRow) -
                                static_cast<float>(app.selectionToRow);
@@ -2308,11 +2308,31 @@ void applySettings(AppState& app) {
     }
     hotkey::unregisterHotkey(app.popup, app.hotkeyId);
     const auto combo = hotkey::parse(app.settings.general.hotkey);
-    if (!combo || !hotkey::registerHotkey(app.popup, app.hotkeyId, *combo)) {
-        const std::wstring message =
-            std::wstring(kAppName) + L": the hotkey " + app.settings.general.hotkey +
-            L" is already in use by another application. " +
-            L"Close that application or change the hotkey in config.toml.";
+    bool registered = combo && hotkey::registerHotkey(app.popup, app.hotkeyId, *combo);
+    if (registered) {
+        app.activeHotkey = app.settings.general.hotkey;
+    } else {
+        // AH3: a rejected new hotkey must not leave the launcher with none.
+        // Restore the previous registration and say what actually happened.
+        bool restored = false;
+        if (!app.activeHotkey.empty()) {
+            if (const auto previous = hotkey::parse(app.activeHotkey)) {
+                restored = hotkey::registerHotkey(app.popup, app.hotkeyId, *previous);
+            }
+        }
+        std::wstring message = std::wstring(kAppName) + L": the hotkey " +
+                               app.settings.general.hotkey;
+        if (!combo.has_value()) {
+            message += L" is not a valid hotkey. ";
+        } else {
+            message += L" is already in use by another application. ";
+        }
+        if (restored) {
+            message += L"The previous hotkey " + app.activeHotkey + L" stays active. ";
+        } else {
+            message += L"No hotkey is registered now. ";
+        }
+        message += L"Pick another one in Settings (tray icon) or config.toml.";
         MessageBoxW(nullptr, message.c_str(), kAppName.data(), MB_OK | MB_ICONWARNING);
     }
     tapir::util::startup::applyFromSettings(app.settings.general.startWithWindows);
@@ -2521,6 +2541,38 @@ bool targetHasFocus(HWND target) noexcept {
     return info.hwndFocus == target || IsChild(target, info.hwndFocus) != FALSE;
 }
 
+// AH9: claiming the foreground is a request Windows can refuse (the
+// caller must already own the foreground). Verify it with the same
+// bounded message-waiting polls the paste path uses, and fall back to the
+// documented AttachThreadInput workaround when the direct call lost. The
+// caller records the verified result instead of assuming focus.
+bool claimForeground(HWND popup) {
+    if (popup == nullptr) return false;
+    const auto focusedNow = [&]() {
+        return GetForegroundWindow() == popup && targetHasFocus(popup);
+    };
+    const auto waitForFocus = [&]() {
+        for (int attempt = 0; attempt < 4 && !focusedNow(); ++attempt) {
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, kFocusPollSliceMs, QS_ALLINPUT);
+            drainMessages();
+        }
+        return focusedNow();
+    };
+    if (!focusedNow()) SetForegroundWindow(popup);
+    if (waitForFocus()) return true;
+    const HWND foreground = GetForegroundWindow();
+    const DWORD popupThread = GetWindowThreadProcessId(popup, nullptr);
+    const DWORD foregroundThread =
+        foreground != nullptr ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    if (foregroundThread == 0 || foregroundThread == popupThread) return focusedNow();
+    ThreadAttach attach;
+    attach.attach(popupThread, foregroundThread);
+    SetForegroundWindow(popup);
+    const bool claimed = waitForFocus();
+    attach.detach();
+    return claimed;
+}
+
 bool sendCtrlV() noexcept {
     INPUT keys[kPasteKeyCount]{};
     keys[0].type = INPUT_KEYBOARD;
@@ -2682,15 +2734,14 @@ void openSelected(AppState& app) {
     }
 }
 
-void activateSelected(AppState& app, bool copyOnly) {
+void activateSelected(AppState& app, bool copyOnly, int target) {
     if (app.pasteActive) return;
     if (app.demoMode) return;
-    // AD1: Enter/primary-cap activation acts on the effective target.
-    // The flows read app.selected, so point it at the target for the
-    // duration and restore the keyboard selection afterwards (hover
-    // alone never moves the selection; a click still selects first).
+    // AH2: the caller passes its target (caps: hovered row; keys: the
+    // keyboard selection). The flows read app.selected, so point it at the
+    // target for the duration and restore afterwards (hover alone never
+    // moves the selection; a click selects first and passes that row).
     const std::size_t savedSelected = app.selected;
-    const int target = actionTargetIndex(app);
     if (target >= 0) app.selected = static_cast<std::size_t>(target);
     if (!app.appsMode) {
         runPasteFlow(app, copyOnly ? paste::Mode::CopyOnly : paste::Mode::Paste);
@@ -2711,31 +2762,32 @@ void activateSelected(AppState& app, bool copyOnly) {
 // through this same funnel (AC3) — first Invoke scrolls + confirms,
 // second activates. `copyOnly` names the copy verb in the confirmation
 // sentence for the Shift+Enter/Copy paths (AC11 B(e)).
-bool scrollSelectionIntoViewIfOffscreen(AppState& app, bool copyOnly = false) {
-    if (app.moreMenuOpen || app.resultCount == 0) return false;
-    // AD1/AD4: while hovering, the acted-on row is the hovered (visible)
-    // row, so activation goes straight through; scroll-first applies
-    // only to the keyboard selection with no hover.
-    if (app.hoveredRow >= 0) return false;
+bool scrollSelectionIntoViewIfOffscreen(AppState& app, bool copyOnly, int target) {
+    if (app.moreMenuOpen || app.resultCount == 0 || target < 0) return false;
+    // AH2: judge the target the caller acts on (a key: the keyboard
+    // selection, even while a row is hovered; a cap click: the hovered
+    // row, visible by construction, so it activates directly).
+    const std::size_t index = static_cast<std::size_t>(target);
     const std::size_t visible = app::visibleRowCount(app);
-    if (!popup::enterShouldScrollSelectionIntoView(app.selected, app.scrollOffset,
+    if (!popup::enterShouldScrollSelectionIntoView(index, app.scrollOffset,
                                                    visible, app.resultCount)) {
         return false;
     }
+    app.selected = index;
     app.scrollOffset = popup::ensureSelectionVisible(
-        app.selected, app.scrollOffset, visible, app.resultCount);
+        index, app.scrollOffset, visible, app.resultCount);
     app.hoveredRow = -1;
     // AB5: say what just happened (the first Enter only scrolled) — one
     // confirmation sentence through the shared setStatus/Z1 funnel,
-    // naming the selection like the offscreen cap label does.
+    // naming the entry like the offscreen cap label does.
     const std::wstring_view name = [&]() -> std::wstring_view {
-        if (app.selected >= app.resultCount) return {};
+        if (index >= app.resultCount) return {};
         if (app.appsMode) {
-            const index::App* found = app::appAtResult(app, app.selected);
+            const index::App* found = app::appAtResult(app, index);
             return found != nullptr ? std::wstring_view(found->name) : std::wstring_view{};
         }
-        if (app.clipboard != nullptr && app.selected < app.results.size()) {
-            return app.clipboard->PreviewAt(app.results[app.selected].index);
+        if (app.clipboard != nullptr && index < app.results.size()) {
+            return app.clipboard->PreviewAt(app.results[index].index);
         }
         return {};
     }();
@@ -2864,14 +2916,37 @@ void invokeRowFromAt(AppState& app, std::size_t resultIndex) {
     if (resultIndex >= app.resultCount) return;
     app.selected = resultIndex;
     app.hoveredRow = -1;
-    if (scrollSelectionIntoViewIfOffscreen(app, /*copyOnly=*/false)) {
+    if (scrollSelectionIntoViewIfOffscreen(app, /*copyOnly=*/false,
+                                           keyActionTargetIndex(app))) {
         draw(app);
         notifyAccessibleSelection(app);
         return;
     }
     draw(app);
     notifyAccessibleSelection(app);
-    activateSelected(app, false);
+    activateSelected(app, false, keyActionTargetIndex(app));
+}
+
+void updateRowTooltip(AppState& app, int row) {
+    if (app.tooltip == nullptr) return;
+    // AH16: an app row's tooltip names its launch target - the path was
+    // otherwise only reachable through the actions menu's Copy path.
+    // Clipboard rows stay bare (the details pane and AT names carry their
+    // full text; a tooltip would duplicate a 1 MB string).
+    std::wstring text;
+    if (row >= 0 && app.appsMode && !app.moreMenuOpen) {
+        const index::App* found =
+            app::appAtResult(app, app.scrollOffset + static_cast<std::size_t>(row));
+        if (found != nullptr) text = found->target;
+    }
+    TTTOOLINFOW tool{};
+    tool.cbSize = sizeof(tool);
+    tool.uFlags = TTF_IDISHWND;
+    tool.hwnd = app.popup;
+    tool.uId = reinterpret_cast<UINT_PTR>(app.popup);
+    tool.lpszText = const_cast<LPWSTR>(text.empty() ? L"" : text.c_str());
+    SendMessageW(app.tooltip, TTM_UPDATETIPTEXTW, 0,
+                 reinterpret_cast<LPARAM>(&tool));
 }
 
 HRESULT setBstr(BSTR* out, std::wstring_view text) {
@@ -2945,6 +3020,8 @@ class AccessibleNode final
       public IInvokeProvider,
       public ISelectionItemProvider,
       public ISelectionProvider,
+      // AH7: TextPattern on the Details document node.
+      public ITextProvider,
       // Free-threaded marshaler: LresultFromObject marshals this object to an
       // out-of-process client; FtmBase supplies IMarshal + IAgileObject. WRL
       // RuntimeClass<ClassicCom> would add the same base; this class is
@@ -2986,6 +3063,8 @@ public:
             *ppvObject = static_cast<ISelectionItemProvider*>(this);
         } else if (IsEqualIID(riid, IID_ISelectionProvider) && kind_ == Node::Results) {
             *ppvObject = static_cast<ISelectionProvider*>(this);
+        } else if (IsEqualIID(riid, IID_ITextProvider) && kind_ == Node::Details) {
+            *ppvObject = static_cast<ITextProvider*>(this);
         } else if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
             // FtmBase implements IMarshal (free-threaded marshaler) +
             // IAgileObject; it does not implement QueryInterface itself.
@@ -3477,6 +3556,13 @@ public:
                                       reinterpret_cast<void**>(pRetVal));
             }
             break;
+        case UIA_TextPatternId:
+            // AH7: the details document exposes readable/selectable text.
+            if (kind_ == Node::Details) {
+                return QueryInterface(IID_ITextProvider,
+                                      reinterpret_cast<void**>(pRetVal));
+            }
+            break;
         default:
             break;
         }
@@ -3785,6 +3871,8 @@ public:
         // changes the query text is a query-changing edit like typing:
         // the previous status sentence and any clear-all arm end (W8).
         const std::wstring value = val;
+        // AH8: a programmatic whole-value replacement is a first intent too.
+        app_.escRecallArmed = false;
         const std::wstring before(app_.moreMenuOpen ? app_.moreFilter.value()
                                                     : app_.text.value());
         // AA7.10: ValuePattern SetValue replaces the WHOLE value in
@@ -3898,9 +3986,24 @@ public:
     }
 
     // ISelectionProvider --------------------------------------------------------
+    // AH7: ITextProvider::GetSelection has the exact same signature, so one
+    // override serves both vtable slots. A node is only ever queried for
+    // one of them (Details exposes Text, Results exposes Selection), so the
+    // node kind decides the array contents.
     HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY** pRetVal) override {
         if (pRetVal == nullptr) return E_INVALIDARG;
         *pRetVal = nullptr;
+        if (kind_ == Node::Details) {
+            const std::wstring text = detailsFullText(app_);
+            std::size_t first = std::min(textSelStart_, text.size());
+            std::size_t last = std::min(textSelEnd_, text.size());
+            if (first > last) std::swap(first, last);
+            ITextRangeProvider* range = new (std::nothrow) TextRange(this, first, last);
+            if (range == nullptr) return E_OUTOFMEMORY;
+            *pRetVal = RangeArray(std::span<ITextRangeProvider* const>(&range, 1));
+            // RangeArray consumed the creation reference either way.
+            return *pRetVal != nullptr ? S_OK : E_OUTOFMEMORY;
+        }
         const long child = selectionChildId();
         if (child == 0) return S_OK; // nothing selected: empty (null) array
         AccessibleNode* item = childObject(child);
@@ -4498,12 +4601,480 @@ private:
         return false;
     }
 
+    // AH7: the details pane is a document, not one blob. The Details node
+    // exposes UIA TextPattern (ITextProvider) over the full entry text and
+    // accepts a selection, so AT can navigate by character/word/line and
+    // copy fragments. A range is a [start, end) offset pair into the live
+    // text, clamped on every call; the selection persists on this node.
+    class TextRange final : public ITextRangeProvider,
+                            public Microsoft::WRL::FtmBase {
+    public:
+        TextRange(AccessibleNode* owner, std::size_t start, std::size_t end)
+            : owner_(owner), start_(start), end_(end) {
+            owner_->AddRef();
+        }
+        TextRange(const TextRange&) = delete;
+        TextRange& operator=(const TextRange&) = delete;
+        // The range reads its enclosing node and hands it out from
+        // GetEnclosingElement, so it holds one reference - released here.
+        // Without this, every AT call leaked a range and a node reference.
+        ~TextRange() {
+            if (owner_ != nullptr) owner_->Release();
+        }
+
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+            if (ppvObject == nullptr) return E_POINTER;
+            *ppvObject = nullptr;
+            if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITextRangeProvider)) {
+                *ppvObject = static_cast<ITextRangeProvider*>(this);
+                AddRef();
+                return S_OK;
+            }
+            if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
+                void* pv = nullptr;
+                if (FtmBase::CanCastTo(riid, &pv)) {
+                    *ppvObject = pv;
+                    AddRef();
+                    return S_OK;
+                }
+            }
+            return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override {
+            return static_cast<ULONG>(std::atomic_fetch_add(&refCount_, 1) + 1);
+        }
+        ULONG STDMETHODCALLTYPE Release() override {
+            const ULONG refs = static_cast<ULONG>(std::atomic_fetch_sub(&refCount_, 1) - 1);
+            if (refs == 0) {
+                delete this;
+                return 0;
+            }
+            return refs;
+        }
+
+        // ITextRangeProvider ------------------------------------------------
+        HRESULT STDMETHODCALLTYPE Clone(ITextRangeProvider** pRetVal) override {
+            if (pRetVal == nullptr) return E_INVALIDARG;
+            *pRetVal = new (std::nothrow) TextRange(owner_, start_, end_);
+            return *pRetVal != nullptr ? S_OK : E_OUTOFMEMORY;
+        }
+
+        HRESULT STDMETHODCALLTYPE Compare(ITextRangeProvider* range,
+                                         BOOL* pRetVal) override {
+            if (range == nullptr || pRetVal == nullptr) return E_INVALIDARG;
+            TextRange* other = dynamic_cast<TextRange*>(range);
+            if (other == nullptr) return E_INVALIDARG;
+            *pRetVal = (start_ == other->start_ && end_ == other->end_) ? TRUE : FALSE;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE CompareEndpoints(
+            TextPatternRangeEndpoint endpoint, ITextRangeProvider* targetRange,
+            TextPatternRangeEndpoint targetEndpoint, int* pRetVal) override {
+            if (targetRange == nullptr || pRetVal == nullptr) return E_INVALIDARG;
+            TextRange* other = dynamic_cast<TextRange*>(targetRange);
+            if (other == nullptr) return E_INVALIDARG;
+            const std::size_t mine = Endpoint(endpoint);
+            const std::size_t theirs = other->Endpoint(targetEndpoint);
+            *pRetVal = mine < theirs ? -1 : (mine > theirs ? 1 : 0);
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE ExpandToEnclosingUnit(TextUnit unit) override {
+            const std::wstring text = ReadText();
+            ClampTo(text.size());
+            switch (unit) {
+            case TextUnit_Character:
+                if (start_ == end_) {
+                    start_ = PrevChar(text, start_);
+                    end_ = NextChar(text, start_);
+                }
+                break;
+            case TextUnit_Word: {
+                std::size_t first = start_;
+                std::size_t last = end_;
+                if (first == last) {
+                    last = NextChar(text, first);
+                }
+                while (first > 0 && IsWordChar(text[first - 1])) --first;
+                while (last < text.size() && IsWordChar(text[last])) ++last;
+                start_ = first;
+                end_ = last;
+                break;
+            }
+            case TextUnit_Line:
+            case TextUnit_Paragraph: {
+                std::size_t first = start_ == 0 ? 0
+                                               : text.rfind(L'\n', start_ - 1);
+                first = first == std::wstring::npos ? 0 : first + 1;
+                std::size_t last = text.find(L'\n', end_);
+                if (last == std::wstring::npos) last = text.size();
+                start_ = first;
+                end_ = last;
+                break;
+            }
+            case TextUnit_Document:
+                start_ = 0;
+                end_ = text.size();
+                break;
+            default:
+                break;
+            }
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FindAttribute(TEXTATTRIBUTEID,
+                                               VARIANT, BOOL,
+                                               ITextRangeProvider** pRetVal) override {
+            // No attributes are exposed (GetAttributeValue is always
+            // VT_EMPTY), so nothing can match: a null range, per the
+            // contract for "not found".
+            if (pRetVal == nullptr) return E_INVALIDARG;
+            *pRetVal = nullptr;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FindText(BSTR text, BOOL backward, BOOL ignoreCase,
+                                          ITextRangeProvider** pRetVal) override {
+            if (text == nullptr || pRetVal == nullptr) return E_INVALIDARG;
+            *pRetVal = nullptr;
+            std::wstring needle(text, SysStringLen(text));
+            if (needle.empty()) return E_INVALIDARG;
+            const std::wstring haystack = ReadText();
+            ClampTo(haystack.size());
+            const std::wstring_view window(haystack.data() + start_, end_ - start_);
+            const auto fold = [ignoreCase](std::wstring_view in) {
+                std::wstring out(in);
+                if (ignoreCase) {
+                    for (wchar_t& c : out) {
+                        c = static_cast<wchar_t>(std::towlower(static_cast<wint_t>(c)));
+                    }
+                }
+                return out;
+            };
+            const std::wstring foldedWindow = fold(window);
+            const std::wstring foldedNeedle = fold(needle);
+            const std::size_t found = backward ? foldedWindow.rfind(foldedNeedle)
+                                              : foldedWindow.find(foldedNeedle);
+            if (found == std::wstring::npos) return S_OK;
+            *pRetVal = new (std::nothrow)
+                TextRange(owner_, start_ + found, start_ + found + needle.size());
+            return *pRetVal != nullptr ? S_OK : E_OUTOFMEMORY;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetAttributeValue(TEXTATTRIBUTEID,
+                                                    VARIANT* pRetVal) override {
+            if (pRetVal == nullptr) return E_INVALIDARG;
+            // Unsupported attribute: an empty variant, per the contract.
+            VariantInit(pRetVal);
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetBoundingRectangles(SAFEARRAY** pRetVal) override {
+            if (pRetVal == nullptr) return E_INVALIDARG;
+            // The painted layout is not exposed for hit-testing here; an
+            // empty array is the documented answer for "no rectangles".
+            *pRetVal = SafeArrayCreateVector(VT_R8, 0, 0);
+            return *pRetVal != nullptr ? S_OK : E_OUTOFMEMORY;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetEnclosingElement(
+            IRawElementProviderSimple** pRetVal) override {
+            if (pRetVal == nullptr) return E_INVALIDARG;
+            *pRetVal = static_cast<IRawElementProviderSimple*>(owner_);
+            owner_->AddRef();
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetChildren(SAFEARRAY** pRetVal) override {
+            if (pRetVal == nullptr) return E_INVALIDARG;
+            // The document text has no child elements.
+            *pRetVal = nullptr;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetText(int maxLength, BSTR* pRetVal) override {
+            if (pRetVal == nullptr) return E_INVALIDARG;
+            const std::wstring text = ReadText();
+            ClampTo(text.size());
+            const std::size_t window = end_ - start_;
+            const std::size_t length =
+                maxLength < 0 ? window
+                              : std::min(window, static_cast<std::size_t>(maxLength));
+            return setBstr(pRetVal, std::wstring_view(text).substr(start_, length));
+        }
+
+        HRESULT STDMETHODCALLTYPE Move(TextUnit unit, int count, int* pRetVal) override {
+            if (count == 0) {
+                // Nothing to move: a zero count leaves the range untouched
+                // (collapsing to start_ here was wrong).
+                if (pRetVal != nullptr) *pRetVal = 0;
+                return S_OK;
+            }
+            const std::wstring text = ReadText();
+            ClampTo(text.size());
+            std::size_t position = start_;
+            int moved = 0;
+            if (count > 0) {
+                for (; moved < count; ++moved) {
+                    const std::size_t next = StepForward(text, position, unit);
+                    if (next == position) break;
+                    position = next;
+                }
+            } else {
+                for (; moved > count; --moved) {
+                    const std::size_t previous = StepBackward(text, position, unit);
+                    if (previous == position) break;
+                    position = previous;
+                }
+            }
+            start_ = end_ = position;
+            if (pRetVal != nullptr) *pRetVal = moved;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE MoveEndpointByRange(
+            TextPatternRangeEndpoint endpoint, ITextRangeProvider* targetRange,
+            TextPatternRangeEndpoint targetEndpoint) override {
+            if (targetRange == nullptr) return E_INVALIDARG;
+            TextRange* other = dynamic_cast<TextRange*>(targetRange);
+            if (other == nullptr) return E_INVALIDARG;
+            SetEndpoint(endpoint, other->Endpoint(targetEndpoint));
+            CollapseCrossed();
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE MoveEndpointByUnit(
+            TextPatternRangeEndpoint endpoint, TextUnit unit, int count,
+            int* pRetVal) override {
+            const std::wstring text = ReadText();
+            ClampTo(text.size());
+            std::size_t position = Endpoint(endpoint);
+            int moved = 0;
+            if (count > 0) {
+                for (; moved < count; ++moved) {
+                    const std::size_t next = StepForward(text, position, unit);
+                    if (next == position) break;
+                    position = next;
+                }
+            } else {
+                for (; moved > count; --moved) {
+                    const std::size_t previous = StepBackward(text, position, unit);
+                    if (previous == position) break;
+                    position = previous;
+                }
+            }
+            SetEndpoint(endpoint, position);
+            CollapseCrossed();
+            if (pRetVal != nullptr) *pRetVal = moved;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE Select() override {
+            owner_->textSelStart_ = start_;
+            owner_->textSelEnd_ = end_;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE AddToSelection() override {
+            // Single selection: adding is selecting.
+            return Select();
+        }
+
+        HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
+            if (owner_->textSelStart_ == start_ && owner_->textSelEnd_ == end_) {
+                owner_->textSelStart_ = start_;
+                owner_->textSelEnd_ = start_;
+            }
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE ScrollIntoView(BOOL) override {
+            // The pane owns its scroll offset; nothing to move from AT.
+            return S_OK;
+        }
+
+    private:
+        std::wstring ReadText() const { return detailsFullText(owner_->app_); }
+
+        void ClampTo(std::size_t length) noexcept {
+            if (start_ > length) start_ = length;
+            if (end_ > length) end_ = length;
+            if (start_ > end_) std::swap(start_, end_);
+        }
+
+        void CollapseCrossed() noexcept {
+            if (start_ > end_) {
+                if (startEndpointLast_) end_ = start_;
+                else start_ = end_;
+            }
+            startEndpointLast_ = false;
+        }
+
+        std::size_t Endpoint(TextPatternRangeEndpoint endpoint) const noexcept {
+            return endpoint == TextPatternRangeEndpoint_Start ? start_ : end_;
+        }
+
+        void SetEndpoint(TextPatternRangeEndpoint endpoint, std::size_t value) noexcept {
+            startEndpointLast_ = endpoint == TextPatternRangeEndpoint_Start;
+            if (endpoint == TextPatternRangeEndpoint_Start) start_ = value;
+            else end_ = value;
+        }
+
+        static bool IsHigh(wchar_t c) noexcept { return c >= 0xD800 && c <= 0xDBFF; }
+        static bool IsLow(wchar_t c) noexcept { return c >= 0xDC00 && c <= 0xDFFF; }
+
+        static std::size_t NextChar(const std::wstring& text, std::size_t pos) noexcept {
+            if (pos >= text.size()) return text.size();
+            ++pos;
+            if (pos < text.size() && IsHigh(text[pos - 1]) && IsLow(text[pos])) ++pos;
+            return pos;
+        }
+
+        static std::size_t PrevChar(const std::wstring& text, std::size_t pos) noexcept {
+            if (pos == 0) return 0;
+            --pos;
+            if (pos > 0 && IsLow(text[pos]) && IsHigh(text[pos - 1])) --pos;
+            return pos;
+        }
+
+        static bool IsWordChar(wchar_t c) noexcept {
+            return std::iswalnum(static_cast<wint_t>(c)) != 0 || c == L'\'' ||
+                   c == L'_' || c == L'-';
+        }
+
+        static std::size_t StepForward(const std::wstring& text, std::size_t pos,
+                                       TextUnit unit) {
+            switch (unit) {
+            case TextUnit_Character:
+                return NextChar(text, pos);
+            case TextUnit_Word:
+                while (pos < text.size() && !IsWordChar(text[pos])) pos = NextChar(text, pos);
+                while (pos < text.size() && IsWordChar(text[pos])) pos = NextChar(text, pos);
+                return pos;
+            case TextUnit_Line:
+            case TextUnit_Paragraph: {
+                const std::size_t newline = text.find(L'\n', pos);
+                return newline == std::wstring::npos ? text.size() : newline + 1;
+            }
+            case TextUnit_Document:
+                return text.size();
+            default:
+                return NextChar(text, pos);
+            }
+        }
+
+        static std::size_t StepBackward(const std::wstring& text, std::size_t pos,
+                                        TextUnit unit) {
+            switch (unit) {
+            case TextUnit_Character:
+                return PrevChar(text, pos);
+            case TextUnit_Word:
+                while (pos > 0 && !IsWordChar(text[pos - 1])) pos = PrevChar(text, pos);
+                while (pos > 0 && IsWordChar(text[pos - 1])) pos = PrevChar(text, pos);
+                return pos;
+            case TextUnit_Line:
+            case TextUnit_Paragraph: {
+                if (pos == 0) return 0;
+                std::size_t end = pos;
+                if (text[end - 1] == L'\n') --end;
+                const std::size_t newline =
+                    end == 0 ? std::wstring::npos : text.rfind(L'\n', end - 1);
+                return newline == std::wstring::npos ? 0 : newline + 1;
+            }
+            case TextUnit_Document:
+                return 0;
+            default:
+                return PrevChar(text, pos);
+            }
+        }
+
+        AccessibleNode* owner_;
+        std::size_t start_;
+        std::size_t end_;
+        // Which endpoint the last SetEndpoint touched, for CollapseCrossed.
+        bool startEndpointLast_ = false;
+        std::atomic<ULONG> refCount_{1};
+    };
+
+    // ITextProvider (AH7: Details node only) --------------------------------
+    // Builds a VT_UNKNOWN array from freshly created ranges. Ownership:
+    // SafeArrayPutElement AddRefs interface elements (verified 1 -> 2 on put,
+    // -> 1 on SafeArrayDestroy), so the caller's creation reference is
+    // released here in every case - on success the array owns its own
+    // reference, on failure the destroyed array drops whatever it took.
+    static SAFEARRAY* RangeArray(std::span<ITextRangeProvider* const> ranges) {
+        SAFEARRAY* array =
+            SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(ranges.size()));
+        if (array == nullptr) {
+            for (ITextRangeProvider* range : ranges) {
+                if (range != nullptr) range->Release();
+            }
+            return nullptr;
+        }
+        for (LONG i = 0; i < static_cast<LONG>(ranges.size()); ++i) {
+            ITextRangeProvider* range = ranges[static_cast<std::size_t>(i)];
+            const HRESULT put = SafeArrayPutElement(array, &i, range);
+            if (range != nullptr) range->Release();
+            if (FAILED(put)) {
+                SafeArrayDestroy(array);
+                return nullptr;
+            }
+        }
+        return array;
+    }
+
+    HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint, ITextRangeProvider** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        // The painted layout is not exposed for point hit-testing; no range.
+        return E_INVALIDARG;
+    }
+
+    HRESULT STDMETHODCALLTYPE RangeFromChild(IRawElementProviderSimple*,
+                                            ITextRangeProvider** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        // The document has no child elements.
+        return E_INVALIDARG;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetVisibleRanges(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        const std::wstring text = detailsFullText(app_);
+        ITextRangeProvider* range = new (std::nothrow) TextRange(this, 0, text.size());
+        if (range == nullptr) return E_OUTOFMEMORY;
+        *pRetVal = RangeArray(std::span<ITextRangeProvider* const>(&range, 1));
+        // RangeArray consumed the creation reference either way.
+        return *pRetVal != nullptr ? S_OK : E_OUTOFMEMORY;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        const std::wstring text = detailsFullText(app_);
+        *pRetVal = new (std::nothrow) TextRange(this, 0, text.size());
+        return *pRetVal != nullptr ? S_OK : E_OUTOFMEMORY;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_SupportedTextSelection(
+        SupportedTextSelection* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = SupportedTextSelection_Single;
+        return S_OK;
+    }
+
     AppState& app_;
     Node kind_;
     std::size_t index_;
     mutable AccessibleNode* parent_ = nullptr;
     mutable long parentChildId_ = CHILDID_SELF;
     std::atomic<ULONG> refCount_{1};
+    // AH7: the details text selection exposed through TextPattern
+    // (Select/AddToSelection) and returned by GetSelection; offsets into
+    // the live details text, clamped on every read.
+    std::size_t textSelStart_ = 0;
+    std::size_t textSelEnd_ = 0;
     // Free-threaded marshaler backing IMarshal + IAgileObject comes from
     // Microsoft::WRL::FtmBase (its `marshaller_`, created in FtmBase()).
     // Child cache. Rows keep their id regardless of scrolling; a new query may
@@ -4672,13 +5243,13 @@ LRESULT accessibilityRawObject(AppState& app, HWND hwnd, WPARAM wParam, LPARAM l
 // Z7: the details-pane toggle shared by the menu item, the Ctrl+D chord
 // and the Details bar cap. Clipboard-only; with no entry to show it says
 // so instead of latching state that only applies to a later selection.
-void toggleDetails(AppState& app) {
+void toggleDetails(AppState& app, int target) {
     // AD6: never silently dead — Apps (and a missing history) explain.
     if (app.appsMode || app.clipboard == nullptr) {
         setStatus(app, status::detailsClipboardOnly());
         return;
     }
-    if (app.selected < app.resultCount) {
+    if (target >= 0) {
         app.detailsOpen = !app.detailsOpen;
         // AA7.3: a stale failure sentence must not paint over the pane
         // context change; toggling ends the previous sentence's context.
@@ -4688,11 +5259,10 @@ void toggleDetails(AppState& app) {
     }
 }
 
-void togglePinSelected(AppState& app) {
+void togglePinSelected(AppState& app, int target) {
     // Demo mode owns an in-memory history, so pinning there is safe and lets the
     // demo surface show the pin marker; nothing is written to disk.
-    // AD1: acts on the effective target (hovered row while hovering).
-    const int target = actionTargetIndex(app);
+    // AH2: the target is the cap target for a cap click, the selection for Ctrl+P.
     if (app.clipboard == nullptr || target < 0) {
         setStatus(app, status::nothingSelected());
         return;
@@ -4722,11 +5292,10 @@ void togglePinSelected(AppState& app) {
     }
 }
 
-void deleteSelected(AppState& app) {
+void deleteSelected(AppState& app, int target) {
     if (app.demoMode) return;
-    // AD1: acts on the effective target (hovered row while hovering);
-    // the keyboard selection is never moved by hover alone.
-    const int target = actionTargetIndex(app);
+    // AH2: the target is the cap target for the Del cap click, the
+    // keyboard selection for the Delete key; hover never re-binds the key.
     if (app.clipboard == nullptr || target < 0) {
         setStatus(app, status::nothingSelected());
         return;
@@ -4859,7 +5428,7 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
         return;
     }
     if (action == popup::MoreAction::ToggleDetails) {
-        toggleDetails(app);
+        toggleDetails(app, keyActionTargetIndex(app));
         onContentChanged(app);
         return;
     }
@@ -4921,16 +5490,16 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
         }
         break;
     case popup::MoreAction::Paste:
-        activateSelected(app, false);
+        activateSelected(app, false, keyActionTargetIndex(app));
         break;
     case popup::MoreAction::CopyOnly:
-        activateSelected(app, true);
+        activateSelected(app, true, keyActionTargetIndex(app));
         break;
     case popup::MoreAction::TogglePin:
-        togglePinSelected(app);
+        togglePinSelected(app, keyActionTargetIndex(app));
         break;
     case popup::MoreAction::DeleteItem:
-        deleteSelected(app);
+        deleteSelected(app, keyActionTargetIndex(app));
         break;
     case popup::MoreAction::Help:
     case popup::MoreAction::HelpText:
@@ -4947,6 +5516,10 @@ void switchMode(AppState& app, bool toApps) {
     if (app.appsMode == toApps) return;
     closeMoreMenu(app, /*notifyFocus=*/false);
     clearStatus(app);
+    // AH8: the recall belongs to the mode that was hidden; a mode switch
+    // is a new context.
+    app.escRecallArmed = false;
+    app.escRecallQuery.clear();
     // A pre-capture follow key must not leak across the mode switch.
     app.captureFollowPending = false;
     app.captureFollowKey.clear();
@@ -5252,7 +5825,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             }
             break;
         case popup::DeleteKeyAction::DeleteEntry:
-            deleteSelected(app);
+            deleteSelected(app, keyActionTargetIndex(app));
             break;
         }
         break;
@@ -5292,7 +5865,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             setStatus(app, status::pinUnavailableOnApps());
             break;
         }
-        togglePinSelected(app);
+        togglePinSelected(app, keyActionTargetIndex(app));
         break;
     case 'Z': {
         if (!ctrl) return false;
@@ -5342,7 +5915,7 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         } else if (app.appsMode) {
             setStatus(app, status::detailsClipboardOnly());
         } else {
-            toggleDetails(app);
+            toggleDetails(app, keyActionTargetIndex(app));
         }
         break;
     case 'C':
@@ -5400,10 +5973,13 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         // launch/paste/copy pre-commit.
         if (imeIsComposing(hwnd, app)) break;
         const popup::EnterAction action = popup::enterAction(app.appsMode, shift);
-        // AA4: first Enter on an offscreen selection only scrolls it
-        // into view (dispatchEditing redraws); the second activates.
+        // AA4/AH2: keys target the keyboard selection; the first Enter on
+        // an offscreen selection only scrolls it into view
+        // (dispatchEditing redraws); the second activates.
+        const int target = keyActionTargetIndex(app);
         if (action != popup::EnterAction::None &&
-            scrollSelectionIntoViewIfOffscreen(app, action == popup::EnterAction::CopyOnly)) {
+            scrollSelectionIntoViewIfOffscreen(app, action == popup::EnterAction::CopyOnly,
+                                               target)) {
             break;
         }
         switch (action) {
@@ -5413,14 +5989,11 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             setStatus(app, status::shiftEnterUnavailableOnApps());
             break;
         case popup::EnterAction::Launch:
-            // AD1: same effective-target path as Paste (hover binds).
-            activateSelected(app, false);
-            break;
         case popup::EnterAction::Paste:
-            activateSelected(app, false);
+            activateSelected(app, false, target);
             break;
         case popup::EnterAction::CopyOnly:
-            activateSelected(app, true);
+            activateSelected(app, true, target);
             break;
         }
         break;
@@ -5482,6 +6055,8 @@ void primeVisibleRowIcons(AppState& app) {
 // 9 Details (Ctrl+D), 10 Help ("?" cap, AF8).
 // Mouse-only paths refresh explicitly (the keyboard paths rely on
 // dispatchEditing's after-refresh).
+void handleEscape(AppState& app); // AH8/AH13 ladder, defined below
+
 void activateCap(HWND hwnd, AppState& app, int cap) {
     switch (cap) {
     case 1:
@@ -5493,24 +6068,19 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
                        popup::listVisible(app.settings.window.compact, app.appsMode,
                                           app.text.value()),
                        app.resultCount)) {
-            // Empty-state primary slot is Esc: clear or hide. Clearing the
-            // query strands any status sentence about it, as on the Esc key.
-            if (!app.text.value().empty()) {
-                app.text.clear();
-                clearStatus(app);
-                onContentChanged(app);
-                notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
-            } else {
-                hide(app);
-            }
-        } else if (scrollSelectionIntoViewIfOffscreen(app)) {
+            // Empty-state primary slot is Esc: same ladder as the key
+            // (AH8: dismiss a sentence, clear a recalled query, else hide;
+            // the query is retained, never destroyed by the first press).
+            handleEscape(app);
+        } else if (scrollSelectionIntoViewIfOffscreen(app, false,
+                                                      capActionTargetIndex(app))) {
             // AA4/AD4: the primary cap runs Enter's handler, so an
-            // offscreen selection scrolls into view first (its label
+            // offscreen cap target scrolls into view first (its label
             // says `Scroll to entry` while offscreen).
             onContentChanged(app);
         } else {
-            // AD1: activates the effective target in both modes.
-            activateSelected(app, false);
+            // AH2: cap click activates the CAP target (hovered row).
+            activateSelected(app, false, capActionTargetIndex(app));
         }
         break;
     case 2:
@@ -5571,13 +6141,13 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
             onContentChanged(app);
             if (persistedStatus) notifyStatusChanged(app);
         } else if (!label.empty()) {
-            deleteSelected(app);
+            deleteSelected(app, capActionTargetIndex(app));
             onContentChanged(app);
         }
         break;
     }
     case 4:
-        togglePinSelected(app);
+        togglePinSelected(app, capActionTargetIndex(app));
         onContentChanged(app);
         break;
     case 5: {
@@ -5620,10 +6190,11 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         break;
     }
     case 6:
-        if (scrollSelectionIntoViewIfOffscreen(app, /*copyOnly=*/true)) {
+        if (scrollSelectionIntoViewIfOffscreen(app, /*copyOnly=*/true,
+                                               capActionTargetIndex(app))) {
             onContentChanged(app);
         } else {
-            activateSelected(app, true);
+            activateSelected(app, true, capActionTargetIndex(app));
         }
         break;
     case 7:
@@ -5651,7 +6222,7 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         break;
     case 9:
         // Details cap (Z7): same toggle as Ctrl+D and the menu item.
-        toggleDetails(app);
+        toggleDetails(app, capActionTargetIndex(app));
         onContentChanged(app);
         break;
     case 10:
@@ -5666,6 +6237,50 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         }
         break;
     default:
+        break;
+    }
+}
+
+// AH8/AH13: the one Esc ladder shared by the key and the empty-state cap.
+// The first press never destroys the query: it closes the menu, dismisses a
+// live sentence, or hides (query retained per mode). A recalled query
+// (re-shown selected after an Esc hide) is cleared by the next Esc - the
+// explicit second intent - and only a further Esc hides.
+void handleEscape(AppState& app) {
+    const bool recalled = app.escRecallArmed && !app.text.value().empty() &&
+                          app.text.value() == app.escRecallQuery;
+    switch (popup::escAction(app.moreMenuOpen, !app.statusText.empty(), recalled)) {
+    case popup::EscAction::CloseMenu: {
+        const std::wstring before = queryValue(app);
+        closeMoreMenu(app);
+        // Y7.2: menu-context sentences (unavailable-in-menu,
+        // filter/copy confirmations) do not survive menu close.
+        clearStatus(app);
+        onContentChanged(app);
+        if (queryValue(app) != before) {
+            notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+        }
+        break;
+    }
+    case popup::EscAction::DismissStatus:
+        // AH13: Esc is the dismiss affordance for a stubborn sentence.
+        clearStatus(app);
+        onContentChanged(app);
+        break;
+    case popup::EscAction::ClearRecalledQuery:
+        app.text.clear();
+        app.escRecallArmed = false;
+        app.escRecallQuery.clear();
+        clearStatus(app);
+        onContentChanged(app);
+        notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+        break;
+    case popup::EscAction::Hide:
+        hide(app);
+        // hide() cleared the recall; re-arm it for the retained query so the
+        // next Esc is the explicit second intent (the text re-shows selected).
+        app.escRecallQuery = app.text.value();
+        app.escRecallArmed = !app.escRecallQuery.empty();
         break;
     }
 }
@@ -5731,35 +6346,23 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app) snapActive(*app);
         // The status sentence clears on the next typed character (the
         // WM_CHAR insertion branch in handleEditingRaw), on a mode switch,
-        // when Esc clears the search text (below), or on hide -- not on
+        // when Esc dismisses it (below), or on hide -- not on
         // navigation/editing keydowns.
         if (wParam == VK_ESCAPE) {
-            if (app && app->moreMenuOpen) {
-                const std::wstring before = queryValue(*app);
-                closeMoreMenu(*app);
-                // Y7.2: menu-context sentences (unavailable-in-menu,
-                // filter/copy confirmations) do not survive menu close.
-                clearStatus(*app);
-                onContentChanged(*app);
-                if (queryValue(*app) != before) {
-                    notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
-                }
-            } else if (app && !app->text.value().empty()) {
-                app->text.clear();
-                // The sentence is about the cleared query; leaving it
-                // showing would strand it without its context.
-                clearStatus(*app);
-                onContentChanged(*app);
-                notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
-            } else if (app) {
-                hide(*app);
-            }
+            if (app) handleEscape(*app);
             return 0;
         }
+        // AH8: any other key is a first intent - it drops the Esc recall so
+        // a later Esc hides instead of clearing the retained query.
+        if (app) app->escRecallArmed = false;
         if (app && dispatchEditing(hwnd, *app, message, wParam)) return 0;
         break;
     case WM_CHAR:
         if (app) snapActive(*app);
+        // AH8: printable typing is a first intent. Control characters
+        // (the WM_CHAR TranslateMessage synthesizes for keys like Esc)
+        // are not text and must not drop the recall.
+        if (app && wParam >= 32 && wParam != 127) app->escRecallArmed = false;
         if (app && dispatchEditing(hwnd, *app, message, wParam)) {
             return 0;
         }
@@ -5783,10 +6386,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float yDip = static_cast<float>(pt.y) / scale;
             bool hand = false;
             if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
-                // Hand only over the inactive pill: clicking the active one
-                // changes nothing, so it keeps the arrow.
+                // AG8d: BOTH pills are the affordance - the inactive one
+                // switches mode, the active one returns focus to the query -
+                // so both take the hand.
                 const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
-                hand = pillMode >= 0; // AG8d: both pills are the affordance
+                hand = pillMode >= 0;
             }
             if (!hand && app->gfx != nullptr && app->gfx->painter) {
                 hand = app->gfx->painter->capAt(xDip, yDip) >= 0;
@@ -5816,6 +6420,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         break;
     }
     case WM_MOUSEMOVE: {
+        if (app && app->scrollDragActive) {
+            // AH15: dragging the thumb maps its top back to a scroll offset.
+            const float scale = static_cast<float>(app->dpi) / 96.0f;
+            const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
+            const std::size_t next = popup::scrollOffsetForThumbTop(
+                app->scrollDragTotalRows, app->scrollDragVisibleRows,
+                app->scrollDragStartThumbTopDip + (yDip - app->scrollDragStartYDip),
+                app->scrollDragTrackHeightDip);
+            if (next != app->scrollOffset) {
+                app->scrollOffset = next;
+                notifyStructureChanged(*app);
+                onContentChanged(*app);
+            }
+            return 0;
+        }
         if (app && app->moreMenuOpen) {
             const float scale = static_cast<float>(app->dpi) / 96.0f;
             const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
@@ -5848,6 +6467,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             // the list is hidden; the menu-open case returned above.)
             if (row != app->hoveredRow) {
                 app->hoveredRow = row;
+                // AH16: the tooltip follows the hovered row (empty off rows).
+                updateRowTooltip(*app, row);
                 if (row >= 0) {
                     // AE1: arm leave tracking so WM_MOUSELEAVE clears
                     // the hover when the pointer exits the window —
@@ -5875,15 +6496,43 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         // selection events, just the redraw.
         if (app && app->hoveredRow >= 0) {
             app->hoveredRow = -1;
+            updateRowTooltip(*app, -1);
             onContentChanged(*app); // AF1: unwrap height sync (above)
         }
         return 0;
     }
     case WM_LBUTTONDOWN: {
         if (app) {
+            // AH8: a click is a first intent - it drops the Esc recall.
+            app->escRecallArmed = false;
             const float scale = static_cast<float>(app->dpi) / 96.0f;
             const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
             const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
+            // AH15: the scroll thumb is draggable - it looks like one. Hit
+            // tested before rows/caps (it sits over the rows' right margin
+            // with a forgiving horizontal band) and captured for the drag.
+            if (app->gfx != nullptr && app->gfx->painter) {
+                const render::ScrollThumbInfo thumb = app->gfx->painter->scrollThumb();
+                if (thumb.shown && xDip >= thumb.leftDip - 4.0f &&
+                    xDip <= thumb.leftDip + thumb.widthDip + 4.0f &&
+                    yDip >= thumb.topDip && yDip <= thumb.topDip + thumb.heightDip) {
+                    app->scrollDragActive = true;
+                    app->scrollDragStartYDip = yDip;
+                    // AH15: scrollOffsetForThumbTop is the inverse of
+                    // listScrollThumb, whose offsets are TRACK-relative -
+                    // while ScrollThumbInfo::topDip is absolute within the
+                    // popup (needed by the hit test above). Store the
+                    // track-relative top or the first move jumps by the
+                    // search row's height.
+                    app->scrollDragStartThumbTopDip =
+                        thumb.topDip - thumb.trackTopDip;
+                    app->scrollDragTrackHeightDip = thumb.trackHeightDip;
+                    app->scrollDragTotalRows = thumb.totalRows;
+                    app->scrollDragVisibleRows = thumb.visibleRows;
+                    SetCapture(hwnd);
+                    return 0;
+                }
+            }
             // AG8d: the pills are the single mode-switch affordance -
             // clicking the inactive pill switches (mirrors Tab), the
             // active pill is an explicit no-op that returns focus to the
@@ -5939,19 +6588,18 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             if (row >= 0) {
-                // AE4: judged BEFORE this click rebinds anything — the
-                // first click on a row selects + binds the hover
-                // inspect; a second click on the already-bound row
-                // (hover + selection agree) activates.
-                const bool activate = popup::rowClickActivates(
-                    app->hoveredRow, app->selected, app->scrollOffset, row);
+                // AH4 (user decision): the first click on a row ACTIVATES it
+                // (select + open/paste), superseding AE4's bind-first model.
+                // Inspection stays on hover (AC8), so no bind-first hint or
+                // armed outline is needed: the click selects the row and runs
+                // the same action Enter would.
                 const int before = popup::slideVisibleRow(app->selected, app->scrollOffset);
                 const std::size_t beforeSelected = app->selected;
                 app->selected = app->scrollOffset + static_cast<std::size_t>(row);
                 app->hoveredRow = row;
-                // AF1: arm leave-tracking on the click-bind path too
-                // (the hover-move and right-click paths already did) —
-                // a stationary-pointer click then exit must still fire
+                // AF1: arm leave-tracking on the click path too (the
+                // hover-move and right-click paths already did) — a
+                // stationary-pointer click then exit must still fire
                 // WM_MOUSELEAVE so the stale hover stops binding caps.
                 {
                     TRACKMOUSEEVENT track{};
@@ -5960,31 +6608,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     track.hwndTrack = hwnd;
                     TrackMouseEvent(&track);
                 }
-                // Blocker 3 (oracle): bind changes cap labels (hover
-                // markers drop once selection==hovered, bar can unwrap)
-                // — sync height like hover-move/leave, or the window
-                // keeps the hover-grown height (blank strip). The
-                // selection event below is unchanged: onContentChanged
-                // refreshes results (revision unchanged here, so it
-                // raises no structure/selection events of its own).
+                // Sync height before activating: the click cleared the
+                // hover state and can change cap labels (bar unwraps).
                 onContentChanged(*app);
                 if (app->selected != beforeSelected) notifyAccessibleSelection(*app);
                 if (before >= 0) {
                     beginSelectionSlide(*app, static_cast<std::size_t>(before),
                                         static_cast<std::size_t>(row));
                 }
-                // AG1: bind-first model kept (user decision) + the plain
-                // hint on EVERY bind, not once per show - later binds
-                // used to be silent, which read as an inert first click.
-                // The armed row's outline (rows[i].armed) carries the
-                // same cue visually.
-                if (!activate) {
-                    setStatus(*app, status::clickAgainToOpen(app->appsMode));
-                    // Grow for the hint's own status line (a bare
-                    // setStatus draw clips it at the old height).
-                    onContentChanged(*app);
-                }
-                if (activate) activateSelected(*app, false);
+                activateSelected(*app, false, keyActionTargetIndex(*app));
             } else {
                 // AE4: a click in the query field places the caret at
                 // the point (painter metrics, surrogate-snapped) —
@@ -6009,6 +6641,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
     case WM_RBUTTONDOWN: {
+        // AH8: any click is a first intent - it drops the Esc recall
+        // (right-click included; left-click does the same below).
+        if (app) app->escRecallArmed = false;
         if (app && !app->moreMenuOpen) {
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             if (row >= 0) {
@@ -6028,7 +6663,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     }
+    case WM_LBUTTONUP:
+        // AH15: end a thumb drag (capture is released with it).
+        if (app && app->scrollDragActive) {
+            app->scrollDragActive = false;
+            ReleaseCapture();
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        // AH15: losing capture (another window, Alt+Tab, hide) ends the drag.
+        if (app) app->scrollDragActive = false;
+        return 0;
     case WM_MOUSEWHEEL:
+        // AH8: the wheel is an interaction too - it drops the Esc recall
+        // (spec lifecycle: any other key, click or hide).
+        if (app) app->escRecallArmed = false;
         if (app && app->moreMenuOpen) {
             // AD10: wheel over the menu card scrolls the MENU viewport
             // (not the list behind it); selection keys re-home it via
@@ -6163,6 +6812,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case tray::kCommandMessage:
         if (app && !app->demoMode) {
             switch (static_cast<tray::Command>(wParam)) {
+            case tray::Command::Show:
+                // AH16: show from the tray without toggling (left click
+                // already toggles; this is the discoverable explicit path).
+                if (!app->visible) show(*app);
+                break;
             case tray::Command::Animations: {
                 const bool next = !app->settings.general.animations;
                 const std::array<config_writer::Value, 1> values{{
@@ -6253,6 +6907,18 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     setStatus(*app, status::copyTooLarge());
                 } else {
                     app->pendingStatusOnShow = status::copyTooLarge();
+                }
+            }
+            if (captureOutcome == clipboard::CaptureOutcome::NonText &&
+                !app->nonTextNoticeShown) {
+                // AH6: images/files are not saved; say it once per run
+                // instead of vanishing silently. Privacy-blocked copies
+                // never reach here (fail-closed silence stays).
+                app->nonTextNoticeShown = true;
+                if (app->visible) {
+                    setStatus(*app, status::nonTextCopySkipped());
+                } else {
+                    app->pendingStatusOnShow = status::nonTextCopySkipped();
                 }
             }
             if (captureOutcome == clipboard::CaptureOutcome::Changed) {
@@ -6413,6 +7079,23 @@ bool create(AppState& app, unsigned dpi) {
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
         nullptr, nullptr, GetModuleHandleW(nullptr), &app);
     if (app.popup == nullptr) return false;
+    // AH16: one row tooltip for the popup (launch target on app rows).
+    app.tooltip = CreateWindowExW(
+        WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+        CW_USEDEFAULT, CW_USEDEFAULT, app.popup, nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    if (app.tooltip != nullptr) {
+        TTTOOLINFOW tool{};
+        tool.cbSize = sizeof(tool);
+        tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        tool.hwnd = app.popup;
+        tool.uId = reinterpret_cast<UINT_PTR>(app.popup);
+        tool.lpszText = const_cast<LPWSTR>(L"");
+        SendMessageW(app.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+        // Long launch targets wrap instead of running off the screen.
+        SendMessageW(app.tooltip, TTM_SETMAXTIPWIDTH, 0, 600);
+    }
     if (!app.demoMode) ::AddClipboardFormatListener(app.popup);
 
     reposition(app, maxHeightDip(app));
@@ -6476,6 +7159,13 @@ void show(AppState& app) {
     stopCompactTimer(app);
     app.compactAnimation.reset();
     app::refreshResults(app);
+    // AH8: a query recalled from an Esc hide re-shows SELECTED, so the next
+    // explicit action (typing, Delete) replaces it and the next Esc is the
+    // explicit second intent that clears it.
+    if (app.escRecallArmed && !app.text.value().empty() &&
+        app.text.value() == app.escRecallQuery) {
+        app.text.selectAll();
+    }
     syncDpiToMonitor(app);
     reposition(app, desiredHeightDip(app));
     RECT rect{};
@@ -6504,8 +7194,15 @@ void show(AppState& app) {
     SetWindowPos(app.popup, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     ShowWindow(app.popup, SW_SHOWNOACTIVATE);
-    SetForegroundWindow(app.popup);
-    app.focused = true;
+    // AH9: verify the foreground claim (direct, then the documented
+    // AttachThreadInput fallback) instead of painting a caret while keys go
+    // to the window behind. WM_SETFOCUS also updates focused if it lands
+    // later; this is the truthful value at show time.
+    app.focused = claimForeground(app.popup);
+    if (!app.focused) {
+        diagnostics::append(util::config::logPath(),
+                            "tapir: popup shown without foreground focus\n");
+    }
     draw(app);
     app.visible = true;
 
@@ -6551,6 +7248,12 @@ void show(AppState& app) {
 
 void hide(AppState& app) {
     if (app.popup == nullptr || !app.visible) return;
+    // AH8: every hide drops the Esc recall; the Esc path re-arms it after
+    // this call (only an Esc hide is a first intent that can be repeated).
+    app.escRecallArmed = false;
+    app.escRecallQuery.clear();
+    // AH15: a hide ends any thumb drag (capture loss also lands here).
+    app.scrollDragActive = false;
     clearStatus(app);
     // AF4(a): hide resets the raise dedupe too (clearStatus already
     // did; belt-and-braces so a re-show + identical set always raises).

@@ -13,17 +13,24 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
+#include <oleacc.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
+#include <uiautomationcore.h>
+#include <uiautomationclient.h>
+#include <uiautomationcoreapi.h>
 #include <windowsx.h>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
 #include <filesystem>
 #include <iterator>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -98,6 +105,8 @@ struct State {
     DoneCallback done = nullptr;
     Settings draft;
     std::wstring values[kFieldCount];
+    // Values as opened, for the Cancel dirty check (AH14).
+    std::wstring initialValues[kFieldCount];
     std::wstring edit;
     std::size_t caret = 0;
     int tab = 0;
@@ -132,6 +141,10 @@ struct State {
 std::optional<State> g_state;
 
 const wchar_t* class_name() noexcept { return L"tapir-settings-window"; }
+
+// AH1: accessibility hooks (defined with the MSAA client object below).
+void notifySettingsFocus(const State& state);
+LRESULT settingsAccessibleObject(WPARAM wParam);
 
 std::wstring trim(std::wstring_view text) {
     std::size_t begin = 0;
@@ -429,6 +442,23 @@ void drawText(ID2D1RenderTarget* target, IDWriteTextFormat* format, const std::w
                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
+// AH16: measured width of a text prefix in the value format. The old caret
+// x was a flat 6.5 DIP per character, wrong for a proportional font (and
+// blind to surrogate pairs).
+float measuredTextWidth(State& state, IDWriteTextFormat* format, std::wstring_view text) {
+    if (text.empty() || state.write == nullptr || format == nullptr) return 0.0f;
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(state.write->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()),
+                                            format, 10000.0f, 100.0f,
+                                            layout.GetAddressOf())) ||
+        layout == nullptr) {
+        return 0.0f;
+    }
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics))) return 0.0f;
+    return metrics.widthIncludingTrailingWhitespace;
+}
+
 void draw(State& state) {
     if (state.target == nullptr && !recreateTarget(state)) return;
     const Layout lay = layout(state);
@@ -572,8 +602,12 @@ void draw(State& state) {
                      D2D1::RectF(frame.left + 8.0f, frame.top, frame.right - 8.0f, frame.bottom),
                      textBrush.Get());
             if (focused && state.focus == i && !state.recording) {
-                const float caretX = frame.left + 8.0f +
-                    static_cast<float>(state.caret) * 6.5f;
+                // AH16: measured prefix instead of a 6.5 DIP/char estimate.
+                const std::size_t caret = std::min(state.caret, state.edit.size());
+                const float caretX =
+                    frame.left + 8.0f +
+                    measuredTextWidth(state, state.valueFormat.Get(),
+                                      std::wstring_view(state.edit).substr(0, caret));
                 if (caretX < frame.right - 6.0f) {
                     state.target->FillRectangle(
                         D2D1::RectF(caretX, frame.top + 4.0f, caretX + 1.0f, frame.bottom - 4.0f),
@@ -680,6 +714,16 @@ int validate(State& state) {
                     state.error = L"Config version must be 1.";
                     return i;
                 }
+            } else if (kFields[i].key ==
+                       tapir::settings_keys::FieldId::WindowWidth) {
+                // AH10: the popup enforces a 320 DIP floor (config.cpp keeps
+                // the default below it) - saving 200 here used to be silently
+                // rejected on reload. Validate at the same floor. The field
+                // is found by id, not by a hardcoded row index.
+                if (value < 320) {
+                    state.error = L"Width must be at least 320 DIP.";
+                    return i;
+                }
             } else if (value <= 0) {
                 state.error = L"Enter a number greater than zero.";
                 return i;
@@ -746,6 +790,16 @@ void commitEdit(State& state) {
     }
 }
 
+// AH14: any field value differs from what the dialog opened with, or the
+// focused edit buffer has uncommitted text.
+bool hasUnsavedEdits(const State& state) {
+    for (int i = 0; i < kFieldCount; ++i) {
+        if (state.values[i] != state.initialValues[i]) return true;
+    }
+    return state.focus >= 0 && state.focus < kFieldCount &&
+           state.edit != state.values[state.focus];
+}
+
 void setFocus(State& state, int focus) {
     if (state.focus == focus) return;
     commitEdit(state);
@@ -758,6 +812,8 @@ void setFocus(State& state, int focus) {
         state.caret = state.edit.size();
     }
     InvalidateRect(state.hwnd, nullptr, FALSE);
+    // AH1: let assistive tech follow keyboard focus through the exposed tree.
+    notifySettingsFocus(state);
 }
 
 bool isEditable(const State& state, int focus) {
@@ -868,6 +924,14 @@ void accept(State& state) {
 }
 
 void cancel(State& state) {
+    // AH14: Cancel/Esc/WM_CLOSE on a dirty draft asks first - one Esc used
+    // to discard a whole editing session with no warning.
+    if (hasUnsavedEdits(state)) {
+        const int answer = MessageBoxW(
+            state.hwnd, L"Discard your changes?", L"tapir Settings",
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+        if (answer != IDYES) return;
+    }
     const DoneCallback done = state.done;
     Result result;
     result.ok = false;
@@ -1065,6 +1129,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_ERASEBKGND:
         return 1;
+    case WM_GETOBJECT:
+        // AH1: expose the custom-drawn controls as an MSAA client object
+        // (UIA reaches it through the MSAA proxy). Same OBJID_CLIENT
+        // contract the popup answers.
+        if (static_cast<LONG>(lParam) == OBJID_CLIENT) {
+            return settingsAccessibleObject(wParam);
+        }
+        break;
     case WM_SIZE:
         if (state->target != nullptr) {
             state->target->Resize(D2D1::SizeU(
@@ -1251,6 +1323,1129 @@ unsigned dpiForCursorMonitor() {
     return GetDpiForSystem();
 }
 
+// AH1: the Settings window is custom-drawn with no child HWNDs, so it had no
+// accessibility tree at all. This MSAA client object exposes the painted
+// controls as simple children (UIA reaches it through the MSAA proxy):
+//
+//   Pane "tapir Settings"
+//   ├─ PageTab General/Appearance/Window/History/Advanced (selected marked)
+//   ├─ PushButton Restore all defaults
+//   ├─ per row: StaticText label, control (CheckButton / ComboBox / Text),
+//   │  PushButton Reset <label> (+ Record hotkey on the Hotkey row)
+//   ├─ PushButton Open releases page / OK / Cancel
+//   └─ StaticText version, update status, counts, files (or the error)
+//
+// Child ids are positions in that live list (1-based), recomputed per call:
+// the dialog's state changes only on user action, and clients re-query after
+// the events raised below.
+
+enum class SettingsAction {
+    None,
+    SelectTab,
+    FocusField,
+    ToggleBool,
+    CycleField,
+    ToggleRecording,
+    ResetField,
+    ResetAll,
+    OpenReleases,
+    Accept,
+    Cancel
+};
+
+struct SettingsItem {
+    std::wstring name;
+    std::wstring value;
+    long role = ROLE_SYSTEM_STATICTEXT;
+    long state = 0;
+    SettingsAction action = SettingsAction::None;
+    int field = -1;
+    int tab = -1;
+    D2D1_RECT_F rect{};
+    bool hasRect = false;
+    bool focusable = false;
+    std::wstring defaultAction;
+    std::wstring shortcut;
+};
+
+void notifySettingsFocus(const State& state); // defined after the accessible object
+
+std::vector<SettingsItem> settingsItems(State& state) {
+    std::vector<SettingsItem> items;
+    const Layout lay = layout(state);
+    const bool laid = state.target != nullptr;
+
+    const auto add = [&items](SettingsItem item) {
+        items.push_back(std::move(item));
+    };
+
+    for (int i = 0; i < kTabCount; ++i) {
+        SettingsItem item;
+        item.name = kTabs[i];
+        item.role = ROLE_SYSTEM_PAGETAB;
+        item.action = SettingsAction::SelectTab;
+        item.tab = i;
+        item.focusable = true;
+        item.defaultAction = L"Select";
+        if (i == state.tab) item.state |= STATE_SYSTEM_SELECTED;
+        if (state.focus == kFocusTabs && i == state.tab) item.state |= STATE_SYSTEM_FOCUSED;
+        if (laid) {
+            item.rect = D2D1::RectF(lay.tabX + 6.0f, lay.tabY + i * lay.tabHeight,
+                                    lay.tabX + lay.sidebarWidth - 6.0f,
+                                    lay.tabY + (i + 1) * lay.tabHeight - 4.0f);
+            item.hasRect = true;
+        }
+        add(std::move(item));
+    }
+    {
+        SettingsItem item;
+        item.name = L"Restore all defaults";
+        item.role = ROLE_SYSTEM_PUSHBUTTON;
+        item.action = SettingsAction::ResetAll;
+        item.focusable = true;
+        item.defaultAction = L"Press";
+        if (laid) {
+            item.rect = restoreAllRect(lay);
+            item.hasRect = item.rect.bottom <= lay.footerY - 8.0f;
+        }
+        add(std::move(item));
+    }
+
+    int row = 0;
+    for (int i = 0; i < kFieldCount; ++i) {
+        if (kFields[i].tab != state.tab) continue;
+        const D2D1_RECT_F rect = rowRect(lay, row);
+        {
+            SettingsItem item;
+            item.name = kFields[i].label;
+            item.role = ROLE_SYSTEM_STATICTEXT;
+            if (laid) {
+                item.rect = D2D1::RectF(lay.labelX, rect.top, lay.controlX - 10.0f,
+                                        rect.bottom);
+                item.hasRect = true;
+            }
+            add(std::move(item));
+        }
+        {
+            SettingsItem item;
+            item.name = kFields[i].label;
+            item.field = i;
+            item.focusable = true;
+            if (laid) {
+                item.rect = rect;
+                item.hasRect = true;
+            }
+            if (state.focus == i) item.state |= STATE_SYSTEM_FOCUSED;
+            switch (kFields[i].kind) {
+            case Kind::Bool:
+                item.role = ROLE_SYSTEM_CHECKBUTTON;
+                item.value = state.values[i] == L"true" ? L"Enabled" : L"Disabled";
+                if (state.values[i] == L"true") item.state |= STATE_SYSTEM_CHECKED;
+                item.action = SettingsAction::ToggleBool;
+                item.defaultAction = L"Toggle";
+                break;
+            case Kind::Cycle:
+                item.role = ROLE_SYSTEM_COMBOBOX;
+                item.value = state.values[i];
+                item.action = SettingsAction::CycleField;
+                item.defaultAction = L"Next value";
+                break;
+            case Kind::Hotkey:
+                item.role = ROLE_SYSTEM_TEXT;
+                item.value = state.values[i];
+                item.action = SettingsAction::FocusField;
+                item.defaultAction = L"Focus";
+                break;
+            default:
+                item.role = ROLE_SYSTEM_TEXT;
+                item.value = state.focus == i ? state.edit : state.values[i];
+                item.action = SettingsAction::FocusField;
+                item.defaultAction = L"Focus";
+                break;
+            }
+            add(std::move(item));
+        }
+        {
+            SettingsItem item;
+            item.name = std::wstring(L"Reset ") + kFields[i].label;
+            item.role = ROLE_SYSTEM_PUSHBUTTON;
+            item.action = SettingsAction::ResetField;
+            item.field = i;
+            item.defaultAction = L"Press";
+            if (laid) {
+                item.rect = resetButtonRect(lay, row);
+                item.hasRect = true;
+            }
+            add(std::move(item));
+        }
+        if (kFields[i].kind == Kind::Hotkey) {
+            SettingsItem item;
+            item.name = state.recording ? L"Stop recording the hotkey"
+                                        : L"Record the hotkey";
+            item.role = ROLE_SYSTEM_PUSHBUTTON;
+            item.action = SettingsAction::ToggleRecording;
+            item.field = i;
+            item.defaultAction = L"Press";
+            if (laid) {
+                item.rect = D2D1::RectF(rect.right - 76.0f, rect.top + 3.0f, rect.right,
+                                        rect.bottom - 3.0f);
+                item.hasRect = true;
+            }
+            add(std::move(item));
+        }
+        ++row;
+    }
+
+    if (laid) {
+        const D2D1_RECT_F releases = releasesRect(lay, state.tab);
+        if (releasesVisible(lay, releases)) {
+            SettingsItem item;
+            item.name = L"Open releases page";
+            item.role = ROLE_SYSTEM_PUSHBUTTON;
+            item.action = SettingsAction::OpenReleases;
+            item.focusable = true;
+            item.defaultAction = L"Press";
+            item.rect = releases;
+            item.hasRect = true;
+            add(std::move(item));
+        }
+    }
+    {
+        SettingsItem item;
+        item.name = state.versionText;
+        add(std::move(item));
+    }
+    {
+        SettingsItem item;
+        item.name = state.updateStatusText;
+        add(std::move(item));
+    }
+    if (state.error.empty()) {
+        SettingsItem counts;
+        counts.name = state.statusCounts;
+        add(std::move(counts));
+        SettingsItem files;
+        files.name = state.statusFiles;
+        add(std::move(files));
+    } else {
+        SettingsItem error;
+        error.name = state.error;
+        add(std::move(error));
+    }
+    {
+        SettingsItem item;
+        item.name = L"OK";
+        item.role = ROLE_SYSTEM_PUSHBUTTON;
+        item.action = SettingsAction::Accept;
+        item.focusable = true;
+        item.defaultAction = L"Press";
+        item.shortcut = L"Enter";
+        if (state.focus == kFocusOk) item.state |= STATE_SYSTEM_FOCUSED;
+        if (laid) {
+            item.rect = D2D1::RectF(lay.width - 88.0f, lay.footerY,
+                                    lay.width - 16.0f, lay.footerY + 32.0f);
+            item.hasRect = true;
+        }
+        add(std::move(item));
+    }
+    {
+        SettingsItem item;
+        item.name = L"Cancel";
+        item.role = ROLE_SYSTEM_PUSHBUTTON;
+        item.action = SettingsAction::Cancel;
+        item.focusable = true;
+        item.defaultAction = L"Press";
+        item.shortcut = L"Esc";
+        if (state.focus == kFocusCancel) item.state |= STATE_SYSTEM_FOCUSED;
+        if (laid) {
+            item.rect = D2D1::RectF(lay.width - 176.0f, lay.footerY,
+                                    lay.width - 96.0f, lay.footerY + 32.0f);
+            item.hasRect = true;
+        }
+        add(std::move(item));
+    }
+    return items;
+}
+
+long focusedSettingsChildId(State& state) {
+    const std::vector<SettingsItem> items = settingsItems(state);
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if ((items[i].state & STATE_SYSTEM_FOCUSED) != 0) {
+            return static_cast<long>(i + 1);
+        }
+    }
+    return 0;
+}
+
+void notifySettingsFocus(const State& state) {
+    State& mutableState = const_cast<State&>(state);
+    const long id = focusedSettingsChildId(mutableState);
+    if (id > 0 && state.hwnd != nullptr) {
+        NotifyWinEvent(EVENT_OBJECT_FOCUS, state.hwnd, OBJID_CLIENT, id);
+    }
+}
+
+void performSettingsAction(State& state, const SettingsItem& item) {
+    switch (item.action) {
+    case SettingsAction::SelectTab:
+        state.tab = item.tab;
+        setFocus(state, kFocusTabs);
+        break;
+    case SettingsAction::FocusField:
+        setFocus(state, item.field);
+        break;
+    case SettingsAction::ToggleBool:
+        setFocus(state, item.field);
+        if (item.field >= 0 && item.field < kFieldCount) {
+            state.values[item.field] =
+                state.values[item.field] == L"true" ? L"false" : L"true";
+            InvalidateRect(state.hwnd, nullptr, FALSE);
+        }
+        break;
+    case SettingsAction::CycleField:
+        setFocus(state, item.field);
+        cycleField(state, item.field, 1);
+        break;
+    case SettingsAction::ToggleRecording:
+        setFocus(state, item.field);
+        state.recording = !state.recording;
+        state.error.clear();
+        InvalidateRect(state.hwnd, nullptr, FALSE);
+        break;
+    case SettingsAction::ResetField:
+        resetField(state, item.field);
+        break;
+    case SettingsAction::ResetAll:
+        resetAllFields(state);
+        break;
+    case SettingsAction::OpenReleases:
+        ShellExecuteW(nullptr, L"open", state.url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    case SettingsAction::Accept:
+        accept(state);
+        return;
+    case SettingsAction::Cancel:
+        cancel(state);
+        return;
+    default:
+        return;
+    }
+    notifySettingsFocus(state);
+}
+
+// AH1: one raw provider per MSAA simple child, reachable through
+// IAccessibleEx::GetObjectForChild (the documented MSAA-to-UIA upgrade path,
+// same as the popup). It carries the properties a UIA client needs to read
+// the control and the Invoke/Value patterns to operate it.
+HRESULT setSettingsBstr(BSTR* out, std::wstring_view text) {
+    if (out == nullptr) return E_INVALIDARG;
+    BSTR bstr = SysAllocStringLen(text.data(), static_cast<UINT>(text.size()));
+    if (bstr == nullptr) return E_OUTOFMEMORY;
+    *out = bstr;
+    return S_OK;
+}
+
+HRESULT setSettingsBstrV(VARIANT* out, std::wstring_view text) {
+    if (out == nullptr) return E_INVALIDARG;
+    BSTR bstr = nullptr;
+    const HRESULT result = setSettingsBstr(&bstr, text);
+    if (FAILED(result)) return result;
+    out->vt = VT_BSTR;
+    out->bstrVal = bstr;
+    return S_OK;
+}
+
+class SettingsChildProvider final : public IAccessible,
+                                    public IAccessibleEx,
+                                    public IRawElementProviderSimple,
+                                    public IInvokeProvider,
+                                    public IValueProvider,
+                                    public Microsoft::WRL::FtmBase {
+public:
+    SettingsChildProvider(long childId, IAccessible* parent)
+        : childId_(childId), parent_(parent) {}
+
+    // IUnknown --------------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+        if (ppvObject == nullptr) return E_POINTER;
+        *ppvObject = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDispatch) ||
+            IsEqualIID(riid, IID_IAccessible)) {
+            *ppvObject = static_cast<IAccessible*>(this);
+        } else if (IsEqualIID(riid, IID_IAccessibleEx)) {
+            *ppvObject = static_cast<IAccessibleEx*>(this);
+        } else if (IsEqualIID(riid, IID_IRawElementProviderSimple)) {
+            *ppvObject = static_cast<IRawElementProviderSimple*>(this);
+        } else if (IsEqualIID(riid, IID_IInvokeProvider)) {
+            *ppvObject = static_cast<IInvokeProvider*>(this);
+        } else if (IsEqualIID(riid, IID_IValueProvider)) {
+            *ppvObject = static_cast<IValueProvider*>(this);
+        } else if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
+            void* pv = nullptr;
+            if (FtmBase::CanCastTo(riid, &pv)) {
+                *ppvObject = pv;
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
+        } else {
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(std::atomic_fetch_add(&refCount_, 1) + 1);
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG refs = static_cast<ULONG>(std::atomic_fetch_sub(&refCount_, 1) - 1);
+        if (refs == 0) {
+            delete this;
+            return 0;
+        }
+        return refs;
+    }
+
+    // IDispatch -------------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* pctinfo) override {
+        if (pctinfo == nullptr) return E_INVALIDARG;
+        *pctinfo = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo**) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR*, UINT, LCID,
+                                            DISPID*) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(DISPID, REFIID, LCID, WORD, DISPPARAMS*,
+                                     VARIANT*, EXCEPINFO*, UINT*) override {
+        return E_NOTIMPL;
+    }
+
+    // IAccessible -----------------------------------------------------------
+    // SELF calls delegate to the parent object with this child's id, so one
+    // implementation (the flat list in settingsItems) serves both views.
+    HRESULT STDMETHODCALLTYPE get_accParent(IDispatch** ppdispParent) override {
+        if (ppdispParent == nullptr) return E_INVALIDARG;
+        *ppdispParent = nullptr;
+        if (parent_ == nullptr) return S_FALSE;
+        *ppdispParent = static_cast<IDispatch*>(parent_);
+        (*ppdispParent)->AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_accChildCount(long* pcountChildren) override {
+        if (pcountChildren == nullptr) return E_INVALIDARG;
+        *pcountChildren = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_accChild(VARIANT, IDispatch** ppdispChild) override {
+        if (ppdispChild == nullptr) return E_INVALIDARG;
+        *ppdispChild = nullptr;
+        return S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE get_accName(VARIANT varChild, BSTR* pszName) override {
+        return Delegate(varChild, &IAccessible::get_accName, pszName);
+    }
+    HRESULT STDMETHODCALLTYPE get_accValue(VARIANT varChild, BSTR* pszValue) override {
+        return Delegate(varChild, &IAccessible::get_accValue, pszValue);
+    }
+    HRESULT STDMETHODCALLTYPE get_accDescription(VARIANT varChild,
+                                                  BSTR* pszDescription) override {
+        return Delegate(varChild, &IAccessible::get_accDescription, pszDescription);
+    }
+    HRESULT STDMETHODCALLTYPE get_accRole(VARIANT varChild, VARIANT* pvarRole) override {
+        return Delegate(varChild, &IAccessible::get_accRole, pvarRole);
+    }
+    HRESULT STDMETHODCALLTYPE get_accState(VARIANT varChild, VARIANT* pvarState) override {
+        return Delegate(varChild, &IAccessible::get_accState, pvarState);
+    }
+    HRESULT STDMETHODCALLTYPE get_accHelp(VARIANT varChild, BSTR* pszHelp) override {
+        return Delegate(varChild, &IAccessible::get_accHelp, pszHelp);
+    }
+    HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR* pszHelpFile, VARIANT varChild,
+                                                long* pidTopic) override {
+        if (varChild.vt != VT_I4 || varChild.lVal != CHILDID_SELF ||
+            parent_ == nullptr) {
+            return E_INVALIDARG;
+        }
+        return parent_->get_accHelpTopic(pszHelpFile, ChildIdVariant(), pidTopic);
+    }
+    HRESULT STDMETHODCALLTYPE get_accKeyboardShortcut(VARIANT varChild,
+                                                       BSTR* pszKeyboardShortcut) override {
+        return Delegate(varChild, &IAccessible::get_accKeyboardShortcut,
+                        pszKeyboardShortcut);
+    }
+    HRESULT STDMETHODCALLTYPE get_accFocus(VARIANT* pvarChild) override {
+        if (pvarChild == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChild);
+        if (parent_ == nullptr) return S_FALSE;
+        VARIANT focus;
+        VariantInit(&focus);
+        if (FAILED(parent_->get_accFocus(&focus)) || focus.vt != VT_I4 ||
+            focus.lVal != childId_) {
+            return S_FALSE;
+        }
+        pvarChild->vt = VT_I4;
+        pvarChild->lVal = CHILDID_SELF;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_accSelection(VARIANT* pvarChildren) override {
+        if (pvarChildren == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChildren);
+        return S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE get_accDefaultAction(VARIANT varChild,
+                                                    BSTR* pszDefaultAction) override {
+        return Delegate(varChild, &IAccessible::get_accDefaultAction, pszDefaultAction);
+    }
+    HRESULT STDMETHODCALLTYPE accSelect(long flagsSelect, VARIANT) override {
+        if (parent_ == nullptr) return E_INVALIDARG;
+        return parent_->accSelect(flagsSelect, ChildIdVariant());
+    }
+    HRESULT STDMETHODCALLTYPE accLocation(long* pxLeft, long* pyTop, long* pcxWidth,
+                                           long* pcyHeight, VARIANT) override {
+        if (parent_ == nullptr) return E_INVALIDARG;
+        return parent_->accLocation(pxLeft, pyTop, pcxWidth, pcyHeight,
+                                    ChildIdVariant());
+    }
+    HRESULT STDMETHODCALLTYPE accNavigate(long, VARIANT, VARIANT* pvarEndUpAt) override {
+        if (pvarEndUpAt == nullptr) return E_INVALIDARG;
+        VariantInit(pvarEndUpAt);
+        return S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE accHitTest(long xLeft, long yTop, VARIANT* pvarChild) override {
+        if (pvarChild == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChild);
+        pvarChild->vt = VT_I4;
+        pvarChild->lVal = CHILDID_SELF;
+        if (parent_ == nullptr) return S_FALSE;
+        VARIANT hit;
+        VariantInit(&hit);
+        if (FAILED(parent_->accHitTest(xLeft, yTop, &hit)) || hit.vt != VT_I4 ||
+            hit.lVal != childId_) {
+            pvarChild->lVal = CHILDID_SELF;
+            return S_FALSE;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT) override {
+        if (parent_ == nullptr) return E_INVALIDARG;
+        return parent_->accDoDefaultAction(ChildIdVariant());
+    }
+    HRESULT STDMETHODCALLTYPE put_accName(VARIANT, BSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE put_accValue(VARIANT, BSTR) override { return E_NOTIMPL; }
+
+    // IAccessibleEx ----------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE GetObjectForChild(long,
+                                                IAccessibleEx** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_FALSE; // a simple child has no children
+    }
+    HRESULT STDMETHODCALLTYPE GetIAccessiblePair(IAccessible** ppAcc,
+                                                  long* pidChild) override {
+        if (ppAcc == nullptr || pidChild == nullptr) return E_INVALIDARG;
+        *ppAcc = parent_;
+        if (*ppAcc != nullptr) (*ppAcc)->AddRef();
+        *pidChild = childId_;
+        return *ppAcc != nullptr ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        LONG values[2] = {UiaAppendRuntimeId, static_cast<LONG>(900000 + childId_)};
+        SAFEARRAY* arr = SafeArrayCreateVector(VT_I4, 0, 2);
+        if (arr == nullptr) return E_OUTOFMEMORY;
+        LONG i0 = 0, i1 = 1;
+        if (SafeArrayPutElement(arr, &i0, &values[0]) != S_OK ||
+            SafeArrayPutElement(arr, &i1, &values[1]) != S_OK) {
+            SafeArrayDestroy(arr);
+            return E_FAIL;
+        }
+        *pRetVal = arr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE ConvertReturnedElement(IRawElementProviderSimple*,
+                                                      IAccessibleEx** ppRetValOut) override {
+        if (ppRetValOut == nullptr) return E_INVALIDARG;
+        *ppRetValOut = nullptr;
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = ProviderOptions_ServerSideProvider;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID patternId,
+                                                  IUnknown** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        const SettingsItem item = currentItem();
+        if (patternId == UIA_InvokePatternId && item.action != SettingsAction::None) {
+            return QueryInterface(IID_IInvokeProvider, reinterpret_cast<void**>(pRetVal));
+        }
+        if (patternId == UIA_ValuePatternId && !item.value.empty()) {
+            return QueryInterface(IID_IValueProvider, reinterpret_cast<void**>(pRetVal));
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId,
+                                                VARIANT* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        VariantInit(pRetVal);
+        const SettingsItem item = currentItem();
+        switch (propertyId) {
+        case UIA_NamePropertyId:
+            return setSettingsBstrV(pRetVal, item.name);
+        case UIA_ControlTypePropertyId:
+            pRetVal->vt = VT_I4;
+            pRetVal->lVal = controlTypeFor(item.role);
+            return S_OK;
+        case UIA_ValueValuePropertyId:
+            return setSettingsBstrV(pRetVal, item.value);
+        case UIA_IsKeyboardFocusablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = item.focusable ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        case UIA_HasKeyboardFocusPropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = (item.state & STATE_SYSTEM_FOCUSED) != 0 ? VARIANT_TRUE
+                                                                     : VARIANT_FALSE;
+            return S_OK;
+        case UIA_IsEnabledPropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = VARIANT_TRUE;
+            return S_OK;
+        case UIA_IsControlElementPropertyId:
+        case UIA_IsContentElementPropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = VARIANT_TRUE;
+            return S_OK;
+        case UIA_IsInvokePatternAvailablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = item.action != SettingsAction::None ? VARIANT_TRUE
+                                                                  : VARIANT_FALSE;
+            return S_OK;
+        case UIA_IsValuePatternAvailablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = !item.value.empty() ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        default:
+            return S_OK;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(
+        IRawElementProviderSimple** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+
+    // IInvokeProvider --------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE Invoke() override {
+        const SettingsItem item = currentItem();
+        if (item.action == SettingsAction::None || !g_state.has_value()) {
+            return UIA_E_NOTSUPPORTED;
+        }
+        performSettingsAction(*g_state, item);
+        return S_OK;
+    }
+
+    // IValueProvider ---------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR) override { return UIA_E_NOTSUPPORTED; }
+    HRESULT STDMETHODCALLTYPE get_Value(BSTR* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        const SettingsItem item = currentItem();
+        if (item.value.empty()) return S_FALSE;
+        return setSettingsBstr(pRetVal, item.value);
+    }
+    HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = TRUE;
+        return S_OK;
+    }
+
+private:
+    VARIANT ChildIdVariant() const {
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = childId_;
+        return v;
+    }
+
+    template <typename Method, typename... Args>
+    HRESULT Delegate(VARIANT varChild, Method method, Args... args) {
+        if (varChild.vt != VT_I4 || varChild.lVal != CHILDID_SELF ||
+            parent_ == nullptr) {
+            return E_INVALIDARG;
+        }
+        return (parent_->*method)(ChildIdVariant(), args...);
+    }
+
+    SettingsItem currentItem() const {
+        if (!g_state.has_value() || childId_ <= 0) return SettingsItem{};
+        const std::vector<SettingsItem> items = settingsItems(*g_state);
+        const std::size_t index = static_cast<std::size_t>(childId_ - 1);
+        if (index >= items.size()) return SettingsItem{};
+        return items[index];
+    }
+
+    static CONTROLTYPEID controlTypeFor(long role) noexcept {
+        switch (role) {
+        case ROLE_SYSTEM_PAGETAB: return UIA_TabItemControlTypeId;
+        case ROLE_SYSTEM_PUSHBUTTON: return UIA_ButtonControlTypeId;
+        case ROLE_SYSTEM_STATICTEXT: return UIA_TextControlTypeId;
+        case ROLE_SYSTEM_TEXT: return UIA_EditControlTypeId;
+        case ROLE_SYSTEM_CHECKBUTTON: return UIA_CheckBoxControlTypeId;
+        case ROLE_SYSTEM_COMBOBOX: return UIA_ComboBoxControlTypeId;
+        default: return UIA_CustomControlTypeId;
+        }
+    }
+
+    long childId_ = 0;
+    IAccessible* parent_ = nullptr; // process-lifetime parent, not AddRef'd
+    std::atomic<ULONG> refCount_{1};
+};
+
+class SettingsAccessible final : public IAccessible,
+                                 public IAccessibleEx,
+                                 public IServiceProvider,
+                                 public Microsoft::WRL::FtmBase {
+public:
+    SettingsAccessible() = default;
+
+    // IUnknown -------------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+        if (ppvObject == nullptr) return E_POINTER;
+        *ppvObject = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDispatch) ||
+            IsEqualIID(riid, IID_IAccessible)) {
+            *ppvObject = static_cast<IAccessible*>(this);
+        } else if (IsEqualIID(riid, IID_IAccessibleEx)) {
+            *ppvObject = static_cast<IAccessibleEx*>(this);
+        } else if (IsEqualIID(riid, IID_IServiceProvider)) {
+            *ppvObject = static_cast<IServiceProvider*>(this);
+        } else if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
+            void* pv = nullptr;
+            if (FtmBase::CanCastTo(riid, &pv)) {
+                *ppvObject = pv;
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
+        } else {
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(std::atomic_fetch_add(&refCount_, 1) + 1);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG refs = static_cast<ULONG>(std::atomic_fetch_sub(&refCount_, 1) - 1);
+        if (refs == 0) {
+            delete this;
+            return 0;
+        }
+        return refs;
+    }
+
+    // IDispatch -------------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* pctinfo) override {
+        if (pctinfo == nullptr) return E_INVALIDARG;
+        *pctinfo = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo**) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR*, UINT, LCID,
+                                            DISPID*) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(DISPID, REFIID, LCID, WORD, DISPPARAMS*,
+                                     VARIANT*, EXCEPINFO*, UINT*) override {
+        return E_NOTIMPL;
+    }
+
+    // IAccessible -----------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE get_accParent(IDispatch** ppdispParent) override {
+        if (ppdispParent == nullptr) return E_INVALIDARG;
+        *ppdispParent = nullptr;
+        return S_FALSE;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accChildCount(long* pcountChildren) override {
+        if (pcountChildren == nullptr) return E_INVALIDARG;
+        if (!g_state.has_value()) {
+            *pcountChildren = 0;
+            return S_OK;
+        }
+        *pcountChildren = static_cast<long>(settingsItems(*g_state).size());
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accChild(VARIANT varChild, IDispatch** ppdispChild) override {
+        if (ppdispChild == nullptr) return E_INVALIDARG;
+        *ppdispChild = nullptr;
+        // AH1: hand out real child objects (the proxy only walks those into
+        // UIA); each self-delegates to this object with its own child id.
+        if (!g_state.has_value() || varChild.vt != VT_I4 || varChild.lVal <= 0) {
+            return S_FALSE;
+        }
+        const std::vector<SettingsItem> items = settingsItems(*g_state);
+        if (static_cast<std::size_t>(varChild.lVal) > items.size()) return S_FALSE;
+        auto* child = new (std::nothrow)
+            SettingsChildProvider(varChild.lVal, static_cast<IAccessible*>(this));
+        if (child == nullptr) return E_OUTOFMEMORY;
+        *ppdispChild = static_cast<IDispatch*>(static_cast<IAccessible*>(child));
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accName(VARIANT varChild, BSTR* pszName) override {
+        if (pszName == nullptr) return E_INVALIDARG;
+        *pszName = nullptr;
+        if (isSelf(varChild)) return setSettingsBstr(pszName, L"tapir Settings");
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        return setSettingsBstr(pszName, item->name);
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accValue(VARIANT varChild, BSTR* pszValue) override {
+        if (pszValue == nullptr) return E_INVALIDARG;
+        *pszValue = nullptr;
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        if (item->value.empty()) return S_FALSE;
+        return setSettingsBstr(pszValue, item->value);
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accDescription(VARIANT varChild,
+                                                  BSTR* pszDescription) override {
+        if (pszDescription == nullptr) return E_INVALIDARG;
+        *pszDescription = nullptr;
+        if (itemFor(varChild) == nullptr) return E_INVALIDARG;
+        return S_FALSE;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accRole(VARIANT varChild, VARIANT* pvarRole) override {
+        if (pvarRole == nullptr) return E_INVALIDARG;
+        VariantInit(pvarRole);
+        pvarRole->vt = VT_I4;
+        if (isSelf(varChild)) {
+            pvarRole->lVal = ROLE_SYSTEM_PANE;
+            return S_OK;
+        }
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        pvarRole->lVal = item->role;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accState(VARIANT varChild, VARIANT* pvarState) override {
+        if (pvarState == nullptr) return E_INVALIDARG;
+        VariantInit(pvarState);
+        pvarState->vt = VT_I4;
+        if (isSelf(varChild)) {
+            pvarState->lVal = STATE_SYSTEM_FOCUSABLE;
+            return S_OK;
+        }
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        long state = item->state;
+        if (item->focusable) state |= STATE_SYSTEM_FOCUSABLE;
+        pvarState->lVal = state;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accHelp(VARIANT varChild, BSTR* pszHelp) override {
+        if (pszHelp == nullptr) return E_INVALIDARG;
+        *pszHelp = nullptr;
+        return itemFor(varChild) != nullptr ? S_FALSE : E_INVALIDARG;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR* pszHelpFile, VARIANT varChild,
+                                                long* pidTopic) override {
+        if (pszHelpFile == nullptr || pidTopic == nullptr) return E_INVALIDARG;
+        *pszHelpFile = nullptr;
+        *pidTopic = 0;
+        return itemFor(varChild) != nullptr ? S_FALSE : E_INVALIDARG;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accKeyboardShortcut(VARIANT varChild,
+                                                       BSTR* pszKeyboardShortcut) override {
+        if (pszKeyboardShortcut == nullptr) return E_INVALIDARG;
+        *pszKeyboardShortcut = nullptr;
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr || item->shortcut.empty()) return S_FALSE;
+        return setSettingsBstr(pszKeyboardShortcut, item->shortcut);
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accFocus(VARIANT* pvarChild) override {
+        if (pvarChild == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChild);
+        pvarChild->vt = VT_I4;
+        if (!g_state.has_value()) {
+            pvarChild->lVal = CHILDID_SELF;
+            return S_OK;
+        }
+        const long id = focusedSettingsChildId(*g_state);
+        pvarChild->lVal = id > 0 ? id : CHILDID_SELF;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accSelection(VARIANT* pvarChildren) override {
+        if (pvarChildren == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChildren);
+        if (!g_state.has_value()) return S_FALSE;
+        const std::vector<SettingsItem> items = settingsItems(*g_state);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (items[i].role == ROLE_SYSTEM_PAGETAB &&
+                (items[i].state & STATE_SYSTEM_SELECTED) != 0) {
+                pvarChildren->vt = VT_I4;
+                pvarChildren->lVal = static_cast<long>(i + 1);
+                return S_OK;
+            }
+        }
+        return S_FALSE;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_accDefaultAction(VARIANT varChild,
+                                                    BSTR* pszDefaultAction) override {
+        if (pszDefaultAction == nullptr) return E_INVALIDARG;
+        *pszDefaultAction = nullptr;
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr || item->defaultAction.empty()) return S_FALSE;
+        return setSettingsBstr(pszDefaultAction, item->defaultAction);
+    }
+
+    HRESULT STDMETHODCALLTYPE accSelect(long flagsSelect, VARIANT varChild) override {
+        if (isSelf(varChild)) {
+            if (g_state.has_value() && g_state->hwnd != nullptr) ::SetFocus(g_state->hwnd);
+            return S_OK;
+        }
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        if ((flagsSelect & (SELFLAG_TAKEFOCUS | SELFLAG_TAKESELECTION)) == 0) return S_FALSE;
+        if (item->action == SettingsAction::SelectTab) {
+            g_state->tab = item->tab;
+            setFocus(*g_state, kFocusTabs);
+        } else if (item->field >= 0) {
+            setFocus(*g_state, item->field);
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE accLocation(long* pxLeft, long* pyTop, long* pcxWidth,
+                                           long* pcyHeight, VARIANT varChild) override {
+        if (pxLeft == nullptr || pyTop == nullptr || pcxWidth == nullptr ||
+            pcyHeight == nullptr) {
+            return E_INVALIDARG;
+        }
+        *pxLeft = 0;
+        *pyTop = 0;
+        *pcxWidth = 0;
+        *pcyHeight = 0;
+        if (isSelf(varChild)) {
+            if (!g_state.has_value() || g_state->hwnd == nullptr) return S_FALSE;
+            RECT rect{};
+            if (!GetClientRect(g_state->hwnd, &rect)) return S_FALSE;
+            POINT origin{0, 0};
+            ClientToScreen(g_state->hwnd, &origin);
+            *pxLeft = origin.x;
+            *pyTop = origin.y;
+            *pcxWidth = rect.right - rect.left;
+            *pcyHeight = rect.bottom - rect.top;
+            return S_OK;
+        }
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        if (!item->hasRect || !g_state.has_value() || g_state->hwnd == nullptr) {
+            return S_FALSE;
+        }
+        const float scale = static_cast<float>(g_state->dpi) / 96.0f;
+        POINT origin{0, 0};
+        ClientToScreen(g_state->hwnd, &origin);
+        *pxLeft = origin.x + static_cast<long>(std::lround(item->rect.left * scale));
+        *pyTop = origin.y + static_cast<long>(std::lround(item->rect.top * scale));
+        *pcxWidth = static_cast<long>(
+            std::lround((item->rect.right - item->rect.left) * scale));
+        *pcyHeight = static_cast<long>(
+            std::lround((item->rect.bottom - item->rect.top) * scale));
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE accNavigate(long navDir, VARIANT varStart,
+                                           VARIANT* pvarEndUpAt) override {
+        if (pvarEndUpAt == nullptr) return E_INVALIDARG;
+        VariantInit(pvarEndUpAt);
+        if (!g_state.has_value()) return S_FALSE;
+        const long count = static_cast<long>(settingsItems(*g_state).size());
+        long from = 0;
+        if (isSelf(varStart)) from = 0;
+        else if (varStart.vt == VT_I4 && varStart.lVal > 0) from = varStart.lVal;
+        else return E_INVALIDARG;
+        long next = -1;
+        switch (navDir) {
+        case NAVDIR_FIRSTCHILD:
+            next = count > 0 ? 1 : -1;
+            break;
+        case NAVDIR_LASTCHILD:
+            next = count;
+            break;
+        case NAVDIR_NEXT:
+            next = from < count ? from + 1 : -1;
+            break;
+        case NAVDIR_PREVIOUS:
+            next = from > 1 ? from - 1 : -1;
+            break;
+        default:
+            return S_FALSE;
+        }
+        if (next < 1 || next > count) return S_FALSE;
+        pvarEndUpAt->vt = VT_I4;
+        pvarEndUpAt->lVal = next;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE accHitTest(long xLeft, long yTop, VARIANT* pvarChild) override {
+        if (pvarChild == nullptr) return E_INVALIDARG;
+        VariantInit(pvarChild);
+        pvarChild->vt = VT_I4;
+        pvarChild->lVal = CHILDID_SELF;
+        if (!g_state.has_value() || g_state->hwnd == nullptr) return S_OK;
+        POINT point{xLeft, yTop};
+        if (!ScreenToClient(g_state->hwnd, &point)) return S_OK;
+        const float scale = static_cast<float>(g_state->dpi) / 96.0f;
+        if (scale <= 0.0f) return S_OK;
+        const float xDip = static_cast<float>(point.x) / scale;
+        const float yDip = static_cast<float>(point.y) / scale;
+        const std::vector<SettingsItem> items = settingsItems(*g_state);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const SettingsItem& item = items[i];
+            if (!item.hasRect) continue;
+            if (xDip >= item.rect.left && xDip <= item.rect.right &&
+                yDip >= item.rect.top && yDip <= item.rect.bottom) {
+                pvarChild->lVal = static_cast<long>(i + 1);
+                return S_OK;
+            }
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT varChild) override {
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        if (item->action == SettingsAction::None) return S_FALSE;
+        const SettingsItem copy = *item;
+        performSettingsAction(*g_state, copy);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE put_accName(VARIANT, BSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE put_accValue(VARIANT, BSTR) override { return E_NOTIMPL; }
+
+    // IServiceProvider ------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE QueryService(REFGUID guidService, REFIID riid,
+                                            void** ppvObject) override {
+        if (ppvObject == nullptr) return E_INVALIDARG;
+        *ppvObject = nullptr;
+        if (IsEqualIID(guidService, IID_IAccessibleEx) ||
+            IsEqualIID(guidService, IID_IUnknown)) {
+            return QueryInterface(riid, ppvObject);
+        }
+        return E_NOINTERFACE;
+    }
+
+    // IAccessibleEx ---------------------------------------------------------
+    // The simple children (tabs, field controls, buttons, status lines) are
+    // handed out here; the parent object itself is the root.
+    HRESULT STDMETHODCALLTYPE GetObjectForChild(long idChild,
+                                                IAccessibleEx** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (idChild < 1 || !g_state.has_value()) return S_FALSE;
+        const std::vector<SettingsItem> items = settingsItems(*g_state);
+        if (static_cast<std::size_t>(idChild) > items.size()) return S_FALSE;
+        *pRetVal = new (std::nothrow)
+            SettingsChildProvider(idChild, static_cast<IAccessible*>(this));
+        return *pRetVal != nullptr ? S_OK : E_OUTOFMEMORY;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetIAccessiblePair(IAccessible** ppAcc,
+                                                  long* pidChild) override {
+        if (ppAcc == nullptr || pidChild == nullptr) return E_INVALIDARG;
+        *ppAcc = static_cast<IAccessible*>(this);
+        (*ppAcc)->AddRef();
+        *pidChild = CHILDID_SELF;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        LONG values[2] = {UiaAppendRuntimeId, 900000};
+        SAFEARRAY* arr = SafeArrayCreateVector(VT_I4, 0, 2);
+        if (arr == nullptr) return E_OUTOFMEMORY;
+        LONG i0 = 0, i1 = 1;
+        if (SafeArrayPutElement(arr, &i0, &values[0]) != S_OK ||
+            SafeArrayPutElement(arr, &i1, &values[1]) != S_OK) {
+            SafeArrayDestroy(arr);
+            return E_FAIL;
+        }
+        *pRetVal = arr;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE ConvertReturnedElement(IRawElementProviderSimple* pIn,
+                                                      IAccessibleEx** ppRetValOut) override {
+        if (ppRetValOut == nullptr) return E_INVALIDARG;
+        *ppRetValOut = nullptr;
+        if (pIn == nullptr) return S_OK;
+        return pIn->QueryInterface(IID_IAccessibleEx,
+                                   reinterpret_cast<void**>(ppRetValOut));
+    }
+
+private:
+    static bool isSelf(const VARIANT& varChild) noexcept {
+        return varChild.vt == VT_I4 && varChild.lVal == CHILDID_SELF;
+    }
+
+    // Simple children live only for the duration of one call: the item is
+    // rebuilt from live state, then handed out.
+    SettingsItem* itemFor(const VARIANT& varChild) {
+        if (varChild.vt != VT_I4 || varChild.lVal <= 0 || !g_state.has_value()) {
+            return nullptr;
+        }
+        items_ = settingsItems(*g_state);
+        const std::size_t index = static_cast<std::size_t>(varChild.lVal - 1);
+        if (index >= items_.size()) return nullptr;
+        return &items_[index];
+    }
+
+    std::atomic<ULONG> refCount_{1};
+    std::vector<SettingsItem> items_;
+};
+
+Microsoft::WRL::ComPtr<IAccessible> g_settingsAccessible;
+
+LRESULT settingsAccessibleObject(WPARAM wParam) {
+    if (!g_settingsAccessible) {
+        g_settingsAccessible.Attach(new (std::nothrow) SettingsAccessible());
+    }
+    if (!g_settingsAccessible) return 0;
+    return LresultFromObject(IID_IAccessible, wParam,
+                             static_cast<IAccessible*>(g_settingsAccessible.Get()));
+}
+
 } // namespace
 
 bool open(HWND parent, const Settings& current, const Counts& counts, DoneCallback done) {
@@ -1262,6 +2457,7 @@ bool open(HWND parent, const Settings& current, const Counts& counts, DoneCallba
     state.done = done;
     state.draft = current;
     initializeValues(state);
+    for (int i = 0; i < kFieldCount; ++i) state.initialValues[i] = state.values[i];
 
     // Snapshot the read-only status once, when the dialog opens. Sizes come from
     // the same config-path resolver the rest of the app uses; no file is created.
@@ -1281,8 +2477,8 @@ bool open(HWND parent, const Settings& current, const Counts& counts, DoneCallba
     state.dpi = dpiForCursorMonitor();
 
     const float scale = static_cast<float>(state.dpi) / 96.0f;
-    const int width = static_cast<int>(640.0f * scale);
-    const int height = static_cast<int>(600.0f * scale);
+    int width = static_cast<int>(640.0f * scale);
+    int height = static_cast<int>(600.0f * scale);
     POINT point{};
     GetCursorPos(&point);
     const HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
@@ -1291,8 +2487,16 @@ bool open(HWND parent, const Settings& current, const Counts& counts, DoneCallba
     int x = CW_USEDEFAULT;
     int y = CW_USEDEFAULT;
     if (GetMonitorInfoW(monitor, &info)) {
-        x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - width) / 2;
-        y = info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - height) / 2;
+        // AH11: at 150% on a small screen 640x600 DIP is taller than the
+        // work area, opening with the title bar and footer off-screen.
+        // Clamp to the work area before centering (the window stays
+        // resizable and the layout adapts to the client size).
+        const int workWidth = info.rcWork.right - info.rcWork.left;
+        const int workHeight = info.rcWork.bottom - info.rcWork.top;
+        width = std::min(width, workWidth);
+        height = std::min(height, workHeight);
+        x = info.rcWork.left + (workWidth - width) / 2;
+        y = info.rcWork.top + (workHeight - height) / 2;
     }
 
     const std::wstring title = std::wstring(kAppName) + L" Settings";

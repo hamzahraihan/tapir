@@ -85,14 +85,11 @@ std::wstring pasteUnavailable();
 // so the edit is a no-op and this plain notice says why (no ✕, like
 // nothingAfterCursor: a no-op location explanation, not a failure).
 std::wstring clipboardEmpty();
-// AG1: plain hint on every click-bind ("Click again to open" in Apps,
-// "... to paste" in Clipboard - the second click runs the mode's primary
-// action) - a confirmation-class sentence (clears on edit). Repeats on
-// each bind (the first version fired once per show, leaving later binds
-// silent); the armed row's outline carries the same cue visually.
-std::wstring clickAgainToOpen(bool appsMode);
 // AE13: a copy exceeded the per-entry cap and was not saved.
 std::wstring copyTooLarge();
+// AH6: a non-text copy (image, files) was not saved - one plain notice per
+// run, never for privacy-blocked copies.
+std::wstring nonTextCopySkipped();
 // AD2: Delete at the caret end of a non-empty query deleted nothing.
 // A notice (no ✕), like the capture-invalidation sentence.
 std::wstring nothingAfterCursor();

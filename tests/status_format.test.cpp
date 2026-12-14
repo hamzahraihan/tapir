@@ -216,7 +216,7 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
     CHECK(nothingToCopy() == L"\u2715 Nothing to copy");
     CHECK(nothingToCut() == L"\u2715 Nothing to cut");
     CHECK(pinUnavailableOnApps() == L"\u2715 Ctrl+P is unavailable in Apps");
-    CHECK(pinUnavailableInMenu() == L"\u2715 Ctrl+P is unavailable in menu");
+    CHECK(pinUnavailableInMenu() == L"\u2715 Ctrl+P is unavailable in the menu");
     // AF3: wording states what did NOT happen (capability stays as the
     // remedy explanation); Z4 text-first precedence unchanged.
     CHECK(ctrlZUnavailableOnApps() ==
@@ -319,7 +319,7 @@ TEST_CASE("AD2/AD6/AD11 notice sentences are plain (no failure mark)") {
     CHECK(tapir::status::nothingAfterCursor() == L"Nothing after the cursor");
     CHECK(tapir::status::clearAllCancelled() == L"Clear-all cancelled");
     CHECK(tapir::status::detailsUnavailableInMenu() ==
-          L"\u2715 Ctrl+D is unavailable in menu");
+          L"\u2715 Ctrl+D is unavailable in the menu");
 }
 
 TEST_CASE("AE9: uniform severity rule - failed invocations carry the mark, notices do not") {
@@ -347,8 +347,6 @@ TEST_CASE("a restored clear-all names how many entries came back") {
     CHECK(restoredCleared(12) == L"Restored 12 clipboard items");
 }
 
-TEST_CASE("AF6/AF11(iii) click-bind hint and clipboard-empty notices are plain") {
-    CHECK(tapir::status::clickAgainToOpen(true) == L"Click again to open");
-    CHECK(tapir::status::clickAgainToOpen(false) == L"Click again to paste");
+TEST_CASE("AF11(iii) clipboard-empty notice is plain") {
     CHECK(tapir::status::clipboardEmpty() == L"Clipboard is empty");
 }

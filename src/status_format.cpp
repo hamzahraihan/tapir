@@ -189,6 +189,13 @@ std::wstring copyTooLarge() {
         L"Copy too large to save \u2014 copy something smaller");
 }
 
+std::wstring nonTextCopySkipped() {
+    // AH6: a plain notice (no ✕) - nothing failed, tapir just does not save
+    // non-text content. Shown once per run so images/files are not silent
+    // and not nagging. Privacy-blocked copies stay silent by design.
+    return L"Only text is saved to clipboard history";
+}
+
 std::wstring detailsClipboardOnly() {
     // AE9: a mode-unavailable chord is a failed invocation (✕), like
     // pinUnavailableOnApps — not a plain notice.
@@ -196,7 +203,7 @@ std::wstring detailsClipboardOnly() {
 }
 
 std::wstring detailsUnavailableInMenu() {
-    return failureSentence(L"Ctrl+D is unavailable in menu");
+    return failureSentence(L"Ctrl+D is unavailable in the menu");
 }
 
 std::wstring clearAllCancelled() {
@@ -220,15 +227,11 @@ std::wstring pinUnavailableOnApps() {
 }
 
 std::wstring pinUnavailableInMenu() {
-    return failureSentence(L"Ctrl+P is unavailable in menu");
+    return failureSentence(L"Ctrl+P is unavailable in the menu");
 }
 
 std::wstring clipboardEmpty() {
     return L"Clipboard is empty";
-}
-
-std::wstring clickAgainToOpen(bool appsMode) {
-    return appsMode ? L"Click again to open" : L"Click again to paste";
 }
 
 std::wstring ctrlZUnavailableOnApps() {

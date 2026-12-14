@@ -14,6 +14,7 @@ enum class Command : WPARAM {
     OpenConfigFolder = 6,
     OpenConfigFile = 7,
     OpenLogFile = 8,
+    Show = 9,
 };
 inline constexpr UINT kNotifyMessage = WM_APP + 3;   // tray callback -> owner hwnd
 inline constexpr UINT kCommandMessage = WM_APP + 4;  // menu command -> owner hwnd

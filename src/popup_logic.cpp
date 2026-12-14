@@ -142,12 +142,17 @@ std::size_t filterHelpItems(std::wstring_view query,
 std::wstring_view appsEmptyLabel(bool indexReady, std::size_t appCount,
                                  bool hasQuery,
                                  std::int64_t buildAgeMs) noexcept {
-  if (!indexReady) {
-    // AG6: a first build that never publishes used to leave
-    // `Loading apps...` up forever with no hint that anything was wrong.
-    if (buildAgeMs >= kAppsSlowLoadMs) {
-      return L"Apps did not load \u2014 refresh from the tray menu";
-    }
+  // AG6/AH verifier: an in-flight build is judged before `ready` - a cached
+  // but EMPTY snapshot marks the index ready long before the first real
+  // build publishes, and must not mask the never-ready admission. Strict
+  // threshold: exactly at 15 s still loads, the flip happens past it.
+  if (appCount == 0 && buildAgeMs > kAppsSlowLoadMs) {
+    // AH16: name the control, not just the place it lives in.
+    return L"Apps did not load \u2014 use Refresh app index in the tray menu";
+  }
+  if (!indexReady || (appCount == 0 && buildAgeMs >= 0)) {
+    // A build still in flight keeps the loading sentence even when a cached
+    // snapshot already marked the index ready.
     return L"Loading apps...";
   }
   if (appCount == 0) return L"No apps found";
@@ -232,20 +237,28 @@ int detailsEntryIndex(std::size_t selected, std::size_t totalCount) noexcept {
     return selected < totalCount ? static_cast<int>(selected) : -1;
 }
 
-int effectiveTargetIndex(int hoveredRow, std::size_t scrollOffset,
-                         std::size_t selected, std::size_t totalCount,
-                         bool menuOpen, std::size_t visibleRows) noexcept {
-    // AD1: hover binds only with the menu closed (openMoreMenu clears the
-    // hover anyway; the gate keeps the pure rule honest for any caller).
-    // AE1: activation revalidates the hovered row is still visible.
-    if (hoveredRow >= 0 && !menuOpen &&
-        static_cast<std::size_t>(hoveredRow) < visibleRows) {
-        const std::size_t absoluteHover =
-            scrollOffset + static_cast<std::size_t>(hoveredRow);
-        const int hoverIndex = detailsEntryIndex(absoluteHover, totalCount);
-        if (hoverIndex >= 0) return hoverIndex;
-    }
-    return detailsEntryIndex(selected, totalCount);
+int capTargetIndex(int hoveredRow, std::size_t scrollOffset,
+                   std::size_t selected, std::size_t totalCount,
+                   bool menuOpen, std::size_t visibleRows) noexcept {
+  // AH2: caps (labels and clicks) target the hovered row when one is bound.
+  // AD1: hover binds only with the menu closed (openMoreMenu clears the
+  // hover anyway; the gate keeps the pure rule honest for any caller).
+  // AE1: activation revalidates the hovered row is still visible.
+  if (hoveredRow >= 0 && !menuOpen &&
+      static_cast<std::size_t>(hoveredRow) < visibleRows) {
+    const std::size_t absoluteHover =
+        scrollOffset + static_cast<std::size_t>(hoveredRow);
+    const int hoverIndex = detailsEntryIndex(absoluteHover, totalCount);
+    if (hoverIndex >= 0) return hoverIndex;
+  }
+  return detailsEntryIndex(selected, totalCount);
+}
+
+int keyTargetIndex(std::size_t selected, std::size_t totalCount) noexcept {
+  // AH2: keys (Enter, Shift+Enter, Delete, Ctrl+P, Ctrl+D) always act on the
+  // keyboard selection - hover is a cap-only binding and never re-targets a
+  // key.
+  return detailsEntryIndex(selected, totalCount);
 }
 
 bool deleteForwardWouldNoOp(std::wstring_view query, std::size_t caret,
@@ -573,13 +586,6 @@ bool actingOnHoveredRow(int hoveredRow, std::size_t scrollOffset,
   return scrollOffset + static_cast<std::size_t>(hoveredRow) != selected;
 }
 
-std::wstring hoverMarkedCapLabel(std::wstring_view label,
-                                 bool actingOnHovered) {
-  std::wstring out(label);
-  if (actingOnHovered && !label.empty()) out += L" (hovered)";
-  return out;
-}
-
 bool emptyPasteWouldDestroySelection(bool hasSelection) noexcept {
   return hasSelection;
 }
@@ -602,6 +608,17 @@ StatusPersistence statusPersistence(std::wstring_view status) noexcept {
   if (status.size() >= 2 && status[0] == L'\u2715' && status[1] == L' ')
     return StatusPersistence::PersistOnEdit;
   return StatusPersistence::ClearOnEdit;
+}
+
+EscAction escAction(bool menuOpen, bool statusLive, bool recalledQuery) noexcept {
+  // AH8: the first Esc never destroys the query. The menu is the topmost
+  // surface, then a live sentence (AH13: Esc is its dismiss key), then a
+  // recalled query - the explicit second intent after an Esc hide - and
+  // only otherwise does the popup hide (the query stays retained).
+  if (menuOpen) return EscAction::CloseMenu;
+  if (statusLive) return EscAction::DismissStatus;
+  if (recalledQuery) return EscAction::ClearRecalledQuery;
+  return EscAction::Hide;
 }
 
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept {
@@ -979,6 +996,29 @@ ScrollThumbGeometry listScrollThumb(std::size_t totalRows, std::size_t visibleRo
   return ScrollThumbGeometry{true, (trackHeightDip - height) * fraction, height};
 }
 
+std::size_t scrollOffsetForThumbTop(std::size_t totalRows, std::size_t visibleRows,
+                                    float thumbTopDip, float trackHeightDip) noexcept {
+  constexpr float kMinThumbHeightDip = 8.0f;
+  if (totalRows == 0 || visibleRows == 0 || visibleRows >= totalRows ||
+      trackHeightDip <= 0.0f) {
+    return 0;
+  }
+  const float total = static_cast<float>(totalRows);
+  const float visible = static_cast<float>(visibleRows);
+  float height = trackHeightDip * (visible / total);
+  if (height < kMinThumbHeightDip) height = kMinThumbHeightDip;
+  if (height > trackHeightDip) height = trackHeightDip;
+  const float travel = trackHeightDip - height;
+  const std::size_t maxOffset = totalRows - visibleRows;
+  if (travel <= 0.0f) return 0;
+  float fraction = thumbTopDip / travel;
+  if (fraction < 0.0f) fraction = 0.0f;
+  if (fraction > 1.0f) fraction = 1.0f;
+  const std::size_t offset = static_cast<std::size_t>(
+      std::lround(fraction * static_cast<float>(maxOffset)));
+  return offset < maxOffset ? offset : maxOffset;
+}
+
 std::size_t wheelScrollOffset(std::size_t totalRows, std::size_t visibleRows,
                               std::size_t scrollOffset, int notches) noexcept {
   if (totalRows == 0 || visibleRows == 0 || visibleRows >= totalRows) return 0;
@@ -1071,16 +1111,6 @@ std::size_t rowsFittingWorkArea(float workAreaDip, float fixedDip,
   const std::size_t fit = static_cast<std::size_t>(avail / rowHeightDip);
   const std::size_t bounded = fit < 1 ? 1 : fit;
   return bounded < wanted ? bounded : wanted;
-}
-
-// AE4: a row click activates only when the row is ALREADY the bound
-// action target — hovered (visible row) and the keyboard selection
-// (absolute index under the scroll offset) agree on it. The first
-// click binds (select + hover-inspect); the second activates.
-bool rowClickActivates(int hoveredRow, std::size_t selected,
-                       std::size_t scrollOffset, int clickedRow) noexcept {
-  return clickedRow >= 0 && clickedRow == hoveredRow &&
-         scrollOffset + static_cast<std::size_t>(clickedRow) == selected;
 }
 
 // AE10: is `selected` inside the painted menu viewport slice? Enter on

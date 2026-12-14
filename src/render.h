@@ -65,11 +65,6 @@ struct ResultRowView {
     std::size_t matchedCount = 0;
     bool selected = false;
     bool hovered = false;
-    // AG1: the selected row is also the hovered row with the menu closed -
-    // a click on it would ACTIVATE (bind-first rule: the first click bound
-    // it, this state is the armed second click). Drawn with the hover
-    // outline on top of the selection chrome so the armed row reads.
-    bool armed = false;
     // DIP offset of the selection pill while it slides from the previous row.
     float pillOffsetDip = 0.0f;
     // Opt in to path/URL-aware tail ellipsis (keeps the last path component).
@@ -216,6 +211,21 @@ struct PaletteView {
     DetailsView details;
 };
 
+// AH15: the list scroll thumb from the most recent draw (DIP), so the
+// window can hit-test and drag it instead of leaving a scrollbar-looking
+// affordance inert.
+struct ScrollThumbInfo {
+    bool shown = false;
+    float leftDip = 0.0f;
+    float topDip = 0.0f; // absolute within the popup
+    float widthDip = 0.0f;
+    float heightDip = 0.0f;
+    float trackTopDip = 0.0f;
+    float trackHeightDip = 0.0f;
+    std::size_t totalRows = 0;
+    std::size_t visibleRows = 0;
+};
+
 class Painter {
 public:
     struct Impl;
@@ -261,6 +271,9 @@ public:
     // window clamps the stored wheel offset to it so wheel-up responds
     // immediately instead of traversing stored overshoot.
     float detailsMaxScrollDip() const;
+    // AH15: list scroll thumb geometry from the most recent draw (empty
+    // when hidden or rows fit); the drag hit-test uses it.
+    ScrollThumbInfo scrollThumb() const;
     void setTarget(Microsoft::WRL::ComPtr<ID2D1RenderTarget> target);
     void applySettings(const Settings& settings);
     void clearTextCache() noexcept;
