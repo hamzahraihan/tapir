@@ -159,7 +159,7 @@ The default file is also the reference for every key and default:
 
 A few keys take a fixed set of values:
 
-- `general.hotkey` takes one key from `A` to `Z`, `0` to `9`, `F1` to `F12`, or `space`, with at least one modifier from `Ctrl`, `Alt`, `Shift`, and `Win`. Join the parts with `+`, for example `Ctrl+Alt+F12`.
+- `general.hotkey` takes one key from `A` to `Z`, `0` to `9`, `F1` to `F12`, or `space`, with at least one modifier from `Ctrl`, `Alt`, `Shift`, and `Win`. Join the parts with `+`, for example `Ctrl+Alt+F12`. The default `Ctrl+Space` is also the input-method toggle in some apps and IMEs; if it never reaches tapir, pick another combination.
 - `window.width` is the width of the result LIST. While the details pane is open the window is wider by the pane (280 DIP, scaled with the text factor), so the pane never squeezes the list below its floor.
 - `window.monitor` takes `cursor`, `active`, `primary`, or a 1-based monitor index.
 - `window.position` takes `upper-center` or `center`.

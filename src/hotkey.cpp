@@ -86,7 +86,7 @@ std::optional<Combination> parse(std::wstring_view text) {
 }
 
 bool registerHotkey(HWND hwnd, int id, const Combination& combo) {
-    UINT nativeModifiers = 0;
+    UINT nativeModifiers = MOD_NOREPEAT; // AI11: no auto-repeat toggling
     if (combo.modifiers & Ctrl)  nativeModifiers |= MOD_CONTROL;
     if (combo.modifiers & Alt)   nativeModifiers |= MOD_ALT;
     if (combo.modifiers & Shift) nativeModifiers |= MOD_SHIFT;

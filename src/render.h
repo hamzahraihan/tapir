@@ -36,6 +36,11 @@ struct SearchRowView {
     std::wstring_view text;
     std::wstring_view placeholder;
     std::wstring_view ghost;
+    // AI9: live IME composition, spliced into the drawn text at the caret
+    // and underlined; empty when no composition is in flight. Display-only
+    // - the buffer keeps the committed text.
+    std::wstring_view composition;
+    std::size_t compositionCaret = 0;
     std::wstring_view activeModeLabel;
     std::wstring_view inactiveModeLabel;
     std::wstring_view modeKey;
@@ -250,7 +255,7 @@ public:
     int caretIndexAt(float xDip, float yDip) const;
     // Command-bar cap at the DIP point, or -1: 1 primary (Enter/Esc slot),
     // 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete,
-    // 8 clear-all Confirm, 9 Details, 10 Help ("?").
+    // 8 clear-all Confirm, 9 Details, 10 Help (F1).
     // Rects cover glyph+label and are those of the most recent draw.
     int capAt(float xDip, float yDip) const;
     // X5: line on which the given cap kind (1 primary, 2 Actions/Esc,
@@ -274,6 +279,16 @@ public:
     // AH15: list scroll thumb geometry from the most recent draw (empty
     // when hidden or rows fit); the drag hit-test uses it.
     ScrollThumbInfo scrollThumb() const;
+    // AI9: the painted caret box (DIP) from the most recent search-row
+    // draw; the window anchors the IME composition/candidate windows here.
+    // `valid` is false when no caret was painted (row hidden or too narrow).
+    struct CaretPointInfo {
+        float xDip = 0.0f;
+        float topDip = 0.0f;
+        float bottomDip = 0.0f;
+        bool valid = false;
+    };
+    CaretPointInfo imeCaretPoint() const;
     void setTarget(Microsoft::WRL::ComPtr<ID2D1RenderTarget> target);
     void applySettings(const Settings& settings);
     void clearTextCache() noexcept;

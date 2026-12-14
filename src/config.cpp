@@ -481,7 +481,9 @@ std::string defaultText() {
 
 [general]
 version = 1                 # configuration schema version
-hotkey = "Ctrl+Space"       # Ctrl, Alt, Shift, Win joined by + with one key
+hotkey = "Ctrl+Space"       # Ctrl, Alt, Shift, Win joined by + with one key;
+                            # Ctrl+Space is also an IME/editor toggle in some
+                            # apps - pick another combo if it does not reach tapir
 animations = true
 start_with_windows = false  # opt in to launching tapir at sign-in
 

@@ -59,7 +59,7 @@ std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
 
 std::span<const MoreItem> helpItems() noexcept {
   // AG8e: grouped with captions (AC10's wording unchanged) so the flat
-  // 16-entry run reads as a reference instead of a wall. Headers are
+  // run reads as a reference instead of a wall. Headers are
   // HelpHeader rows: skipped by selection/hover/click and never matched
   // by the filter (filterHelpItems).
   static constexpr MoreItem kHelp[]{
@@ -69,7 +69,8 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpText, L"Enter — open / paste selected"},
       {MoreAction::HelpText, L"Shift+Enter — copy only (Clipboard)"},
       {MoreAction::HelpText, L"Ctrl+K — actions menu"},
-      {MoreAction::HelpText, L"Esc — close menu / clear / hide"},
+      {MoreAction::HelpText, L"F1 — this help list"},
+      {MoreAction::HelpText, L"Esc — close menu / dismiss / clear / hide"},
       // AC10: previously omitted chords and mouse paths, one line each.
       {MoreAction::HelpText, L"PageUp/PageDown — move by page"},
       {MoreAction::HelpText, L"Ctrl+PageUp/PageDown — scroll details pane"},
@@ -581,8 +582,13 @@ bool deleteCapDimmed(bool appsMode, bool menuOpen, bool emptyState,
 }
 
 bool actingOnHoveredRow(int hoveredRow, std::size_t scrollOffset,
-                        std::size_t selected, bool menuOpen) noexcept {
-  if (hoveredRow < 0 || menuOpen) return false;
+                        std::size_t selected, bool menuOpen,
+                        std::size_t visibleRows) noexcept {
+  // D3: the hover must still bind - same visibility revalidation as
+  // capTargetIndex (a stale hoveredRow after a wheel scroll or a shrunken
+  // list must not claim the caps act on it).
+  if (hoveredRow < 0 || menuOpen ||
+      static_cast<std::size_t>(hoveredRow) >= visibleRows) return false;
   return scrollOffset + static_cast<std::size_t>(hoveredRow) != selected;
 }
 
@@ -621,8 +627,39 @@ EscAction escAction(bool menuOpen, bool statusLive, bool recalledQuery) noexcept
   return EscAction::Hide;
 }
 
+bool escRecallActive(bool armed, std::wstring_view query,
+                     std::wstring_view recallQuery) noexcept {
+  return armed && !query.empty() && query == recallQuery;
+}
+
+std::wstring_view escCapLabel(bool menuOpen, bool statusLive,
+                              bool recalledQuery) noexcept {
+  // AI6: one cap, four live meanings - name the one this press takes so
+  // the bar never promises a generic Close it will not perform.
+  switch (escAction(menuOpen, statusLive, recalledQuery)) {
+  case EscAction::CloseMenu: return L" Close menu";
+  case EscAction::DismissStatus: return L" Dismiss";
+  case EscAction::ClearRecalledQuery: return L" Clear query";
+  case EscAction::Hide: return L" Hide";
+  }
+  return L" Close";
+}
+
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept {
-  return paneOpen ? std::wstring_view(L" Close details") : std::wstring_view(L" Details");
+  return paneOpen ? std::wstring_view(L" Close details")
+                  : std::wstring_view(L" Details");
+}
+
+// AI10: a three-step teaching cycle for the first-run cold open. Short
+// enough to sit in the placeholder beside the query text at 680 DIP.
+std::wstring_view firstRunTip(int step) noexcept {
+  static constexpr std::wstring_view kTips[kFirstRunTipCount] = {
+      L"Search apps... \u00B7 Tab: clipboard",
+      L"Type to search \u00B7 Enter: open",
+      L"Ctrl+K: actions \u00B7 F1: help",
+  };
+  const int wrapped = ((step % kFirstRunTipCount) + kFirstRunTipCount) % kFirstRunTipCount;
+  return kTips[wrapped];
 }
 
 DeleteKeyAction deleteKeyAction(bool appsMode, bool menuOpen, bool ctrlShift,

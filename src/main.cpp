@@ -32,6 +32,8 @@ std::wstring instanceName(std::wstring_view suffix) {
 struct DemoArgs {
     bool demo = false;
     bool highContrast = false;
+    // AI10: force the first-run teaching state (the marker normally decides).
+    bool firstRun = false;
     std::wstring demoQuery = L"code";
     bool clipboardMode = false;
     // Compact mode hides the list for an empty Apps query; captures of the
@@ -55,6 +57,9 @@ DemoArgs parseDemoArgs() {
         } else if (arg == L"--demo-high-contrast") {
             args.demo = true;
             args.highContrast = true;
+        } else if (arg == L"--demo-first-run") {
+            args.demo = true;
+            args.firstRun = true;
         } else if (arg.rfind(kDemoQueryPrefix, 0) == 0) {
             args.demo = true;
             args.demoQuery = arg.substr(kDemoQueryPrefix.size());
@@ -167,6 +172,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (demoArgs.demo) {
         app.appsMode = !demoArgs.clipboardMode;
         app.text.replace(app.demoQuery);
+        app.firstRunHint = demoArgs.firstRun;
         tapir::window::show(app);
     } else {
         app.appIndex->Start(app.settings, app.popup, tapir::kIndexReadyMessage);
@@ -212,6 +218,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
         }
         if (hotkeyReady) app.activeHotkey = hotkeyText;
+        // AI10: in-popup first-run teaching runs off the same marker as the
+        // tray balloon, but does not depend on the balloon being visible.
+        app.firstRunHint = !tapir::util::config::firstRunHintMarkerExists();
         if (hotkeyReady && !tapir::util::config::firstRunHintMarkerExists()) {
             // Only consume the one-time hint once the tray actually showed it;
             // a failed tray call leaves the marker absent so the next launch retries.

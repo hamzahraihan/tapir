@@ -24,4 +24,7 @@ Event handleNotify(WPARAM wParam, LPARAM lParam);    // called from owner WndPro
 void setAnimationsChecked(bool checked);             // updates menu checkmark
 // Non-blocking, reason-only first-run hint. No-op if the tray icon is not active.
 bool showFirstRunHint(std::wstring_view hotkey);
+// Non-blocking info balloon for a user-initiated tray action (no-op when
+// the icon is not active). AI11: Refresh index confirms it was received.
+bool showInfo(std::wstring_view title, std::wstring_view body);
 }

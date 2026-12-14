@@ -110,6 +110,10 @@ struct Painter::Impl {
     ComPtr<ID2D1SolidColorBrush> selection;
     ComPtr<ID2D1SolidColorBrush> selectionForeground;
     ComPtr<ID2D1SolidColorBrush> hover;
+    // AI1: the hover outline is an inspect cue, not a second selection -
+    // a soft accent stroke instead of the full-strength accent that read
+    // louder than the selection fill.
+    ComPtr<ID2D1SolidColorBrush> hoverOutline;
     ComPtr<ID2D1SolidColorBrush> border;
     ComPtr<ID2D1SolidColorBrush> surface;
     ComPtr<ID2D1SolidColorBrush> separator;
@@ -152,10 +156,16 @@ struct Painter::Impl {
     float caretTextWDip = 0.0f;
     float caretSearchHeightDip = 0.0f;
     bool caretGeomValid = false;
+    // AI9: the painted caret box (DIP) from the most recent search-row
+    // draw - the IME composition/candidate windows anchor here.
+    float caretPointXDip = 0.0f;
+    float caretPointTopDip = 0.0f;
+    float caretPointBottomDip = 0.0f;
+    bool caretPointValid = false;
     // Clickable command-bar cap rects (DIP, glyph+label) from the most
     // recent draw. Kinds: 1 primary, 2 Actions/Esc slot, 3 Del, 4 Pin,
     // 5 Undo, 6 Shift+Enter, 7 ghost Complete, 8 clear-all Confirm,
-    // 9 Details, 10 Help ("?").
+    // 9 Details, 10 Help (F1).
     // drawnCapLine[kind] (X5): line the kind was drawn on in that draw
     // (0 not drawn, 1 line 1, 2 line 2); barDrawnValid is false until a
     // command bar has actually been drawn. drawnBarWrapped (Z2) is the
@@ -326,6 +336,8 @@ bool recreateBrushes(Impl& p) {
     ok = makeBrush(c.selection, selectionAlpha, p.selection) && ok;
     ok = makeBrush(c.selectionForeground, 1.0f, p.selectionForeground) && ok;
     ok = makeBrush(hoverColor, hoverAlpha, p.hover) && ok;
+    ok = makeBrush(hc ? c.foreground : c.accent, hc ? 1.0f : 0.55f,
+                   p.hoverOutline) && ok;
     ok = makeBrush(c.foreground, borderAlpha, p.border) && ok;
     ok = makeBrush(c.surface, 1.0f, p.surface) && ok;
     ok = makeBrush(c.surface, detailsBackgroundAlpha, p.detailsBackground) && ok;
@@ -481,21 +493,17 @@ void drawLetterTile(Impl& p, std::wstring_view name, const D2D1_RECT_F& tile) {
 constexpr wchar_t kPinGlyph = 0xE718;
 
 // Pinned clipboard rows show the font's pin marker right-aligned on the title
-// line, just above the timestamp. The glyph family ships a single weight, so the
-// marker is emboldened by drawing the same layout twice, one pixel apart, and
-// the copy grows up and left so the ink stays aligned with the timestamp's right
-// edge and inside the title gap.
+// line, just above the timestamp. The glyph family ships a single weight, so
+// the marker draws once at its natural weight - no double-draw faux bold.
 void drawPinGlyph(Impl& p, float x, float y, float width, float height,
                   float scale, ID2D1Brush* brush) {
+    (void)scale;
     const wchar_t glyph = kPinGlyph;
     const CachedLayout* cached = customLayout(
         p, p.pinFormat.Get(), std::wstring_view(&glyph, 1), width, height, false);
     if (cached == nullptr || cached->layout == nullptr || brush == nullptr) return;
     p.target->DrawTextLayout(D2D1::Point2F(x, y), cached->layout.Get(),
                               brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-    p.target->DrawTextLayout(D2D1::Point2F(x - scale, y - scale),
-                              cached->layout.Get(), brush,
-                              D2D1_DRAW_TEXT_OPTIONS_NONE);
 }
 
 void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
@@ -616,8 +624,34 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // to the caret fits, so typing at the end (and a mid-text caret) stays
     // visible instead of clipping the tail with the caret pinned past the
     // edge. Stateless: the window recomputes from (text, caret) each draw.
-    const std::size_t textN = view.text.size();
-    const std::size_t caretAt = view.caret < textN ? view.caret : textN;
+    //
+    // AI9: a live IME composition is spliced into the drawn text at the
+    // caret (the buffer does not contain it yet), underlined below, with
+    // the caret placed inside it. The splice is display-only: click-to-
+    // caret mapping is disabled while composing so no index ever crosses
+    // the buffer/composition boundary.
+    const bool composing = !view.composition.empty();
+    std::wstring composedText;
+    std::size_t compositionStart = 0;
+    std::size_t compositionEnd = 0;
+    if (composing) {
+        const std::size_t at =
+            view.caret < view.text.size() ? view.caret : view.text.size();
+        composedText.reserve(view.text.size() + view.composition.size());
+        composedText.append(view.text.substr(0, at));
+        composedText.append(view.composition);
+        composedText.append(view.text.substr(at));
+        compositionStart = at;
+        compositionEnd = at + view.composition.size();
+    }
+    const std::wstring_view shownText =
+        composing ? std::wstring_view(composedText) : view.text;
+    const std::size_t shownCaret =
+        composing ? compositionStart +
+                        std::min(view.compositionCaret, view.composition.size())
+                  : (view.caret < view.text.size() ? view.caret : view.text.size());
+    const std::size_t textN = shownText.size();
+    const std::size_t caretAt = shownCaret;
     IDWriteTextFormat* textFormat = formatFor(p, tapir::util::TextFormatId::text);
     const auto searchWidthOf = [&](std::wstring_view part) {
         return textFormat != nullptr
@@ -626,13 +660,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     };
     std::size_t firstVisible = 0;
     if (textN > 0 && textFormat != nullptr &&
-        measurePrefix(p, tapir::util::TextFormatId::text, view.text, textW, height,
+        measurePrefix(p, tapir::util::TextFormatId::text, shownText, textW, height,
                       textN) >= textW &&
-        searchWidthOf(view.text) > textW) {
+        searchWidthOf(shownText) > textW) {
         std::size_t lo = 0, hi = caretAt;
         while (lo < hi) {
             const std::size_t mid = lo + (hi - lo) / 2;
-            if (searchWidthOf(view.text.substr(mid, caretAt - mid)) <= textW) {
+            if (searchWidthOf(shownText.substr(mid, caretAt - mid)) <= textW) {
                 hi = mid;
             } else {
                 lo = mid + 1;
@@ -640,46 +674,57 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         }
         // AA7.8: never start mid-surrogate-pair (the binary search is
         // in code units); snap back to the pair's start.
-        firstVisible = popup::snapToCodePointBoundary(view.text, lo);
+        firstVisible = popup::snapToCodePointBoundary(shownText, lo);
     }
-    const std::wstring_view visibleText = view.text.substr(firstVisible);
+    const std::wstring_view visibleText = shownText.substr(firstVisible);
     const auto relX = [&](std::size_t idx) {
-        idx = popup::snapToCodePointBoundary(view.text, idx);
+        idx = popup::snapToCodePointBoundary(shownText, idx);
         if (idx <= firstVisible) return textX;
         // Fast path (text fits): the cached prefix measure, as before.
         if (firstVisible == 0) {
-            return textX + measurePrefix(p, tapir::util::TextFormatId::text, view.text,
+            return textX + measurePrefix(p, tapir::util::TextFormatId::text, shownText,
                                          textW, height, idx);
         }
         return textX + std::min(
-                           searchWidthOf(view.text.substr(firstVisible,
+                           searchWidthOf(shownText.substr(firstVisible,
                                                           idx - firstVisible)),
                            textW);
     };
 
     // AE4: remember the painted text geometry so a click in the query
     // field can be mapped back to a caret index with the same metrics.
-    p.caretText.assign(view.text);
-    p.caretFirstVisible = firstVisible;
-    p.caretTextXDip = textX / scale;
-    p.caretTextWDip = textW / scale;
-    p.caretSearchHeightDip = height / scale;
-    p.caretGeomValid = true;
+    // AI9: skipped while composing (the drawn text is not the buffer).
+    if (!composing) {
+        p.caretText.assign(view.text);
+        p.caretFirstVisible = firstVisible;
+        p.caretTextXDip = textX / scale;
+        p.caretTextWDip = textW / scale;
+        p.caretSearchHeightDip = height / scale;
+        p.caretGeomValid = true;
+    }
+    // AI9: the IME composition/candidate windows anchor at the painted
+    // caret; remember its DIP box for positionImeWindows.
+    const float caretXPaint = relX(caretAt);
+    p.caretPointXDip = caretXPaint / scale;
+    p.caretPointTopDip = 12.0f;
+    p.caretPointBottomDip = (height - 12.0f * scale) / scale;
+    p.caretPointValid = true;
 
-    if (view.text.empty()) {
+    if (shownText.empty()) {
         drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(), view.placeholder,
                      textX, 0.0f, textW, height);
     } else {
         const std::size_t n = textN;
         std::size_t first = view.selection.first < n ? view.selection.first : n;
         std::size_t last = view.selection.second < n ? view.selection.second : n;
+        if (composing) first = last = caretAt; // no selection mapping across the splice
         if (first > last) std::swap(first, last);
 
         if (p.highContrast && first != last) {
             // AB9b: snap the HC substring offsets like the non-HC path
             // (relX already snaps its positions; the substrs must agree).
-            first = popup::snapToCodePointBoundary(view.text, first);
-            last = popup::snapToCodePointBoundary(view.text, last);
+            first = popup::snapToCodePointBoundary(shownText, first);
+            last = popup::snapToCodePointBoundary(shownText, last);
             const float x1 = relX(first);
             const float x2 = relX(last);
             if (first > firstVisible) {
@@ -693,13 +738,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             const std::size_t selStart = std::max(first, firstVisible);
             if (last > selStart) {
                 drawSegment(p, tapir::util::TextFormatId::text, p.selectionForeground.Get(),
-                             view.text.substr(selStart, last - selStart), x1, 0.0f,
+                             shownText.substr(selStart, last - selStart), x1, 0.0f,
                              std::max(0.0f, x2 - x1), height);
             }
             const std::size_t afterStart = std::max(last, firstVisible);
             if (afterStart < n) {
                 drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
-                             view.text.substr(afterStart), relX(afterStart), 0.0f,
+                             shownText.substr(afterStart), relX(afterStart), 0.0f,
                              std::max(0.0f, textX + textW - relX(afterStart)), height);
             }
         } else {
@@ -716,9 +761,20 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), visibleText,
                          textX, 0.0f, textW, height);
         }
+        if (composing && compositionEnd > compositionStart) {
+            // AI9: underline the composition run (the drawn text shows it
+            // inline; the IME's own composition window is suppressed).
+            const float x1 = relX(std::max(compositionStart, firstVisible));
+            const float x2 = relX(compositionEnd);
+            if (x2 > x1) {
+                p.target->FillRectangle(
+                    D2D1::RectF(x1, height - 10.0f * scale, x2, height - 8.0f * scale),
+                    p.accent.Get());
+            }
+        }
     }
 
-    if (!view.text.empty() && !view.ghost.empty() &&
+    if (!composing && !view.text.empty() && !view.ghost.empty() &&
         view.selection.first == view.selection.second && view.caret == view.text.size()) {
         const float caretX = relX(view.caret);
         drawSegment(p, tapir::util::TextFormatId::text, p.ghostText.Get(), view.ghost, caretX, 0.0f,
@@ -726,7 +782,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
 
     if (view.focused) {
-        const float caretX = relX(view.caret);
+        const float caretX = relX(caretAt);
         p.target->FillRectangle(D2D1::RectF(caretX, 12.0f * scale,
                                              caretX + scale, height - 12.0f * scale),
                                  p.accent.Get());
@@ -808,12 +864,12 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
     if (showTabChip) {
         x += 8.0f * scale;
-        // AG8d: the Tab chip is a passive KEYBOARD hint now, not a third
-        // mode-switch target - the two pills are the one affordance
-        // (both clickable, active one focuses the query). No hit rect is
-        // stored for it; discoverability stays via the drawn cap, the
-        // compact placeholder and the help list.
-        keyCap(p, modeKey, x, (height - capH * scale) * 0.5f, scale);
+        // AI11: the Tab chip is a passive KEYBOARD hint, not a clickable cap
+        // (AG8d) - draw it as plain muted text instead of a keycap box that
+        // looks like every clickable cap beside it. The width reservation is
+        // unchanged, so the AH12 yield order is untouched.
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), modeKey, x,
+                    (height - capH * scale) * 0.5f, keyW, capH * scale);
     }
 }
 
@@ -916,28 +972,25 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         // Clip the sliding pill to this row's band so it never paints into
         // the adjacent row while animating.
         const float pillTop =
-            std::max(y + 8.0f * scale + slide, area.top);
+            std::max(y + slide, area.top);
         const float pillBottom =
-            std::min(y + height - 8.0f * scale + slide, area.bottom);
+            std::min(y + height + slide, area.bottom);
         if (pillBottom > pillTop) {
-            fillRounded(p, D2D1::RectF(14.0f * scale, pillTop, 17.0f * scale, pillBottom),
-                        1.5f * scale, pillBrush);
+            // AI1: the selection owns the KEYS. Its pill runs the full row
+            // height and is wider than the hover pill, so the key target
+            // reads as the primary state and the hover outline as inspect.
+            fillRounded(p, D2D1::RectF(14.0f * scale, pillTop, 18.0f * scale, pillBottom),
+                        2.0f * scale, pillBrush);
         }
     } else if (row.hovered) {
-        // Inspect-state hover (selection wheel-scrolled offscreen): the
-        // subtle fill alone reads as selection at a glance, so the
-        // inspected row also gets a full accent-edge outline (existing
-        // config token, no new color) - selected rows carry the fill +
-        // pill instead. Geometry is unchanged.
-        // AG2: while hovering, this row IS the action target for
-        // Enter/Del/Pin/caps - so the cue is strengthened, not just
-        // textual: a doubled outline and a right-edge accent pill (the
-        // mirror of the selection pill) mark the acted-on row
-        // unmistakably without moving the selection.
+        // AI1: the hover marks the CAPS target while it differs from the
+        // selection. It stays deliberately quieter than the selection:
+        // a 1 DIP soft-accent outline (no doubled stroke) plus the
+        // right-edge pill that mirrors the selection's left pill.
         fillRounded(p, area, 8.0f * scale, p.hover.Get());
         p.target->DrawRoundedRectangle(
             D2D1::RoundedRect(area, 8.0f * scale, 8.0f * scale),
-            highContrast ? p.foreground.Get() : p.accent.Get(), 2.0f * scale);
+            p.hoverOutline.Get(), 1.0f * scale);
         const float hoverPillTop = y + 8.0f * scale;
         const float hoverPillBottom = y + height - 8.0f * scale;
         if (hoverPillBottom > hoverPillTop) {
@@ -1760,11 +1813,23 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
             }
             if (haveShown && !shown.empty()) {
                 // ✕-prefixed sentences are failures: corrected accent token.
+                const bool failure = shown.front() == L'\u2715';
                 ID2D1Brush* statusBrush =
-                    shown.front() == L'\u2715' ? p.failureText.Get()
-                                               : p.statusText.Get();
+                    failure ? p.failureText.Get() : p.statusText.Get();
                 drawSegmentCustom(p, statusFormat, statusBrush, shown,
                                   barMargin, statusY, available, singleH);
+                // AI8: the hue distance between failure and notice text is
+                // nominal at the opacity floor, so the failure also carries
+                // a non-hue shape cue - a short underline under the sentence.
+                if (failure) {
+                    const float underlineW = textWidthCustom(
+                        p, statusFormat, shown, 10000.0f * scale, singleH);
+                    p.target->FillRectangle(
+                        D2D1::RectF(barMargin, statusY + singleH - 2.0f * scale,
+                                    barMargin + std::min(underlineW, available),
+                                    statusY + singleH),
+                        statusBrush);
+                }
             }
         }
     }
@@ -1867,6 +1932,12 @@ int Painter::caretIndexAt(float xDip, float yDip) const {
     return static_cast<int>(popup::snapToCodePointBoundary(text, first));
 }
 
+Painter::CaretPointInfo Painter::imeCaretPoint() const {
+    if (!impl_) return {};
+    return CaretPointInfo{impl_->caretPointXDip, impl_->caretPointTopDip,
+                          impl_->caretPointBottomDip, impl_->caretPointValid};
+}
+
 int Painter::modePillAt(float xDip, float yDip) const {
     if (!impl_) return -1;
     return popup::modePillAt(xDip, yDip, impl_->modePillTopDip, impl_->modePillHeightDip,
@@ -1937,6 +2008,7 @@ void Painter::draw(const PaletteView& view) {
     const float scale = 1.0f;
     p.capCount = 0;
     p.caretGeomValid = false;
+    p.caretPointValid = false;
     p.drawnCapLine.fill(0);
     p.barDrawnValid = false;
     p.drawnBarWrapped = -1;
@@ -2104,20 +2176,20 @@ void Painter::draw(const PaletteView& view) {
                 p.target->PopAxisAlignedClip();
             }
 
-            // Scroll-position indicator, mirroring the details pane: a 3 DIP
+            // Scroll-position indicator, mirroring the details pane: a 4 DIP
             // separator track with an accent thumb at the list's right edge,
             // only while rows overflow. Drawn over the rows' right inset
             // margin (timestamps end 16 DIP from the edge); never a hit
-            // target — row hit-testing is unchanged.
+            // target here — the window widens its drag band.
             const float trackHeightDip = (y - searchHeight) / scale;
             const popup::ScrollThumbGeometry thumb = popup::listScrollThumb(
                 view.totalRowCount, view.rowCount, view.firstVisibleRow, trackHeightDip);
             if (thumb.show) {
-                const float trackX = listWidth - 6.0f * scale;
-                fillRounded(p, D2D1::RectF(trackX, searchHeight, trackX + 3.0f * scale, y),
+                const float trackX = listWidth - 8.0f * scale;
+                fillRounded(p, D2D1::RectF(trackX, searchHeight, trackX + 4.0f * scale, y),
                             scale, p.separator.Get());
                 const float thumbTop = searchHeight + thumb.offsetDip * scale;
-                fillRounded(p, D2D1::RectF(trackX, thumbTop, trackX + 3.0f * scale,
+                fillRounded(p, D2D1::RectF(trackX, thumbTop, trackX + 4.0f * scale,
                                             thumbTop + thumb.heightDip * scale),
                             scale, p.accent.Get());
                 // AH15: record the geometry so the window can drag it.

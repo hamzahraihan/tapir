@@ -790,8 +790,7 @@ bool highContrastActive() noexcept {
 
 // The painted empty-state label for the current state (also the Root
 // accessibility description while the list is empty).
-std::wstring_view currentEmptyLabel(const AppState& app) {
-    if (app.appsMode) {
+std::wstring_view currentEmptyLabel(const AppState& app) {    if (app.appsMode) {
         // AG6: the sentence follows index state, not just the query - a
         // never-ready build past the threshold admits failure instead of
         // loading forever, and a ready-but-empty index says so instead of
@@ -815,6 +814,15 @@ std::wstring_view currentEmptyLabel(const AppState& app) {
     return (app.clipboard != nullptr && app.clipboard->Count() > 0)
                ? std::wstring_view(L"No results \u2014 try fewer letters")
                : std::wstring_view(L"Nothing copied yet \u2014 copy text and it will appear here");
+}
+
+// The compact cold-open placeholder, shared by the painter and the Search
+// node's HelpText so the spoken text always mirrors the drawn one (X5).
+// AI10: while first-run teaching is active it cycles short tips instead of
+// the single hint; AI11 keeps the hint truthful about Ctrl+K (Actions).
+std::wstring_view coldOpenPlaceholder(const AppState& app) {
+    if (app.firstRunHint) return popup::firstRunTip(app.firstRunTip);
+    return L"Search apps... \u00B7 Tab: clipboard \u00B7 Ctrl+K: actions";
 }
 
 // Whether the CAP target's clipboard entry is pinned (false in Apps mode
@@ -876,7 +884,8 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // the acting-hovered flag below.
     const bool actingHovered =
         popup::actingOnHoveredRow(app.hoveredRow, app.scrollOffset,
-                                  app.selected, app.moreMenuOpen) &&
+                                  app.selected, app.moreMenuOpen,
+                                  fittingRowCount(app)) &&
         targetIndex >= 0 && app.hoveredRow >= 0 &&
         static_cast<std::size_t>(targetIndex) ==
             app.scrollOffset + static_cast<std::size_t>(app.hoveredRow);
@@ -891,13 +900,18 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.primaryKey =
         showEmptyState ? L"Esc"
                             : ((app.moreMenuOpen && app.moreCount == 0) ? L"" : L"Enter");
+    // AI6: the Esc cap names the next action of the shared ladder (Close
+    // menu / Dismiss / Clear query / Hide) instead of a generic Close.
+    const bool escRecalled = popup::escRecallActive(
+        app.escRecallArmed, app.text.value(), app.escRecallQuery);
     // AC2: in the help state the highlighted entry is an explanation,
     // not an action — activation only closes the menu, so the primary
     // cap says so (`Enter Close`, primary/Enter kind) instead of
     // impersonating the highlighted text as if Enter would perform it.
     build.view.primaryLabel =
         showEmptyState
-            ? L" Close"
+            ? popup::escCapLabel(app.moreMenuOpen, !app.statusText.empty(),
+                                 escRecalled)
             : (app.moreMenuOpen
                    ? (app.moreMenuHelp && app.moreCount > 0
                           ? std::wstring_view(L" Close")
@@ -913,12 +927,14 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // second, duplicate Close cap — collapse to the one primary cap
     // (Esc still closes the menu from the keyboard).
     build.view.moreKey = app.moreMenuOpen ? L"Esc" : L"Ctrl+K";
-    build.view.moreLabel = app.moreMenuOpen ? L" Close" : L" Actions";
+    build.view.moreLabel = app.moreMenuOpen ? popup::escCapLabel(true, false, false)
+                                           : L" Actions";
     build.view.showMore = !(app.moreMenuOpen && app.moreMenuHelp);
-    // AF8: visible "?" Help cap next to Actions from the cold-open bar
-    // (kind 10; opens the help list directly). Hidden while the menu
-    // is open — the Esc Close slot owns the exit there.
-    build.view.helpKey = app.moreMenuOpen ? L"" : L"?";
+    // AF8/AI4: visible Help cap next to Actions from the cold-open bar
+    // (kind 10). Its keycap is a REAL key now (F1 opens the help list),
+    // so it no longer poses as a keycap that types a literal "?".
+    // Hidden while the menu is open - the Esc Close slot owns the exit.
+    build.view.helpKey = app.moreMenuOpen ? L"" : L"F1";
     build.view.helpLabel = app.moreMenuOpen ? L"" : L" Help";
     build.view.showFilter =
         !app.moreMenuOpen && !app.text.value().empty() && !showEmptyState;
@@ -956,13 +972,14 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // short cue label replaces the old named-offscreen length that
     // forced the suppression. Against a status sentence it is decided
     // by measurement below (decideBarLayout).
-    build.view.shiftEnterKey =
-        (!app.appsMode && !showEmptyState && !app.moreMenuOpen) ? L"Shift+Enter" : L"";
-    build.view.shiftEnterLabel =
-        (!app.appsMode && !showEmptyState && !app.moreMenuOpen)
-            ? (selectionOffscreen ? std::wstring_view(L" Scroll to entry")
-                                  : std::wstring_view(L" Copy"))
-            : L"";
+    // AI7 (distill): the bar keeps the caps that carry a unique or stateful
+    // action. The Copy-only and Details caps moved to the Actions menu
+    // (both keys still work everywhere: Shift+Enter copies, Ctrl+D toggles
+    // the pane). Fewer caps means the bar stops wrapping and growing the
+    // window for the common Clipboard state; their click kinds (6, 9) stay
+    // wired below for any future surface.
+    build.view.shiftEnterKey = L"";
+    build.view.shiftEnterLabel = L"";
     // The undo cap shows while a snapshot exists, except while the More
     // menu is open (the bar there is Esc Close). Under bar load its
     // rank-3 yield wraps the bar so it flows to line 2 (AA1
@@ -980,17 +997,11 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         app.moreMenuOpen, app.appsMode, app.text.hasUndo(), hasUndoSnapshot);
     build.view.undoKey = undoLabel.empty() ? L"" : L"Ctrl+Z";
     build.view.undoLabel = undoLabel;
-    // Z7/AB7: Details cap (Ctrl+D) in Clipboard mode — "Details" while
-    // the pane is closed, "Close details" while it is open (click and chord both
-    // run the shared toggleDetails; kind 9 unchanged, spoken follows
-    // the label). Rank-1 yield below; under load the yield wraps the
-    // cap to line 2 (AA1) instead of the old estimate-drop that hid it
-    // unwrapped.
-    const bool showDetailsCap = !app.appsMode && !showEmptyState &&
-                                !app.moreMenuOpen && targetIndex >= 0;
-    build.view.detailsKey = showDetailsCap ? L"Ctrl+D" : L"";
-    build.view.detailsLabel =
-        showDetailsCap ? popup::detailsCapLabel(detailsShown(app)) : L"";
+    // Z7/AB7: the Details cap moved to the Actions menu (AI7 distill);
+    // Ctrl+D still runs the shared toggle, and the menu item keeps its
+    // label truthful ("Toggle details").
+    build.view.detailsKey = L"";
+    build.view.detailsLabel = L"";
     // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
     // is always empty and this hint never appears there.
     const bool ghostOnScreen =
@@ -1060,7 +1071,7 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             if (build.view.showMore) {
                 addRight(build.view.moreKey, build.view.moreLabel, 2);
             }
-            // AF8: field 3 = Help ("?" cap, kind 10), next to Actions.
+            // AF8: field 3 = Help (F1 cap, kind 10), next to Actions.
             addRight(build.view.helpKey, build.view.helpLabel, 3);
         };
         rebuildRightCaps();
@@ -1228,7 +1239,8 @@ std::wstring barHintText(const AppState& app) {
     // say when an entry-acting cap targets the hovered row instead of the
     // selection - AT users do not see the row chrome.
     const bool actingHovered = popup::actingOnHoveredRow(
-        app.hoveredRow, app.scrollOffset, app.selected, app.moreMenuOpen);
+        app.hoveredRow, app.scrollOffset, app.selected, app.moreMenuOpen,
+        fittingRowCount(app));
     const auto add = [&](std::wstring_view key, std::wstring_view label,
                          bool entryActing = false) {
         if (key.empty()) return;
@@ -1354,8 +1366,9 @@ void draw(AppState& app) {
         !popup::listVisible(app.settings.window.compact, app.appsMode, app.text.value());
     const std::wstring_view placeholder = app.moreMenuOpen
         ? (app.moreMenuHelp ? L"Filter help..." : L"Filter actions...")
-        : collapsedColdOpen ? L"Search apps... \u00B7 Tab: clipboard \u00B7 Ctrl+K: help"
-        : app.appsMode ? L"Search apps..." : L"Search clipboard...";
+        : collapsedColdOpen
+              ? coldOpenPlaceholder(app)
+              : app.appsMode ? L"Search apps..." : L"Search clipboard...";
     // Leading glyph: mode glyph normally; the Fluent hamburger while the
     // menu is open (the Actions pill already names the context).
     const wchar_t glyph = app.moreMenuOpen ? static_cast<wchar_t>(0xE700)
@@ -1364,6 +1377,9 @@ void draw(AppState& app) {
     render::PaletteView view;
     view.search.text = app.moreMenuOpen ? app.moreFilter.value() : app.text.value();
     view.search.placeholder = placeholder;
+    // AI9: a live IME composition draws inline at the caret.
+    view.search.composition = app.imeComposition;
+    view.search.compositionCaret = app.imeCompositionCaret;
     view.search.caret = app.moreMenuOpen ? app.moreFilter.caret() : app.text.caret();
     // Y7.1: paint the menu filter's real selection (Shift+arrows/Ctrl+A
     // in the filter) instead of forcing a collapsed caret.
@@ -1415,8 +1431,11 @@ void draw(AppState& app) {
             static_cast<std::size_t>(detailsIndex) < app.results.size()) {
             entry = app.clipboard->EntryAt(app.results[detailsIndex].index);
         }
-        if (entry != app.detailsEntry) {
+        const std::uint64_t clipboardRevision =
+            app.clipboard != nullptr ? app.clipboard->revision() : 0;
+        if (entry != app.detailsEntry || clipboardRevision != app.detailsEntryRevision) {
             app.detailsEntry = entry;
+            app.detailsEntryRevision = clipboardRevision;
             app.detailsScrollDip = 0;
             // AG8c/verifier: count code points once per displayed entry
             // (entries are immutable while displayed), not on every draw.
@@ -2330,6 +2349,9 @@ void applySettings(AppState& app) {
         if (restored) {
             message += L"The previous hotkey " + app.activeHotkey + L" stays active. ";
         } else {
+            // D1: nothing is registered now - clear the stale text so the
+            // next apply does not try to "restore" a registration that is gone.
+            app.activeHotkey.clear();
             message += L"No hotkey is registered now. ";
         }
         message += L"Pick another one in Settings (tray icon) or config.toml.";
@@ -4259,7 +4281,7 @@ private:
         return app_.moreMenuOpen
                    ? (app_.moreMenuHelp ? std::wstring_view(L"Filter help...")
                                         : std::wstring_view(L"Filter actions..."))
-            : collapsedColdOpen ? std::wstring_view(L"Search apps... \u00B7 Tab: clipboard \u00B7 Ctrl+K: help")
+            : collapsedColdOpen ? coldOpenPlaceholder(app_)
             : app_.appsMode ? std::wstring_view(L"Search apps...")
                             : std::wstring_view(L"Search clipboard...");
     }
@@ -4788,9 +4810,10 @@ private:
 
         HRESULT STDMETHODCALLTYPE GetChildren(SAFEARRAY** pRetVal) override {
             if (pRetVal == nullptr) return E_INVALIDARG;
-            // The document text has no child elements.
-            *pRetVal = nullptr;
-            return S_OK;
+            // D5: the document text has no child elements - an EMPTY array,
+            // not a null pointer (clients iterate the returned array).
+            *pRetVal = SafeArrayCreateVector(VT_UNKNOWN, 0, 0);
+            return *pRetVal != nullptr ? S_OK : E_OUTOFMEMORY;
         }
 
         HRESULT STDMETHODCALLTYPE GetText(int maxLength, BSTR* pRetVal) override {
@@ -4952,10 +4975,19 @@ private:
                 while (pos < text.size() && !IsWordChar(text[pos])) pos = NextChar(text, pos);
                 while (pos < text.size() && IsWordChar(text[pos])) pos = NextChar(text, pos);
                 return pos;
-            case TextUnit_Line:
-            case TextUnit_Paragraph: {
+            case TextUnit_Line: {
                 const std::size_t newline = text.find(L'\n', pos);
                 return newline == std::wstring::npos ? text.size() : newline + 1;
+            }
+            case TextUnit_Paragraph: {
+                // D5: a paragraph is a run of text separated by blank lines,
+                // not one visual line - skip the line's newline and any
+                // following empty lines so the next paragraph starts here.
+                const std::size_t newline = text.find(L'\n', pos);
+                if (newline == std::wstring::npos) return text.size();
+                std::size_t next = newline + 1;
+                while (next < text.size() && text[next] == L'\n') ++next;
+                return next;
             }
             case TextUnit_Document:
                 return text.size();
@@ -4973,13 +5005,22 @@ private:
                 while (pos > 0 && !IsWordChar(text[pos - 1])) pos = PrevChar(text, pos);
                 while (pos > 0 && IsWordChar(text[pos - 1])) pos = PrevChar(text, pos);
                 return pos;
-            case TextUnit_Line:
-            case TextUnit_Paragraph: {
+            case TextUnit_Line: {
                 if (pos == 0) return 0;
                 std::size_t end = pos;
                 if (text[end - 1] == L'\n') --end;
                 const std::size_t newline =
                     end == 0 ? std::wstring::npos : text.rfind(L'\n', end - 1);
+                return newline == std::wstring::npos ? 0 : newline + 1;
+            }
+            case TextUnit_Paragraph: {
+                // D5: mirror StepForward's paragraph rule - walk back over the
+                // empty lines that separate paragraphs.
+                if (pos == 0) return 0;
+                std::size_t end = pos;
+                while (end > 0 && text[end - 1] == L'\n') --end;
+                if (end == 0) return 0;
+                const std::size_t newline = text.rfind(L'\n', end - 1);
                 return newline == std::wstring::npos ? 0 : newline + 1;
             }
             case TextUnit_Document:
@@ -5544,6 +5585,35 @@ bool imeIsComposing(HWND hwnd, const AppState& app) noexcept {
     return length > 0;
 }
 
+// AI9: park the IME's composition and candidate windows on the painted
+// caret. The composition string itself is drawn inline by the painter
+// (WM_IME_SETCONTEXT suppresses the IME's own composition window), so the
+// point here is the caret anchor plus the candidate list placement.
+void positionImeWindows(AppState& app, HWND hwnd) {
+    if (app.gfx == nullptr || !app.gfx->painter.has_value()) return;
+    const render::Painter::CaretPointInfo caret = app.gfx->painter->imeCaretPoint();
+    if (!caret.valid) return;
+    HIMC context = ImmGetContext(hwnd);
+    if (context == nullptr) return;
+    const float scale = static_cast<float>(app.dpi) / 96.0f;
+    const POINT point{static_cast<LONG>(caret.xDip * scale),
+                      static_cast<LONG>(caret.topDip * scale)};
+    COMPOSITIONFORM composition{};
+    composition.dwStyle = CFS_POINT;
+    composition.ptCurrentPos = point;
+    ImmSetCompositionWindow(context, &composition);
+    CANDIDATEFORM candidate{};
+    candidate.dwIndex = 0;
+    // The SDK's imm.h defines the COMPOSITIONFORM CFS_CANDIDATEPOS name but
+    // not its CANDIDATEFORM twin; the documented value is the same 0x0040.
+    constexpr DWORD kCfCandidatePos = 0x0040;
+    candidate.dwStyle = kCfCandidatePos;
+    candidate.ptCurrentPos = POINT{point.x,
+                                  static_cast<LONG>(caret.bottomDip * scale)};
+    ImmSetCandidateWindow(context, &candidate);
+    ImmReleaseContext(hwnd, context);
+}
+
 bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
     if (!app.moreMenuOpen) return false;
     switch (key) {
@@ -5859,6 +5929,12 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             openMoreMenu(app);
         }
         break;
+    case VK_F1:
+        // AI4: the Help cap names a real key now - F1 opens the same
+        // help list as the cap (and as Ctrl+K > Help). While the menu is
+        // open it is already the help surface's owner, so F1 is inert.
+        if (!app.moreMenuOpen) openMoreMenu(app, /*help=*/true);
+        break;
     case 'P':
         if (!ctrl) return false;
         if (app.appsMode) {
@@ -6052,7 +6128,7 @@ void primeVisibleRowIcons(AppState& app) {
 // Command-bar cap clicks route through the same handlers the keys call:
 // 1 primary (Enter/Esc slot), 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo,
 // 6 Shift+Enter (copy only), 7 ghost Complete, 8 clear-all Confirm,
-// 9 Details (Ctrl+D), 10 Help ("?" cap, AF8).
+// 9 Details (Ctrl+D), 10 Help (F1 cap, AF8).
 // Mouse-only paths refresh explicitly (the keyboard paths rely on
 // dispatchEditing's after-refresh).
 void handleEscape(AppState& app); // AH8/AH13 ladder, defined below
@@ -6247,8 +6323,8 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
 // (re-shown selected after an Esc hide) is cleared by the next Esc - the
 // explicit second intent - and only a further Esc hides.
 void handleEscape(AppState& app) {
-    const bool recalled = app.escRecallArmed && !app.text.value().empty() &&
-                          app.text.value() == app.escRecallQuery;
+    const bool recalled = popup::escRecallActive(
+        app.escRecallArmed, app.text.value(), app.escRecallQuery);
     switch (popup::escAction(app.moreMenuOpen, !app.statusText.empty(), recalled)) {
     case popup::EscAction::CloseMenu: {
         const std::wstring before = queryValue(app);
@@ -6367,14 +6443,62 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         break;
+    case WM_IME_SETCONTEXT:
+        // AI9: the painter draws the composition inline (underlined) in
+        // the search field, so suppress the IME's own composition window;
+        // the candidate window stays and is positioned at the caret.
+        lParam &= ~ISC_SHOWUICOMPOSITIONWINDOW;
+        return DefWindowProcW(hwnd, message, wParam, lParam);
     case WM_IME_STARTCOMPOSITION:
-        // AE5: track the composition (see imeIsComposing); the IME
-        // keeps the default candidate UI handling via DefWindowProc
-        // for the notify paints — we only record state here.
-        if (app) app->composing = true;
+        // AE5: track the composition (see imeIsComposing).
+        if (app) {
+            app->composing = true;
+            app->imeComposition.clear();
+            app->imeCompositionCaret = 0;
+            positionImeWindows(*app, hwnd);
+        }
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    case WM_IME_COMPOSITION:
+        // AI9: read the composition string and caret, redraw it inline,
+        // then let DefWindowProc deliver the committed result as WM_CHAR.
+        if (app) {
+            HIMC context = ImmGetContext(hwnd);
+            if (context != nullptr) {
+                if ((lParam & GCS_COMPSTR) != 0) {
+                    const LONG bytes = ImmGetCompositionStringW(
+                        context, GCS_COMPSTR, nullptr, 0);
+                    if (bytes > 0) {
+                        app->imeComposition.resize(
+                            static_cast<std::size_t>(bytes) / sizeof(wchar_t));
+                        ImmGetCompositionStringW(context, GCS_COMPSTR,
+                                                 app->imeComposition.data(), bytes);
+                    } else {
+                        app->imeComposition.clear();
+                    }
+                    const LONG caret = ImmGetCompositionStringW(
+                        context, GCS_CURSORPOS, nullptr, 0);
+                    app->imeCompositionCaret =
+                        caret > 0 ? static_cast<std::size_t>(caret) : 0;
+                }
+                if ((lParam & GCS_RESULTSTR) != 0) {
+                    // The committed text arrives through WM_CHAR
+                    // (DefWindowProc); only the inline display is done.
+                    app->imeComposition.clear();
+                    app->imeCompositionCaret = 0;
+                }
+                ImmReleaseContext(hwnd, context);
+            }
+            draw(*app);
+            positionImeWindows(*app, hwnd);
+        }
         return DefWindowProcW(hwnd, message, wParam, lParam);
     case WM_IME_ENDCOMPOSITION:
-        if (app) app->composing = false;
+        if (app) {
+            app->composing = false;
+            app->imeComposition.clear();
+            app->imeCompositionCaret = 0;
+            draw(*app);
+        }
         return DefWindowProcW(hwnd, message, wParam, lParam);
     case WM_SETCURSOR: {
         if (app && app->popup == reinterpret_cast<HWND>(wParam)) {
@@ -6386,11 +6510,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float yDip = static_cast<float>(pt.y) / scale;
             bool hand = false;
             if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
-                // AG8d: BOTH pills are the affordance - the inactive one
-                // switches mode, the active one returns focus to the query -
-                // so both take the hand.
+                // AG8d + AI11: BOTH pills are switch affordances while the
+                // query does not own focus; the active one is a plain no-op
+                // (no hand) when the query already has it.
                 const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
-                hand = pillMode >= 0;
+                hand = pillMode >= 0 &&
+                       ((pillMode == 0) != app->appsMode || GetFocus() != hwnd);
             }
             if (!hand && app->gfx != nullptr && app->gfx->painter) {
                 hand = app->gfx->painter->capAt(xDip, yDip) >= 0;
@@ -6513,8 +6638,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             // with a forgiving horizontal band) and captured for the drag.
             if (app->gfx != nullptr && app->gfx->painter) {
                 const render::ScrollThumbInfo thumb = app->gfx->painter->scrollThumb();
-                if (thumb.shown && xDip >= thumb.leftDip - 4.0f &&
-                    xDip <= thumb.leftDip + thumb.widthDip + 4.0f &&
+                if (thumb.shown && xDip >= thumb.leftDip - 6.0f &&
+                    xDip <= thumb.leftDip + thumb.widthDip + 6.0f &&
                     yDip >= thumb.topDip && yDip <= thumb.topDip + thumb.heightDip) {
                     app->scrollDragActive = true;
                     app->scrollDragStartYDip = yDip;
@@ -6533,10 +6658,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     return 0;
                 }
             }
-            // AG8d: the pills are the single mode-switch affordance -
-            // clicking the inactive pill switches (mirrors Tab), the
-            // active pill is an explicit no-op that returns focus to the
-            // query instead of silently doing nothing.
+            // AG8d + AI11: the pills are the single mode-switch affordance -
+            // clicking the inactive pill switches (mirrors Tab). The active
+            // pill only returns focus to the query; when the query already
+            // has focus that click is a no-op, so it neither takes the hand
+            // cursor (WM_SETCURSOR) nor runs here.
             if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
                 const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
                 if (pillMode >= 0) {
@@ -6545,7 +6671,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                         onContentChanged(*app);
                         notifyAccessibleEvent(*app, EVENT_OBJECT_NAMECHANGE, kRootChildSearch);
                         notifyAccessibleFocus(*app);
-                    } else {
+                    } else if (GetFocus() != hwnd) {
                         SetFocus(hwnd);
                     }
                     return 0;
@@ -6593,10 +6719,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 // Inspection stays on hover (AC8), so no bind-first hint or
                 // armed outline is needed: the click selects the row and runs
                 // the same action Enter would.
+                // AI5 hardening: the activation itself waits for the matching
+                // button-UP (same row, inside the drag threshold) - the press
+                // only selects. A press that becomes a scroll drag or ends on
+                // another row must not paste/open.
                 const int before = popup::slideVisibleRow(app->selected, app->scrollOffset);
                 const std::size_t beforeSelected = app->selected;
                 app->selected = app->scrollOffset + static_cast<std::size_t>(row);
                 app->hoveredRow = row;
+                app->clickDownRow = row;
+                app->clickDownPos = POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 // AF1: arm leave-tracking on the click path too (the
                 // hover-move and right-click paths already did) — a
                 // stationary-pointer click then exit must still fire
@@ -6608,15 +6740,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     track.hwndTrack = hwnd;
                     TrackMouseEvent(&track);
                 }
-                // Sync height before activating: the click cleared the
-                // hover state and can change cap labels (bar unwraps).
+                // Sync height: the click changed the hover state and can
+                // change cap labels (bar unwraps).
                 onContentChanged(*app);
                 if (app->selected != beforeSelected) notifyAccessibleSelection(*app);
                 if (before >= 0) {
                     beginSelectionSlide(*app, static_cast<std::size_t>(before),
                                         static_cast<std::size_t>(row));
                 }
-                activateSelected(*app, false, keyActionTargetIndex(*app));
             } else {
                 // AE4: a click in the query field places the caret at
                 // the point (painter metrics, surrogate-snapped) —
@@ -6668,6 +6799,24 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app && app->scrollDragActive) {
             app->scrollDragActive = false;
             ReleaseCapture();
+            return 0;
+        }
+        // AI5: a row click activates only on release over the same row and
+        // within the system drag threshold (the press selected). A drag that
+        // ends elsewhere is a scroll/selection gesture, not a paste.
+        if (app && app->clickDownRow >= 0) {
+            const int row =
+                rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            const int dx = GET_X_LPARAM(lParam) - app->clickDownPos.x;
+            const int dy = GET_Y_LPARAM(lParam) - app->clickDownPos.y;
+            const bool sameRow = row == app->clickDownRow;
+            const bool withinDrag =
+                std::abs(dx) <= GetSystemMetrics(SM_CXDRAG) &&
+                std::abs(dy) <= GetSystemMetrics(SM_CYDRAG);
+            app->clickDownRow = -1;
+            if (sameRow && withinDrag) {
+                activateSelected(*app, false, keyActionTargetIndex(*app));
+            }
         }
         return 0;
     case WM_CAPTURECHANGED:
@@ -6843,6 +6992,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     diagnostics::append(util::config::logPath(),
                                         "tray: app index refresh requested\n");
                     triggerIndexRebuild(*app, kRebuildSourceTray, true);
+                    // AI11: confirm the click was received - the rebuild is
+                    // silent otherwise (log only) and can take a while.
+                    tray::showInfo(L"App index",
+                                   L"Refreshing the app index\u2026");
                 }
                 break;
             case tray::Command::OpenConfigFolder:
@@ -7079,7 +7232,16 @@ bool create(AppState& app, unsigned dpi) {
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
         nullptr, nullptr, GetModuleHandleW(nullptr), &app);
     if (app.popup == nullptr) return false;
-    // AH16: one row tooltip for the popup (launch target on app rows).
+    // AH16/D4: one row tooltip for the popup (launch target on app rows).
+    // The v6 common-controls class must be initialized explicitly (the
+    // manifest now declares the v6 dependency) or TOOLTIPS_CLASSW falls
+    // back to a build where TTM_ADDTOOLW with the full TOOLINFO size fails.
+    {
+        INITCOMMONCONTROLSEX icc{};
+        icc.dwSize = sizeof(icc);
+        icc.dwICC = ICC_WIN95_CLASSES; // includes the tooltip class
+        InitCommonControlsEx(&icc);
+    }
     app.tooltip = CreateWindowExW(
         WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
         WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -7092,9 +7254,19 @@ bool create(AppState& app, unsigned dpi) {
         tool.hwnd = app.popup;
         tool.uId = reinterpret_cast<UINT_PTR>(app.popup);
         tool.lpszText = const_cast<LPWSTR>(L"");
-        SendMessageW(app.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
-        // Long launch targets wrap instead of running off the screen.
-        SendMessageW(app.tooltip, TTM_SETMAXTIPWIDTH, 0, 600);
+        const LRESULT added =
+            SendMessageW(app.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+        if (added == 0) {
+            // D4: a tooltip that cannot register is dead weight - say so in
+            // the log and drop it instead of silently claiming the feature.
+            diagnostics::append(util::config::logPath(),
+                                "row tooltip could not be registered\n");
+            DestroyWindow(app.tooltip);
+            app.tooltip = nullptr;
+        } else {
+            // Long launch targets wrap instead of running off the screen.
+            SendMessageW(app.tooltip, TTM_SETMAXTIPWIDTH, 0, 600);
+        }
     }
     if (!app.demoMode) ::AddClipboardFormatListener(app.popup);
 
@@ -7153,9 +7325,37 @@ void destroy(AppState& app) {
     app.visible = false;
 }
 
+// AI11: the shell surfaces that can be foreground when the popup opens from
+// the tray. Their class names are stable; matching is exact.
+bool isShellWindow(HWND hwnd) noexcept {
+    if (hwnd == nullptr) return false;
+    wchar_t cls[128]{};
+    if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) == 0) return false;
+    static constexpr const wchar_t* kShellClasses[] = {
+        L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"NotifyIconOverflowWindow",
+        L"TopLevelWindowForOverflowXamlIsland", L"Progman", L"WorkerW",
+        L"MultitaskingViewFrame", L"XamlExplorerHostIslandWindow"};
+    for (const wchar_t* name : kShellClasses) {
+        if (wcscmp(cls, name) == 0) return true;
+    }
+    return false;
+}
+
 void show(AppState& app) {
     if (app.popup == nullptr || app.visible) return;
-    app.previous = GetForegroundWindow();
+    // AI11: when the popup opens from the tray icon the foreground window
+    // is the taskbar (or its overflow), and "paste into the taskbar" is
+    // never what the user means. Remember the last non-shell foreground
+    // and use it as the paste target in that case.
+    const HWND foreground = GetForegroundWindow();
+    if (foreground != nullptr && !isShellWindow(foreground)) {
+        app.lastExternalForeground = foreground;
+    }
+    app.previous =
+        isShellWindow(foreground) && app.lastExternalForeground != nullptr &&
+                IsWindow(app.lastExternalForeground) != FALSE
+            ? app.lastExternalForeground
+            : foreground;
     stopCompactTimer(app);
     app.compactAnimation.reset();
     app::refreshResults(app);
@@ -7202,6 +7402,13 @@ void show(AppState& app) {
     if (!app.focused) {
         diagnostics::append(util::config::logPath(),
                             "tapir: popup shown without foreground focus\n");
+        // AI11: a visible but keyless popup would cover the screen while
+        // typing goes to the window behind it. Retract it; the hotkey
+        // press simply did not open (the next press retries the claim).
+        stopShowTimer(app);
+        app.showAnimation.snap();
+        ShowWindow(app.popup, SW_HIDE);
+        return;
     }
     draw(app);
     app.visible = true;
@@ -7252,8 +7459,15 @@ void hide(AppState& app) {
     // this call (only an Esc hide is a first intent that can be repeated).
     app.escRecallArmed = false;
     app.escRecallQuery.clear();
+    // AI10: each cold open shows the next first-run tip (when teaching is
+    // still active), so a user who only opens the popup still learns it.
+    if (app.firstRunHint) {
+        app.firstRunTip = (app.firstRunTip + 1) % popup::kFirstRunTipCount;
+    }
     // AH15: a hide ends any thumb drag (capture loss also lands here).
     app.scrollDragActive = false;
+    // AI5: a hide ends any half-finished row click press.
+    app.clickDownRow = -1;
     clearStatus(app);
     // AF4(a): hide resets the raise dedupe too (clearStatus already
     // did; belt-and-braces so a re-show + identical set always raises).
@@ -7266,6 +7480,8 @@ void hide(AppState& app) {
     app.text.clearUndo();
     app.moreFilter.clearUndo();
     app.composing = false; // AE5: a hide cancels any live composition
+    app.imeComposition.clear(); // AI9: and its inline display
+    app.imeCompositionCaret = 0;
     // AE1: hover does not survive hide/show. The pointer is gone while
     // hidden, and show()'s refreshResults can cache-hit with the query
     // and revision unchanged, skipping its own hover clears — a stale

@@ -50,35 +50,69 @@ struct Field {
     const wchar_t* label;
     int tab;
     Kind kind;
+    // AI11: one-line explanation shown above the footer for the focused or
+    // hovered field and exposed to AT (MSAA description/help, UIA HelpText).
+    std::wstring help;
 };
 
-constexpr Field kFields[] = {
-    {tapir::settings_keys::FieldId::GeneralVersion, L"Config version", 0, Kind::Int},
-    {tapir::settings_keys::FieldId::GeneralHotkey, L"Hotkey", 0, Kind::Hotkey},
-    {tapir::settings_keys::FieldId::GeneralAnimations, L"Animations", 0, Kind::Bool},
-    {tapir::settings_keys::FieldId::GeneralStartWithWindows, L"Start with Windows", 0, Kind::Bool},
-    {tapir::settings_keys::FieldId::ThemeBackdrop, L"Backdrop", 1, Kind::Cycle},
-    {tapir::settings_keys::FieldId::ThemeBackdropOpacity, L"Backdrop opacity", 1, Kind::Float},
-    {tapir::settings_keys::FieldId::ThemeFont, L"Font", 1, Kind::Text},
-    {tapir::settings_keys::FieldId::ThemeBackground, L"Background", 1, Kind::Color},
-    {tapir::settings_keys::FieldId::ThemeForeground, L"Foreground", 1, Kind::Color},
-    {tapir::settings_keys::FieldId::ThemeAccent, L"Accent", 1, Kind::Color},
-    {tapir::settings_keys::FieldId::ThemeMuted, L"Muted", 1, Kind::Color},
-    {tapir::settings_keys::FieldId::ThemeSurface, L"Surface", 1, Kind::Color},
-    {tapir::settings_keys::FieldId::ThemeSelection, L"Selection", 1, Kind::Color},
-    {tapir::settings_keys::FieldId::WindowMonitor, L"Monitor", 2, Kind::Cycle},
-    {tapir::settings_keys::FieldId::WindowPosition, L"Position", 2, Kind::Cycle},
-    {tapir::settings_keys::FieldId::WindowWidth, L"Width (DIP)", 2, Kind::Int},
-    {tapir::settings_keys::FieldId::WindowCompact, L"Compact mode", 2, Kind::Bool},
-    {tapir::settings_keys::FieldId::WindowMaxVisibleRows, L"Max visible rows", 2, Kind::Int},
-    {tapir::settings_keys::FieldId::WindowDetailsPane, L"Details pane", 2, Kind::Bool},
-    {tapir::settings_keys::FieldId::HistoryMaxEntries, L"Max entries", 3, Kind::Int},
-    {tapir::settings_keys::FieldId::HistoryMaxEntryBytes, L"Max entry bytes", 3, Kind::Int},
-    {tapir::settings_keys::FieldId::HistoryIgnoreProcesses, L"Ignored processes", 3, Kind::List},
-    {tapir::settings_keys::FieldId::IndexSources, L"Index sources", 4, Kind::List},
-    {tapir::settings_keys::FieldId::PrivacyEncryptHistory, L"Encrypt history", 4, Kind::Bool},
-    {tapir::settings_keys::FieldId::ThemePreset, L"Theme", 1, Kind::Cycle},
-    {tapir::settings_keys::FieldId::ThemeMode, L"Theme mode", 1, Kind::Cycle},
+// The product name is owned by constants.h; never type it into prose.
+std::wstring withAppName(const wchar_t* before, const wchar_t* after) {
+    return std::wstring(before) + std::wstring(kAppName) + after;
+}
+
+const Field kFields[] = {
+    {tapir::settings_keys::FieldId::GeneralVersion, L"Config version", 0, Kind::Int,
+     withAppName(L"Config version - the schema version ", L" writes to config.toml.")},
+    {tapir::settings_keys::FieldId::GeneralHotkey, L"Hotkey", 0, Kind::Hotkey,
+     L"Hotkey - the global shortcut that shows the popup (Ctrl, Alt, Shift or Win plus one key)."},
+    {tapir::settings_keys::FieldId::GeneralAnimations, L"Animations", 0, Kind::Bool,
+     L"Animations - motion for show, hide and list changes; also follows the Windows setting."},
+    {tapir::settings_keys::FieldId::GeneralStartWithWindows, L"Start with Windows", 0, Kind::Bool,
+     withAppName(L"Start with Windows - launch ", L" at sign-in through an HKCU Run entry (opt in).")},
+    {tapir::settings_keys::FieldId::ThemeBackdrop, L"Backdrop", 1, Kind::Cycle,
+     L"Backdrop - the system material behind the popup: acrylic, mica or none."},
+    {tapir::settings_keys::FieldId::ThemeBackdropOpacity, L"Backdrop opacity", 1, Kind::Float,
+     L"Backdrop opacity - tint strength over the backdrop; values below 0.75 are floored for legibility."},
+    {tapir::settings_keys::FieldId::ThemeFont, L"Font", 1, Kind::Text,
+     L"Font - the UI font family; falls back to Segoe UI when unavailable."},
+    {tapir::settings_keys::FieldId::ThemeBackground, L"Background", 1, Kind::Color,
+     L"Background - the popup's base color (tinted over the backdrop)."},
+    {tapir::settings_keys::FieldId::ThemeForeground, L"Foreground", 1, Kind::Color,
+     L"Foreground - primary text color; auto-corrected to keep 4.6:1 contrast."},
+    {tapir::settings_keys::FieldId::ThemeAccent, L"Accent", 1, Kind::Color,
+     L"Accent - matches, selection pill, caret and active chrome."},
+    {tapir::settings_keys::FieldId::ThemeMuted, L"Muted", 1, Kind::Color,
+     L"Muted - secondary text: placeholders, subtitles, timestamps."},
+    {tapir::settings_keys::FieldId::ThemeSurface, L"Surface", 1, Kind::Color,
+     L"Surface - cards and tiles behind the list (menu card, icon tiles)."},
+    {tapir::settings_keys::FieldId::ThemeSelection, L"Selection", 1, Kind::Color,
+     L"Selection - the selected-row fill and the active mode pill."},
+    {tapir::settings_keys::FieldId::WindowMonitor, L"Monitor", 2, Kind::Cycle,
+     L"Monitor - where the popup opens: cursor monitor, active window's, primary or an index."},
+    {tapir::settings_keys::FieldId::WindowPosition, L"Position", 2, Kind::Cycle,
+     L"Position - upper-center keeps the search row anchored in the top third; center centers the popup."},
+    {tapir::settings_keys::FieldId::WindowWidth, L"Width (DIP)", 2, Kind::Int,
+     L"Width - the result LIST width in DIPs; the details pane adds its own width."},
+    {tapir::settings_keys::FieldId::WindowCompact, L"Compact mode", 2, Kind::Bool,
+     L"Compact mode - an empty query shows only the search row, like Spotlight."},
+    {tapir::settings_keys::FieldId::WindowMaxVisibleRows, L"Max visible rows", 2, Kind::Int,
+     L"Max visible rows - how many result rows show before the list scrolls."},
+    {tapir::settings_keys::FieldId::WindowDetailsPane, L"Details pane", 2, Kind::Bool,
+     L"Details pane - open the clipboard preview pane at startup (toggle at runtime with Ctrl+D)."},
+    {tapir::settings_keys::FieldId::HistoryMaxEntries, L"Max entries", 3, Kind::Int,
+     L"Max entries - clipboard items kept; pinned items are exempt from the cap."},
+    {tapir::settings_keys::FieldId::HistoryMaxEntryBytes, L"Max entry bytes", 3, Kind::Int,
+     L"Max entry bytes - the largest single clipboard entry saved (UTF-16 bytes)."},
+    {tapir::settings_keys::FieldId::HistoryIgnoreProcesses, L"Ignored processes", 3, Kind::List,
+     L"Ignored processes - process names whose clipboard copies are never captured."},
+    {tapir::settings_keys::FieldId::IndexSources, L"Index sources", 4, Kind::List,
+     L"Index sources - where the app list comes from (shell apps folder, Start Menu)."},
+    {tapir::settings_keys::FieldId::PrivacyEncryptHistory, L"Encrypt history", 4, Kind::Bool,
+     L"Encrypt history - protect history.dat with Windows DPAPI (recommended)."},
+    {tapir::settings_keys::FieldId::ThemePreset, L"Theme", 1, Kind::Cycle,
+     L"Theme - a builtin color preset; individual colors below can still override it."},
+    {tapir::settings_keys::FieldId::ThemeMode, L"Theme mode", 1, Kind::Cycle,
+     L"Theme mode - dark or light system colors (high contrast overrides both)."},
 };
 constexpr int kFieldCount = static_cast<int>(std::size(kFields));
 static_assert(std::size(kFields) == tapir::settings_keys::kKeyCount);
@@ -145,6 +179,8 @@ const wchar_t* class_name() noexcept { return L"tapir-settings-window"; }
 // AH1: accessibility hooks (defined with the MSAA client object below).
 void notifySettingsFocus(const State& state);
 LRESULT settingsAccessibleObject(WPARAM wParam);
+// AI2: native UIA fragment root for the UiaRootObjectId probe.
+LRESULT settingsRawObject(HWND hwnd, WPARAM wParam, LPARAM lParam);
 
 std::wstring trim(std::wstring_view text) {
     std::size_t begin = 0;
@@ -648,6 +684,18 @@ void draw(State& state) {
                  hovered ? backgroundBrush.Get() : textBrush.Get());
     }
 
+    // AI11: explain a technical field label while it is hovered or focused.
+    const int helpField =
+        (state.hover >= 0 && state.hover < kFieldCount)
+            ? state.hover
+            : ((state.focus >= 0 && state.focus < kFieldCount) ? state.focus : -1);
+    if (helpField >= 0 && !kFields[helpField].help.empty()) {
+        drawText(state.target.Get(), state.smallFormat.Get(), kFields[helpField].help,
+                 D2D1::RectF(lay.contentX, lay.footerY - 18.0f, lay.width - 24.0f,
+                             lay.footerY - 2.0f),
+                 mutedBrush.Get());
+    }
+
     const D2D1_RECT_F footerStatus = D2D1::RectF(
         lay.contentX, lay.footerY + 4.0f, lay.width - 196.0f, lay.height - 6.0f);
     if (state.error.empty()) {
@@ -1132,7 +1180,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_GETOBJECT:
         // AH1: expose the custom-drawn controls as an MSAA client object
         // (UIA reaches it through the MSAA proxy). Same OBJID_CLIENT
-        // contract the popup answers.
+        // contract the popup answers. AI2: UIA's UiaRootObjectId probe gets
+        // the native fragment root instead, so the UIA tree has real
+        // children rather than an empty proxy walk.
+        if (static_cast<LONG>(lParam) == UiaRootObjectId) {
+            return settingsRawObject(hwnd, wParam, lParam);
+        }
         if (static_cast<LONG>(lParam) == OBJID_CLIENT) {
             return settingsAccessibleObject(wParam);
         }
@@ -1356,6 +1409,9 @@ enum class SettingsAction {
 struct SettingsItem {
     std::wstring name;
     std::wstring value;
+    // AI11: one-line explanation of a technical field label (AT description
+    // and the hint line above the footer).
+    std::wstring help;
     long role = ROLE_SYSTEM_STATICTEXT;
     long state = 0;
     SettingsAction action = SettingsAction::None;
@@ -1418,6 +1474,7 @@ std::vector<SettingsItem> settingsItems(State& state) {
         {
             SettingsItem item;
             item.name = kFields[i].label;
+            item.help = kFields[i].help;
             item.role = ROLE_SYSTEM_STATICTEXT;
             if (laid) {
                 item.rect = D2D1::RectF(lay.labelX, rect.top, lay.controlX - 10.0f,
@@ -1429,6 +1486,7 @@ std::vector<SettingsItem> settingsItems(State& state) {
         {
             SettingsItem item;
             item.name = kFields[i].label;
+            item.help = kFields[i].help;
             item.field = i;
             item.focusable = true;
             if (laid) {
@@ -1655,9 +1713,21 @@ HRESULT setSettingsBstrV(VARIANT* out, std::wstring_view text) {
     return S_OK;
 }
 
+// AI2: native UIA fragment tree. The MSAA object below stays the legacy
+// view; UIA clients get real fragments (root + one per settings item) so a
+// Narrator descendant walk is not empty. Defined after SettingsAccessible.
+class SettingsRootProvider;
+// Defined with the root provider after SettingsAccessible; declared here
+// because the child provider's get_FragmentRoot reads it.
+extern Microsoft::WRL::ComPtr<IRawElementProviderFragmentRoot> g_settingsRoot;
+IRawElementProviderFragment* settingsRootFragment() noexcept;
+IRawElementProviderFragment* settingsChildFragment(long childId) noexcept;
+long settingsChildCount() noexcept;
+
 class SettingsChildProvider final : public IAccessible,
                                     public IAccessibleEx,
                                     public IRawElementProviderSimple,
+                                    public IRawElementProviderFragment,
                                     public IInvokeProvider,
                                     public IValueProvider,
                                     public Microsoft::WRL::FtmBase {
@@ -1676,6 +1746,8 @@ public:
             *ppvObject = static_cast<IAccessibleEx*>(this);
         } else if (IsEqualIID(riid, IID_IRawElementProviderSimple)) {
             *ppvObject = static_cast<IRawElementProviderSimple*>(this);
+        } else if (IsEqualIID(riid, IID_IRawElementProviderFragment)) {
+            *ppvObject = static_cast<IRawElementProviderFragment*>(this);
         } else if (IsEqualIID(riid, IID_IInvokeProvider)) {
             *ppvObject = static_cast<IInvokeProvider*>(this);
         } else if (IsEqualIID(riid, IID_IValueProvider)) {
@@ -1906,6 +1978,10 @@ public:
             return S_OK;
         case UIA_ValueValuePropertyId:
             return setSettingsBstrV(pRetVal, item.value);
+        case UIA_HelpTextPropertyId:
+        case UIA_FullDescriptionPropertyId:
+            if (item.help.empty()) return S_OK;
+            return setSettingsBstrV(pRetVal, item.help);
         case UIA_IsKeyboardFocusablePropertyId:
             pRetVal->vt = VT_BOOL;
             pRetVal->boolVal = item.focusable ? VARIANT_TRUE : VARIANT_FALSE;
@@ -1941,6 +2017,79 @@ public:
         IRawElementProviderSimple** pRetVal) override {
         if (pRetVal == nullptr) return E_INVALIDARG;
         *pRetVal = nullptr;
+        return S_OK;
+    }
+
+    // IRawElementProviderFragment (AI2) --------------------------------------
+    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction,
+                                      IRawElementProviderFragment** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        IRawElementProviderFragment* result = nullptr;
+        switch (direction) {
+        case NavigateDirection_Parent:
+            result = settingsRootFragment();
+            break;
+        case NavigateDirection_NextSibling:
+            result = settingsChildFragment(childId_ + 1);
+            break;
+        case NavigateDirection_PreviousSibling:
+            if (childId_ > 1) result = settingsChildFragment(childId_ - 1);
+            break;
+        default:
+            break; // a simple child has no children
+        }
+        if (result != nullptr) *pRetVal = result;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        pRetVal->left = 0;
+        pRetVal->top = 0;
+        pRetVal->width = 0;
+        pRetVal->height = 0;
+        if (!g_state.has_value() || g_state->hwnd == nullptr) return S_OK;
+        const std::vector<SettingsItem> items = settingsItems(*g_state);
+        if (childId_ < 1 || static_cast<std::size_t>(childId_) > items.size()) return S_OK;
+        const SettingsItem& item = items[static_cast<std::size_t>(childId_ - 1)];
+        if (!item.hasRect) return S_OK;
+        const float scale = static_cast<float>(g_state->dpi) / 96.0f;
+        POINT origin{0, 0};
+        ClientToScreen(g_state->hwnd, &origin);
+        pRetVal->left = origin.x + static_cast<double>(std::lround(item.rect.left * scale));
+        pRetVal->top = origin.y + static_cast<double>(std::lround(item.rect.top * scale));
+        pRetVal->width = static_cast<double>(
+            std::lround((item.rect.right - item.rect.left) * scale));
+        pRetVal->height = static_cast<double>(
+            std::lround((item.rect.bottom - item.rect.top) * scale));
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetFocus() override {
+        if (!g_state.has_value()) return S_OK;
+        if (g_state->hwnd != nullptr) ::SetFocus(g_state->hwnd);
+        // Same focus move as the MSAA accSelect path, so AT activation and
+        // a mouse click land on the same field.
+        const SettingsItem item = currentItem();
+        if (item.action == SettingsAction::SelectTab) {
+            g_state->tab = item.tab;
+            setFocus(*g_state, kFocusTabs);
+        } else if (item.field >= 0) {
+            setFocus(*g_state, item.field);
+        }
+        InvalidateRect(g_state->hwnd, nullptr, FALSE);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_FragmentRoot(
+        IRawElementProviderFragmentRoot** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (!g_settingsRoot) return S_OK;
+        g_settingsRoot.CopyTo(pRetVal);
         return S_OK;
     }
 
@@ -2132,8 +2281,10 @@ public:
                                                   BSTR* pszDescription) override {
         if (pszDescription == nullptr) return E_INVALIDARG;
         *pszDescription = nullptr;
-        if (itemFor(varChild) == nullptr) return E_INVALIDARG;
-        return S_FALSE;
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        if (item->help.empty()) return S_FALSE;
+        return setSettingsBstr(pszDescription, item->help);
     }
 
     HRESULT STDMETHODCALLTYPE get_accRole(VARIANT varChild, VARIANT* pvarRole) override {
@@ -2169,7 +2320,10 @@ public:
     HRESULT STDMETHODCALLTYPE get_accHelp(VARIANT varChild, BSTR* pszHelp) override {
         if (pszHelp == nullptr) return E_INVALIDARG;
         *pszHelp = nullptr;
-        return itemFor(varChild) != nullptr ? S_FALSE : E_INVALIDARG;
+        SettingsItem* item = itemFor(varChild);
+        if (item == nullptr) return E_INVALIDARG;
+        if (item->help.empty()) return S_FALSE;
+        return setSettingsBstr(pszHelp, item->help);
     }
 
     HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR* pszHelpFile, VARIANT varChild,
@@ -2436,6 +2590,264 @@ private:
 };
 
 Microsoft::WRL::ComPtr<IAccessible> g_settingsAccessible;
+
+// AI2: the native UIA fragment root for the Settings HWND. Kept alongside the
+// MSAA object (legacy clients) and re-created when the Settings HWND is.
+class SettingsRootProvider final : public IRawElementProviderSimple,
+                                   public IRawElementProviderFragment,
+                                   public IRawElementProviderFragmentRoot,
+                                   public Microsoft::WRL::FtmBase {
+public:
+    explicit SettingsRootProvider(HWND hwnd) : hwnd_(hwnd) {}
+
+    // IUnknown --------------------------------------------------------------
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+        if (ppvObject == nullptr) return E_POINTER;
+        *ppvObject = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_IRawElementProviderSimple)) {
+            *ppvObject = static_cast<IRawElementProviderSimple*>(this);
+        } else if (IsEqualIID(riid, IID_IRawElementProviderFragment)) {
+            *ppvObject = static_cast<IRawElementProviderFragment*>(this);
+        } else if (IsEqualIID(riid, IID_IRawElementProviderFragmentRoot)) {
+            *ppvObject = static_cast<IRawElementProviderFragmentRoot*>(this);
+        } else if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
+            void* pv = nullptr;
+            if (FtmBase::CanCastTo(riid, &pv)) {
+                *ppvObject = pv;
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
+        } else {
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(std::atomic_fetch_add(&refCount_, 1) + 1);
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG refs = static_cast<ULONG>(std::atomic_fetch_sub(&refCount_, 1) - 1);
+        if (refs == 0) {
+            delete this;
+            return 0;
+        }
+        return refs;
+    }
+
+    // IRawElementProviderSimple ----------------------------------------------
+    HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = ProviderOptions_ServerSideProvider;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID,
+                                                IUnknown** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId,
+                                              VARIANT* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        VariantInit(pRetVal);
+        switch (propertyId) {
+        case UIA_NamePropertyId:
+            return setSettingsBstrV(pRetVal, L"tapir Settings");
+        case UIA_ControlTypePropertyId:
+            pRetVal->vt = VT_I4;
+            pRetVal->lVal = UIA_PaneControlTypeId;
+            return S_OK;
+        case UIA_IsControlElementPropertyId:
+        case UIA_IsContentElementPropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = VARIANT_TRUE;
+            return S_OK;
+        case UIA_IsKeyboardFocusablePropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = VARIANT_FALSE;
+            return S_OK;
+        case UIA_ClassNamePropertyId:
+            return setSettingsBstrV(pRetVal, class_name());
+        case UIA_FrameworkIdPropertyId:
+            return setSettingsBstrV(pRetVal, L"tapir");
+        case UIA_NativeWindowHandlePropertyId:
+            pRetVal->vt = VT_I4;
+            pRetVal->lVal = static_cast<long>(reinterpret_cast<LONG_PTR>(hwnd_));
+            return S_OK;
+        default:
+            return S_OK;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(
+        IRawElementProviderSimple** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        if (hwnd_ == nullptr || IsWindow(hwnd_) == FALSE) {
+            *pRetVal = nullptr;
+            return S_OK;
+        }
+        return UiaHostProviderFromHwnd(hwnd_, pRetVal);
+    }
+
+    // IRawElementProviderFragment --------------------------------------------
+    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction,
+                                      IRawElementProviderFragment** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (direction == NavigateDirection_FirstChild) {
+            *pRetVal = settingsChildFragment(1);
+        } else if (direction == NavigateDirection_LastChild) {
+            *pRetVal = settingsChildFragment(settingsChildCount());
+        }
+        // The root has no parent and no siblings.
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        pRetVal->left = 0;
+        pRetVal->top = 0;
+        pRetVal->width = 0;
+        pRetVal->height = 0;
+        if (hwnd_ == nullptr || IsWindow(hwnd_) == FALSE) return S_OK;
+        RECT rect{};
+        if (!GetClientRect(hwnd_, &rect)) return S_OK;
+        POINT origin{0, 0};
+        ClientToScreen(hwnd_, &origin);
+        pRetVal->left = origin.x;
+        pRetVal->top = origin.y;
+        pRetVal->width = rect.right - rect.left;
+        pRetVal->height = rect.bottom - rect.top;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetFocus() override {
+        if (hwnd_ != nullptr) ::SetFocus(hwnd_);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_FragmentRoot(
+        IRawElementProviderFragmentRoot** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = static_cast<IRawElementProviderFragmentRoot*>(this);
+        AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        LONG values[2] = {UiaAppendRuntimeId,
+                          static_cast<LONG>(reinterpret_cast<LONG_PTR>(hwnd_))};
+        SAFEARRAY* arr = SafeArrayCreateVector(VT_I4, 0, 2);
+        if (arr == nullptr) return E_OUTOFMEMORY;
+        LONG i0 = 0, i1 = 1;
+        if (SafeArrayPutElement(arr, &i0, &values[0]) != S_OK ||
+            SafeArrayPutElement(arr, &i1, &values[1]) != S_OK) {
+            SafeArrayDestroy(arr);
+            return E_FAIL;
+        }
+        *pRetVal = arr;
+        return S_OK;
+    }
+
+    // IRawElementProviderFragmentRoot ----------------------------------------
+    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(
+        double xPoint, double yPoint, IRawElementProviderFragment** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (g_state.has_value() && g_state->hwnd != nullptr) {
+            POINT point{static_cast<LONG>(std::lround(xPoint)),
+                        static_cast<LONG>(std::lround(yPoint))};
+            if (ScreenToClient(g_state->hwnd, &point)) {
+                const float scale = static_cast<float>(g_state->dpi) / 96.0f;
+                const float xDip = static_cast<float>(point.x) / scale;
+                const float yDip = static_cast<float>(point.y) / scale;
+                const std::vector<SettingsItem> items = settingsItems(*g_state);
+                for (std::size_t i = 0; i < items.size(); ++i) {
+                    const SettingsItem& item = items[i];
+                    if (!item.hasRect) continue;
+                    if (xDip >= item.rect.left && xDip <= item.rect.right &&
+                        yDip >= item.rect.top && yDip <= item.rect.bottom) {
+                        *pRetVal = settingsChildFragment(static_cast<long>(i + 1));
+                        return S_OK;
+                    }
+                }
+            }
+        }
+        // No child under the point: the root is the element.
+        QueryInterface(IID_IRawElementProviderFragment,
+                       reinterpret_cast<void**>(pRetVal));
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** pRetVal) override {
+        if (pRetVal == nullptr) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (g_state.has_value()) {
+            const long id = focusedSettingsChildId(*g_state);
+            if (id > 0) {
+                *pRetVal = settingsChildFragment(id);
+            }
+        }
+        if (*pRetVal == nullptr) {
+            QueryInterface(IID_IRawElementProviderFragment,
+                           reinterpret_cast<void**>(pRetVal));
+        }
+        return S_OK;
+    }
+
+private:
+    HWND hwnd_;
+    std::atomic<ULONG> refCount_{1};
+};
+
+Microsoft::WRL::ComPtr<IRawElementProviderFragmentRoot> g_settingsRoot;
+HWND g_settingsRootHwnd = nullptr;
+long settingsChildCount() noexcept {
+    if (!g_state.has_value()) return 0;
+    return static_cast<long>(settingsItems(*g_state).size());
+}
+
+IRawElementProviderFragment* settingsRootFragment() noexcept {
+    if (!g_settingsRoot) return nullptr;
+    IRawElementProviderFragment* fragment = nullptr;
+    g_settingsRoot->QueryInterface(IID_IRawElementProviderFragment,
+                                   reinterpret_cast<void**>(&fragment));
+    return fragment; // already referenced by QueryInterface
+}
+
+IRawElementProviderFragment* settingsChildFragment(long childId) noexcept {
+    if (!g_state.has_value() || childId < 1 || childId > settingsChildCount()) {
+        return nullptr;
+    }
+    auto* child = new (std::nothrow)
+        SettingsChildProvider(childId, g_settingsAccessible.Get());
+    if (child == nullptr) return nullptr;
+    return static_cast<IRawElementProviderFragment*>(child);
+}
+
+// UIA's WM_GETOBJECT with UiaRootObjectId asks for the raw provider directly.
+LRESULT settingsRawObject(HWND hwnd, WPARAM wParam, LPARAM lParam) {
+    if (!g_settingsRoot || g_settingsRootHwnd != hwnd) {
+        g_settingsRoot.Reset();
+        g_settingsRoot.Attach(new (std::nothrow) SettingsRootProvider(hwnd));
+        g_settingsRootHwnd = hwnd;
+    }
+    if (!g_settingsRoot) return 0;
+    IRawElementProviderSimple* raw = nullptr;
+    if (FAILED(g_settingsRoot->QueryInterface(
+            IID_IRawElementProviderSimple, reinterpret_cast<void**>(&raw))) ||
+        raw == nullptr) {
+        return 0;
+    }
+    Microsoft::WRL::ComPtr<IRawElementProviderSimple> simple;
+    simple.Attach(raw);
+    return UiaReturnRawElementProvider(hwnd, wParam, lParam, simple.Get());
+}
+
 
 LRESULT settingsAccessibleObject(WPARAM wParam) {
     if (!g_settingsAccessible) {

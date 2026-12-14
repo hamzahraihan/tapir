@@ -325,7 +325,7 @@ TEST_CASE("no selection withholds row-dependent actions but keeps context action
 TEST_CASE("AB1 help items list the core chords and modes") {
     const auto items = tapir::popup::helpItems();
     // AG8e: 16 explanations grouped under 5 captions.
-    REQUIRE_EQ(items.size(), 21U);
+    REQUIRE_EQ(items.size(), 22U);
     CHECK(items[0].action == MoreAction::HelpHeader);
     CHECK_EQ(items[0].label, L"Modes");
     CHECK_EQ(items[1].label, L"Tab — switch Apps / Clipboard");
@@ -334,35 +334,36 @@ TEST_CASE("AB1 help items list the core chords and modes") {
     CHECK_EQ(items[3].label, L"Enter — open / paste selected");
     CHECK_EQ(items[4].label, L"Shift+Enter — copy only (Clipboard)");
     CHECK_EQ(items[5].label, L"Ctrl+K — actions menu");
-    CHECK_EQ(items[6].label, L"Esc — close menu / clear / hide");
+    CHECK_EQ(items[6].label, L"F1 — this help list");
+    CHECK_EQ(items[7].label, L"Esc — close menu / dismiss / clear / hide");
     // AC10: the previously omitted chords/mouse paths, one line each.
-    CHECK_EQ(items[7].label, L"PageUp/PageDown — move by page");
-    CHECK_EQ(items[8].label, L"Ctrl+PageUp/PageDown — scroll details pane");
-    CHECK_EQ(items[9].label, L"Ctrl+Shift+Delete — delete all unpinned");
-    CHECK_EQ(items[10].label, L"Right — accept ghost completion");
-    CHECK(items[11].action == MoreAction::HelpHeader);
-    CHECK_EQ(items[11].label, L"Editing");
-    CHECK_EQ(items[12].label, L"Del — delete entry or forward-delete text");
-    CHECK_EQ(items[13].label, L"Ctrl+Z — undo text / deletion");
-    CHECK_EQ(items[14].label, L"Ctrl+D (clipboard) — toggle details pane");
+    CHECK_EQ(items[8].label, L"PageUp/PageDown — move by page");
+    CHECK_EQ(items[9].label, L"Ctrl+PageUp/PageDown — scroll details pane");
+    CHECK_EQ(items[10].label, L"Ctrl+Shift+Delete — delete all unpinned");
+    CHECK_EQ(items[11].label, L"Right — accept ghost completion");
+    CHECK(items[12].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[12].label, L"Editing");
+    CHECK_EQ(items[13].label, L"Del — delete entry or forward-delete text");
+    CHECK_EQ(items[14].label, L"Ctrl+Z — undo text / deletion");
+    CHECK_EQ(items[15].label, L"Ctrl+D (clipboard) — toggle details pane");
     // AD11: caret-end Delete, qualified Ctrl+D (above), two-press Enter.
-    CHECK_EQ(items[15].label, L"Del at end — nothing after the cursor");
-    CHECK(items[16].action == MoreAction::HelpHeader);
-    CHECK_EQ(items[16].label, L"Mouse");
-    CHECK_EQ(items[17].label, L"Right-click row — actions menu");
-    CHECK_EQ(items[18].label, L"Click a cap — run its action");
-    CHECK(items[19].action == MoreAction::HelpHeader);
-    CHECK_EQ(items[19].label, L"Offscreen");
-    CHECK_EQ(items[20].label, L"Enter offscreen — scrolls first, press again");
+    CHECK_EQ(items[16].label, L"Del at end — nothing after the cursor");
+    CHECK(items[17].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[17].label, L"Mouse");
+    CHECK_EQ(items[18].label, L"Right-click row — actions menu");
+    CHECK_EQ(items[19].label, L"Click a cap — run its action");
+    CHECK(items[20].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[20].label, L"Offscreen");
+    CHECK_EQ(items[21].label, L"Enter offscreen — scrolls first, press again");
     std::size_t explanations = 0;
     for (const auto& item : items) {
         if (item.action == MoreAction::HelpHeader) continue;
         CHECK(item.action == MoreAction::HelpText);
         ++explanations;
     }
-    CHECK_EQ(explanations, 16U);
+    CHECK_EQ(explanations, 17U);
     MoreItem out[24]{};
-    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 21U);
+    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 22U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"tab", out), 1U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"ctrl+z", out), 1U);
     // AD11: "page" also subsequence-matches "press again" in the new entry.
@@ -1037,6 +1038,34 @@ TEST_CASE("AH8 the Esc ladder never destroys the query on the first press") {
     CHECK(escAction(false, false, true) == EscAction::ClearRecalledQuery);
     // Otherwise Esc hides; the query text is retained.
     CHECK(escAction(false, false, false) == EscAction::Hide);
+}
+
+TEST_CASE("AI10 the first-run tip cycle wraps and is stable") {
+    using tapir::popup::firstRunTip;
+    using tapir::popup::kFirstRunTipCount;
+    // One distinct tip per step, wrapping in both directions.
+    CHECK_EQ(firstRunTip(0), L"Search apps... \u00B7 Tab: clipboard");
+    CHECK_EQ(firstRunTip(1), L"Type to search \u00B7 Enter: open");
+    CHECK_EQ(firstRunTip(2), L"Ctrl+K: actions \u00B7 F1: help");
+    CHECK_EQ(firstRunTip(3), firstRunTip(0));
+    CHECK_EQ(firstRunTip(kFirstRunTipCount), firstRunTip(0));
+    CHECK_EQ(firstRunTip(-1), firstRunTip(kFirstRunTipCount - 1));
+}
+
+TEST_CASE("AI6 the Esc cap names the action the press will take") {
+    using tapir::popup::escCapLabel;
+    using tapir::popup::escRecallActive;
+    // Same ladder, same truth table as escAction.
+    CHECK_EQ(escCapLabel(true, true, true), L" Close menu");
+    CHECK_EQ(escCapLabel(false, true, false), L" Dismiss");
+    CHECK_EQ(escCapLabel(false, false, true), L" Clear query");
+    CHECK_EQ(escCapLabel(false, false, false), L" Hide");
+    // The recall predicate is shared by the ladder and the cap: a stale or
+    // empty recall never clears.
+    CHECK(escRecallActive(true, L"vsc", L"vsc"));
+    CHECK_FALSE(escRecallActive(false, L"vsc", L"vsc"));
+    CHECK_FALSE(escRecallActive(true, L"", L""));
+    CHECK_FALSE(escRecallActive(true, L"vsc", L"code"));
 }
 
 TEST_CASE("selection offscreen only when the window scrolled past it") {
@@ -2064,11 +2093,14 @@ TEST_CASE("AE3 rows fitting the work area clamp the list like the menu viewport"
 TEST_CASE("AF1 acting-on-hovered is true only for a hovered non-selected row") {
     using tapir::popup::actingOnHoveredRow;
     // Hovered visible row != keyboard selection (menu closed): acting.
-    CHECK(actingOnHoveredRow(2, 0, 0, false));
-    CHECK(actingOnHoveredRow(1, 10, 0, false)); // scrolled window
-    CHECK_FALSE(actingOnHoveredRow(0, 0, 0, false)); // hover == selection
-    CHECK_FALSE(actingOnHoveredRow(-1, 0, 3, false)); // no hover
-    CHECK_FALSE(actingOnHoveredRow(2, 0, 0, true)); // menu open: no bind
+    CHECK(actingOnHoveredRow(2, 0, 0, false, 8));
+    CHECK(actingOnHoveredRow(1, 10, 0, false, 8)); // scrolled window
+    CHECK_FALSE(actingOnHoveredRow(0, 0, 0, false, 8)); // hover == selection
+    CHECK_FALSE(actingOnHoveredRow(-1, 0, 3, false, 8)); // no hover
+    CHECK_FALSE(actingOnHoveredRow(2, 0, 0, true, 8)); // menu open: no bind
+    // D3: a stale hover outside the visible window no longer claims the
+    // caps act on it (same revalidation as capTargetIndex).
+    CHECK_FALSE(actingOnHoveredRow(9, 0, 0, false, 8));
 }
 
 TEST_CASE("AF2 delete cap is dimmed exactly where forward delete no-ops") {

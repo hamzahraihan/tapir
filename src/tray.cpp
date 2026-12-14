@@ -157,8 +157,8 @@ void setAnimationsChecked(bool checked) {
     }
 }
 
-bool showFirstRunHint(std::wstring_view hotkey) {
-    if (g_owner == nullptr || hotkey.empty()) return false;
+bool showInfo(std::wstring_view title, std::wstring_view body) {
+    if (g_owner == nullptr || body.empty()) return false;
 
     NOTIFYICONDATAW data{};
     data.cbSize = static_cast<DWORD>(sizeof(data));
@@ -166,19 +166,25 @@ bool showFirstRunHint(std::wstring_view hotkey) {
     data.uID = kTrayIconId;
     data.uFlags = NIF_INFO;
     data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-    data.uTimeout = 10000;
-    wcscpy_s(data.szInfoTitle, std::wstring(kAppName).c_str());
+    data.uTimeout = 5000;
+    wcscpy_s(data.szInfoTitle, std::wstring(title).c_str());
+    const size_t maxBody = (sizeof(data.szInfo) / sizeof(data.szInfo[0])) - 1;
+    std::wstring text(body);
+    if (text.size() > maxBody) text.resize(maxBody);
+    wcscpy_s(data.szInfo, text.c_str());
+
+    return Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
+}
+
+bool showFirstRunHint(std::wstring_view hotkey) {
+    if (g_owner == nullptr || hotkey.empty()) return false;
 
     std::wstring body = L"Press ";
     body += hotkey;
     body += L" to open ";
     body += kAppName;
     body += L'.';
-    const size_t maxBody = (sizeof(data.szInfo) / sizeof(data.szInfo[0])) - 1;
-    if (body.size() > maxBody) body.resize(maxBody);
-    wcscpy_s(data.szInfo, body.c_str());
-
-    return Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
+    return showInfo(kAppName, body);
 }
 
 } // namespace tapir::tray

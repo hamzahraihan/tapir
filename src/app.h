@@ -33,7 +33,7 @@ struct Entry;
 
 inline constexpr std::size_t kMaxResults = 256;
 // AB1/AC10/AD11: covers the clipboard list + Help (7) and the grouped
-// help list (AG8e: 16 explanations + 5 captions = 21; the original 8
+// help list (AG8e: 17 explanations + 5 captions = 22; the original 8
 // chords plus paging, pane scroll, clear-all, ghost accept, right-click
 // menu, clickable caps, caret-end Delete and two-press offscreen Enter).
 // AD10's menu viewport makes every row reachable.
@@ -54,6 +54,10 @@ struct AppState {
     // failed (the feature is then simply absent).
     HWND tooltip = nullptr;
     HWND previous = nullptr;
+    // AI11: last foreground window that was not the shell/taskbar. A
+    // tray-opened popup sees the taskbar as foreground; pasting there is
+    // never the intent, so show() falls back to this remembered window.
+    HWND lastExternalForeground = nullptr;
     // AH3: the hotkey text that is actually registered right now (empty
     // when none). A rejected new hotkey restores this instead of leaving
     // the launcher with none.
@@ -132,6 +136,17 @@ struct AppState {
     std::size_t selected = 0;
     std::size_t scrollOffset = 0;
     int hoveredRow = -1;
+    // AI10: the first-run teaching cycle (placeholder tips) - independent
+    // of the tray balloon, which the shell may suppress. Cleared by the
+    // same marker the balloon writes.
+    bool firstRunHint = false;
+    int firstRunTip = 0;
+    // AI5: press-pair tracking for row activation. A row click selects on
+    // press but only activates on release over the same row within the
+    // system drag threshold - a press that turns into a drag must never
+    // paste into another window or open an app by accident.
+    int clickDownRow = -1;
+    POINT clickDownPos{};
     // AH15: list scrollbar thumb drag state (captured while the pointer
     // holds the thumb; the thumb geometry comes from the last draw).
     bool scrollDragActive = false;
@@ -145,11 +160,19 @@ struct AppState {
     // Enter confirms the composition instead of activating — the
     // activation chords are suppressed until ENDCOMPOSITION.
     bool composing = false;
+    // AI9: the live IME composition string (display-only: spliced at the
+    // caret and underlined by the painter) and the IME caret inside it.
+    std::wstring imeComposition;
+    std::size_t imeCompositionCaret = 0;
     float detailsScrollDip = 0;
     // Y5: measured maximum details-pane scroll (DIP) from the last draw;
     // the wheel handler clamps the stored offset to it.
     float detailsMaxScrollDip = 0;
     const clipboard::Entry* detailsEntry = nullptr;
+    // D2: history revision that detailsEntry was resolved at. Entry
+    // storage can recycle the same address for a different entry after
+    // an erase, so the pointer alone is not a stable cache key.
+    std::uint64_t detailsEntryRevision = 0;
     // AG8c/verifier: code-point count of detailsEntry->text, computed once
     // when the displayed entry changes (a 1 MB scan per draw otherwise).
     std::size_t detailsCodePointCount = 0;

@@ -327,7 +327,8 @@ bool deleteCapDimmed(bool appsMode, bool menuOpen, bool emptyState,
 // from the keyboard selection — when they agree the caps act on the
 // selection the user already sees highlighted, so no marker is owed.
 bool actingOnHoveredRow(int hoveredRow, std::size_t scrollOffset,
-                        std::size_t selected, bool menuOpen) noexcept;
+                        std::size_t selected, bool menuOpen,
+                        std::size_t visibleRows) noexcept;
 // AF1: cap label with the explicit acting-on-hovered marker appended
 // (" Paste (hovered)"); unchanged when not acting on hovered or empty.
 // Flows builder -> painter -> spoken hints -> Z2 signature.
@@ -350,6 +351,20 @@ StatusPersistence statusPersistence(std::wstring_view status) noexcept;
 // explicit second intent, and only otherwise does the popup hide.
 enum class EscAction { CloseMenu, DismissStatus, ClearRecalledQuery, Hide };
 EscAction escAction(bool menuOpen, bool statusLive, bool recalledQuery) noexcept;
+// AH8/AI6: whether a retained query is being recalled (re-shown selected
+// after an Esc hide) - the shared predicate of the Esc ladder and the cap.
+bool escRecallActive(bool armed, std::wstring_view query,
+                     std::wstring_view recallQuery) noexcept;
+// AI6: the Esc cap names the action the press will actually take
+// (" Close menu" / " Dismiss" / " Clear query" / " Hide") instead of a
+// generic " Close" that lies three times out of four.
+std::wstring_view escCapLabel(bool menuOpen, bool statusLive,
+                              bool recalledQuery) noexcept;
+// AI10: in-popup first-run teaching. The compact cold-open placeholder
+// cycles these while the first-run marker is absent, so onboarding does
+// not depend on a tray balloon the shell may suppress.
+inline constexpr int kFirstRunTipCount = 3;
+std::wstring_view firstRunTip(int step) noexcept;
 // AB7: the Details cap names its toggle from the pane state: " Details"
 // while closed, " Close" while open (kind/click/chord unchanged).
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept;
