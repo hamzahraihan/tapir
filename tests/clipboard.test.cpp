@@ -769,3 +769,20 @@ TEST_CASE("clipboard: RelativeTime returns stable labels for known tick deltas")
   CHECK(RelativeTime(now - 2 * 60 * 60 * ticksPerSecond, now) == L"2 hours ago");
   CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * ticksPerSecond, now) == L"3 days ago");
 }
+
+TEST_CASE("clipboard: AG8b minute-granular stamps arm the tick timer") {
+  using tapir::clipboard::RelativeTimeMsToNextChange;
+  constexpr std::uint64_t ticksPerSecond = 10'000'000ull;
+  constexpr std::uint64_t now = 100'000'000'000'000ull;
+  // "just now" (unknown/future stamps too) flips at the next full minute.
+  CHECK_EQ(RelativeTimeMsToNextChange(0, now), 60'000U);
+  CHECK_EQ(RelativeTimeMsToNextChange(now + ticksPerSecond, now), 60'000U);
+  CHECK_EQ(RelativeTimeMsToNextChange(now - 2 * ticksPerSecond, now), 58'000U);
+  // Age-aligned: a 59.5 s old entry flips in half a second, not at the
+  // next wall-clock boundary.
+  CHECK_EQ(RelativeTimeMsToNextChange(now - 595 * ticksPerSecond / 10, now), 500U);
+  CHECK_EQ(RelativeTimeMsToNextChange(now - 61 * ticksPerSecond, now), 59'000U);
+  // Hours/days/months/years only change on coarser boundaries.
+  CHECK_EQ(RelativeTimeMsToNextChange(now - 60 * 60 * ticksPerSecond, now), 0U);
+  CHECK_EQ(RelativeTimeMsToNextChange(now - 3 * 24 * 60 * 60 * ticksPerSecond, now), 0U);
+}

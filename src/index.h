@@ -100,6 +100,11 @@ class Index {
   // published yet. Used for the stale-on-show refresh: packaged (MSIX) installs
   // are not reliably reported by shell notifications.
   std::optional<std::chrono::steady_clock::duration> SnapshotAge() const;
+  // AG6: how long the first build has been running without publishing a
+  // snapshot (nullopt once Ready or before any Start). Lets the empty-state
+  // wording say "still loading" vs "could not load" instead of showing
+  // `Loading apps...` forever on a failed build.
+  std::optional<std::chrono::steady_clock::duration> BuildAge() const;
   // Why a launch failed: `reason` is empty when the target went away, or
   // holds the Win32 error / HRESULT text when the shell refused.
   struct LaunchResult {
@@ -152,6 +157,9 @@ class Index {
   std::string refreshSource_ = "refresh";
   // Stamped by Publish() under mutex_ so the stale-on-show check is race-free.
   std::optional<std::chrono::steady_clock::time_point> lastPublish_;
+  // AG6: when the current build started (set by Start under mutex_);
+  // BuildAge reports from here until a snapshot is Ready.
+  std::optional<std::chrono::steady_clock::time_point> buildStarted_;
   void RefreshWorker();
 };
 

@@ -439,6 +439,21 @@ std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
   return std::to_wstring(years) + (years == 1 ? L" year ago" : L" years ago");
 }
 
+std::uint64_t RelativeTimeMsToNextChange(std::uint64_t filetime,
+                                         std::uint64_t nowFiletime) noexcept {
+  constexpr std::uint64_t ticksPerMs = 10'000ull;
+  constexpr std::uint64_t ticksPerMinute = 60ull * 10'000'000ull;
+  constexpr std::uint64_t ticksPerHour = 60ull * ticksPerMinute;
+  // A zero/future stamp reads "just now" (RelativeTime) and flips one
+  // minute after now; anything under an hour flips on its age minute.
+  const std::uint64_t delta =
+      (filetime == 0 || filetime >= nowFiletime) ? 0 : nowFiletime - filetime;
+  if (delta >= ticksPerHour) return 0;
+  const std::uint64_t intoMinute = delta % ticksPerMinute;
+  const std::uint64_t ms = (ticksPerMinute - intoMinute) / ticksPerMs;
+  return ms == 0 ? 1 : ms;
+}
+
 std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
   if (filetime == 0) return {};
   const auto toLocal = [](std::uint64_t ticks, SYSTEMTIME& out) {

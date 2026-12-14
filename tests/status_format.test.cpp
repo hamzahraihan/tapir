@@ -348,6 +348,7 @@ TEST_CASE("a restored clear-all names how many entries came back") {
 }
 
 TEST_CASE("AF6/AF11(iii) click-bind hint and clipboard-empty notices are plain") {
-    CHECK(tapir::status::clickAgainToOpen() == L"Click again to open");
+    CHECK(tapir::status::clickAgainToOpen(true) == L"Click again to open");
+    CHECK(tapir::status::clickAgainToOpen(false) == L"Click again to paste");
     CHECK(tapir::status::clipboardEmpty() == L"Clipboard is empty");
 }

@@ -32,11 +32,12 @@ struct Entry;
 } // namespace clipboard
 
 inline constexpr std::size_t kMaxResults = 256;
-// AB1/AC10/AD11: covers the clipboard list + Help (7) and the 16-entry
-// help list (the original 8 chords plus paging, pane scroll, clear-all,
-// ghost accept, right-click menu, clickable caps, caret-end Delete and
-// two-press offscreen Enter). AD10's menu viewport makes 16 reachable.
-inline constexpr std::size_t kMaxMoreActions = 16;
+// AB1/AC10/AD11: covers the clipboard list + Help (7) and the grouped
+// help list (AG8e: 16 explanations + 5 captions = 21; the original 8
+// chords plus paging, pane scroll, clear-all, ghost accept, right-click
+// menu, clickable caps, caret-end Delete and two-press offscreen Enter).
+// AD10's menu viewport makes every row reachable.
+inline constexpr std::size_t kMaxMoreActions = 24;
 inline constexpr unsigned int kIndexReadyMessage = WM_APP + 1;
 inline constexpr unsigned int kSettingsChangedMessage = WM_APP + 2;
 inline constexpr unsigned int kStartMenuChangedMessage = WM_APP + 7;
@@ -105,6 +106,9 @@ struct AppState {
     std::unique_ptr<clipboard::History> clipboard;
     std::uint64_t clipboardRevision = 0;
     bool historySaveTimerActive = false;
+    // AG8b: the minute-aligned timestamp redraw timer is armed (only while
+    // visible and only when a drawn relative stamp is minute-granular).
+    bool timestampTimerActive = false;
     std::array<fuzzy::Result, kMaxResults> results{};
     // Bumped whenever refreshResults actually re-ranks, so window.cpp can emit
     // an accessibility structure event only when the visible data changed.
@@ -113,9 +117,6 @@ struct AppState {
     std::size_t selected = 0;
     std::size_t scrollOffset = 0;
     int hoveredRow = -1;
-    // AF6: the one-shot "Click again to open" hint has fired this show
-    // (reset in show()); only the first click-bind after show sets it.
-    bool clickBindHintShown = false;
     // AE5: an IME composition is in flight in the query/filter field
     // (WM_IME_STARTCOMPOSITION..ENDCOMPOSITION). While composing,
     // Enter confirms the composition instead of activating — the
@@ -139,12 +140,16 @@ struct AppState {
     bool moreMenuHelp = false;
     // The transient status sentence in the command bar (#77): failures,
     // did-nothing notices, confirmations and the clear-all arm prompt.
-    // Empty while nothing to report; replaced, never stacked; cleared by
-    // clearStatus on query-changing edits (typing, Backspace/Delete
-    // repairs, ghost completion), mode switch, Esc-clear or hide —
-    // navigation keys that
-    // leave the query unchanged do not clear it (see the clearStatus call
-    // sites in window.cpp).
+    // Empty while nothing to report; replaced, never stacked. AF4
+    // persistence classes decide what a query-changing edit does
+    // (popup::statusPersistence at the clearStatus funnel): plain
+    // confirmations/prompts/no-op notices and pure context notices
+    // (unavailable here / nothing to act on, AG8g) clear; failure
+    // sentences with a remedy, undo-promising sentences and the
+    // pending-on-show capture notice persist until the next action
+    // attempt sets its own sentence, Esc/dismiss clears, mode switch,
+    // menu close, pane toggle or hide. Navigation keys that leave the
+    // query unchanged never clear it.
     std::wstring statusText;
     // AF4(a) oracle repair: last value actually raised by
     // notifyStatusChanged, tracked per raise target (the Status node's

@@ -102,6 +102,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         showEvent = CreateEventW(nullptr, FALSE, FALSE, instanceName(L"show").c_str());
         mutex = CreateMutexW(nullptr, TRUE, instanceName(L"single-instance").c_str());
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            // AG7: foreground rights do not travel through the show event.
+            // The click/launch that started THIS process gave it the
+            // activation, not the already-running instance, so that
+            // instance's SetForegroundWindow would be refused and the
+            // popup would open behind the user's window. Hand our
+            // foreground rights to the running instance first
+            // (AllowSetForegroundWindow is the documented mechanism; the
+            // attach-input fallback lives in the paste path). Resolve its
+            // PID through the popup window's class; on a startup race
+            // (window not created yet) ASFW_ANY covers it - the call is a
+            // harmless no-op when we hold no rights ourselves.
+            HWND running = FindWindowW(kAppName.data(), nullptr);
+            DWORD runningPid = 0;
+            if (running != nullptr) GetWindowThreadProcessId(running, &runningPid);
+            AllowSetForegroundWindow(runningPid != 0 ? runningPid : ASFW_ANY);
             if (showEvent != nullptr) SetEvent(showEvent);
             if (mutex != nullptr) CloseHandle(mutex);
             if (showEvent != nullptr) CloseHandle(showEvent);
@@ -162,14 +177,41 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const std::wstring& hotkeyText = app.settings.general.hotkey;
         const auto combo = tapir::hotkey::parse(hotkeyText);
-        if (!combo.has_value() ||
-            !tapir::hotkey::registerHotkey(app.popup, app.hotkeyId, *combo)) {
-            const std::wstring message =
-                std::wstring(kAppName) + L": the hotkey " + hotkeyText +
-                L" is already in use by another application. " +
-                L"Close that application or change the hotkey in config.toml.";
-            MessageBoxW(nullptr, message.c_str(), kAppName.data(), MB_OK | MB_ICONWARNING);
-        } else if (!tapir::util::config::firstRunHintMarkerExists()) {
+        bool hotkeyReady = combo.has_value() &&
+                           tapir::hotkey::registerHotkey(app.popup, app.hotkeyId, *combo);
+        if (!hotkeyReady) {
+            // AG5: the old modal was a dead end - OK left the app with no
+            // hotkey until a manual config edit + restart. Offer a retry
+            // (after closing whatever holds the key) and name the in-app
+            // recovery paths: the tray's Settings window edits general.hotkey,
+            // the tray's Open config edits the file, and the tray icon opens
+            // the popup even without a hotkey.
+            std::wstring message = std::wstring(kAppName) + L": the hotkey " + hotkeyText;
+            if (!combo.has_value()) {
+                message += L" is not a valid hotkey. Change it in Settings "
+                           L"(tray icon) or config.toml.";
+                MessageBoxW(nullptr, message.c_str(), kAppName.data(),
+                            MB_OK | MB_ICONWARNING);
+            } else {
+                message += L" is already in use by another application. Close that "
+                           L"application and choose Retry, or pick another hotkey in "
+                           L"Settings (tray icon) / config.toml.";
+                while (!hotkeyReady) {
+                    if (MessageBoxW(nullptr, message.c_str(), kAppName.data(),
+                                    MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY) {
+                        break;
+                    }
+                    hotkeyReady = tapir::hotkey::registerHotkey(
+                        app.popup, app.hotkeyId, *combo);
+                    if (!hotkeyReady) {
+                        message = std::wstring(kAppName) + L": the hotkey " + hotkeyText +
+                                  L" is still unavailable. Close the other application "
+                                  L"and Retry, or change it in Settings (tray icon).";
+                    }
+                }
+            }
+        }
+        if (hotkeyReady && !tapir::util::config::firstRunHintMarkerExists()) {
             // Only consume the one-time hint once the tray actually showed it;
             // a failed tray call leaves the marker absent so the next launch retries.
             if (tapir::tray::showFirstRunHint(hotkeyText)) {

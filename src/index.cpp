@@ -510,11 +510,19 @@ std::optional<std::chrono::steady_clock::duration> Index::SnapshotAge() const {
   return std::chrono::steady_clock::now() - *lastPublish_;
 }
 
+std::optional<std::chrono::steady_clock::duration> Index::BuildAge() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  // Ready wins: a published (even cached) snapshot ends the "loading" story.
+  if (snapshot_ != nullptr || !buildStarted_.has_value()) return std::nullopt;
+  return std::chrono::steady_clock::now() - *buildStarted_;
+}
+
 void Index::Start(const tapir::Settings& settings, HWND notifyWindow,
                   unsigned int notifyMessage) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (worker_.joinable()) return;
   ++generation_;
+  buildStarted_ = std::chrono::steady_clock::now();
   const std::uint64_t generation = generation_;
   sources_ = settings.index.sources;
   launchesPath_ = LaunchesPath();

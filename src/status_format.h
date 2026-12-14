@@ -85,9 +85,12 @@ std::wstring pasteUnavailable();
 // so the edit is a no-op and this plain notice says why (no ✕, like
 // nothingAfterCursor: a no-op location explanation, not a failure).
 std::wstring clipboardEmpty();
-// AF6: one-shot plain hint on the first click-bind after show ("Click
-// again to open") — a confirmation-class sentence (clears on edit).
-std::wstring clickAgainToOpen();
+// AG1: plain hint on every click-bind ("Click again to open" in Apps,
+// "... to paste" in Clipboard - the second click runs the mode's primary
+// action) - a confirmation-class sentence (clears on edit). Repeats on
+// each bind (the first version fired once per show, leaving later binds
+// silent); the armed row's outline carries the same cue visually.
+std::wstring clickAgainToOpen(bool appsMode);
 // AE13: a copy exceeded the per-entry cap and was not saved.
 std::wstring copyTooLarge();
 // AD2: Delete at the caret end of a non-empty query deleted nothing.
@@ -111,10 +114,18 @@ std::wstring ctrlZUnavailableInMenu();
 // Menu Enter with a filter that matched no actions (the selection exists;
 // the filter is what came up empty).
 std::wstring noActionMatchesFilter();
-// Z8.7: Menu Enter with no actions at all and no filter typed (e.g. the
-// Apps empty state, whose menu lists no actions) — distinct from the
+// Menu Enter with no actions at all and no filter typed (e.g. the
+// Apps empty state, whose menu lists no actions) - distinct from the
 // filter-matched-nothing sentence above.
 std::wstring noActionsAvailable();
+// AG8g: pure context notice - a chord unavailable in this mode/context or
+// nothing to act on (`Nothing ...`, `No action ...`, unavailable-in-mode).
+// These explain the current context, not a failed operation with a remedy,
+// so an unrelated edit clears them like any plain notice. Exact
+// comparisons against the generators above keep the class in sync with
+// the wording. Undo-promising and remedy-bearing failures are NOT
+// context notices and persist (popup::statusPersistence).
+bool isContextNotice(std::wstring_view sentence);
 // Z4: replacing sentence when a clipboard capture invalidates the undo
 // snapshot a live "(Ctrl+Z to undo)" promise depended on.
 std::wstring undoInvalidatedByCapture();

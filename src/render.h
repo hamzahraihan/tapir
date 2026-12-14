@@ -65,6 +65,11 @@ struct ResultRowView {
     std::size_t matchedCount = 0;
     bool selected = false;
     bool hovered = false;
+    // AG1: the selected row is also the hovered row with the menu closed -
+    // a click on it would ACTIVATE (bind-first rule: the first click bound
+    // it, this state is the armed second click). Drawn with the hover
+    // outline on top of the selection chrome so the armed row reads.
+    bool armed = false;
     // DIP offset of the selection pill while it slides from the previous row.
     float pillOffsetDip = 0.0f;
     // Opt in to path/URL-aware tail ellipsis (keeps the last path component).
@@ -87,6 +92,9 @@ struct SectionView {
 struct MenuRowView {
     std::wstring_view label;
     bool selected = false;
+    // AG8e: group caption in the help list - drawn as a section label with
+    // no row chrome and never selectable.
+    bool header = false;
 };
 
 struct MoreMenuView {

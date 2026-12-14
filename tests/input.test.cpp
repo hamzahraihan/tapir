@@ -198,6 +198,18 @@ TEST_CASE("AE8 surrogate pairs step as one code point, never split") {
     CHECK(b.value().size() == 0);
 }
 
+TEST_CASE("AG8c: codePointCount counts a surrogate pair once") {
+    using tapir::input::codePointCount;
+    CHECK_EQ(codePointCount(L""), 0U);
+    CHECK_EQ(codePointCount(L"abc"), 3U);
+    // One astral emoji is 2 UTF-16 units but 1 code point.
+    CHECK_EQ(codePointCount(L"\xD83D\xDE00"), 1U);
+    CHECK_EQ(codePointCount(L"a\xD83D\xDE00" L"b"), 3U);
+    // Lone/malformed surrogates still count once per unit (no over-count).
+    CHECK_EQ(codePointCount(L"\xD83D"), 1U);
+    CHECK_EQ(codePointCount(L"\xDE00\xD83D"), 2U);
+}
+
 TEST_CASE("insert replaces current selection") {
     TextBuffer b;
     b.assign(L"abc");

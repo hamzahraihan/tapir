@@ -766,14 +766,12 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
     if (!modeKey.empty()) {
         x += 8.0f * scale;
-        const float tabW = keyCap(p, modeKey, x, (height - capH * scale) * 0.5f, scale);
-        // AA7.5: the Tab chip is a live affordance, not paint: store
-        // its rect as a pill hit for the OTHER mode, so click (and the
-        // hand cursor) switch modes exactly like the inactive pill.
-        if (modePillsShown && p.modePillCount < p.modePills.size()) {
-            p.modePills[p.modePillCount++] = {x / scale, tabW / scale,
-                                              1 - static_cast<int>(view.activeModeIndex)};
-        }
+        // AG8d: the Tab chip is a passive KEYBOARD hint now, not a third
+        // mode-switch target - the two pills are the one affordance
+        // (both clickable, active one focuses the query). No hit rect is
+        // stored for it; discoverability stays via the drawn cap, the
+        // compact placeholder and the help list.
+        keyCap(p, modeKey, x, (height - capH * scale) * 0.5f, scale);
     }
 }
 
@@ -883,16 +881,38 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
             fillRounded(p, D2D1::RectF(14.0f * scale, pillTop, 17.0f * scale, pillBottom),
                         1.5f * scale, pillBrush);
         }
+        // AG1: a bound row (hover == selection) is armed - the next click
+        // activates. The selection fill alone looked inert, so the armed
+        // row carries the hover outline too: fill + pill + outline reads
+        // "this is the target" instead of "this is just highlighted".
+        if (row.armed) {
+            p.target->DrawRoundedRectangle(
+                D2D1::RoundedRect(area, 8.0f * scale, 8.0f * scale),
+                highContrast ? p.foreground.Get() : p.accent.Get(), scale);
+        }
     } else if (row.hovered) {
         // Inspect-state hover (selection wheel-scrolled offscreen): the
         // subtle fill alone reads as selection at a glance, so the
         // inspected row also gets a full accent-edge outline (existing
-        // config token, no new color) — selected rows carry the fill +
+        // config token, no new color) - selected rows carry the fill +
         // pill instead. Geometry is unchanged.
+        // AG2: while hovering, this row IS the action target for
+        // Enter/Del/Pin/caps - so the cue is strengthened, not just
+        // textual: a doubled outline and a right-edge accent pill (the
+        // mirror of the selection pill) mark the acted-on row
+        // unmistakably without moving the selection.
         fillRounded(p, area, 8.0f * scale, p.hover.Get());
         p.target->DrawRoundedRectangle(
             D2D1::RoundedRect(area, 8.0f * scale, 8.0f * scale),
-            highContrast ? p.foreground.Get() : p.accent.Get(), scale);
+            highContrast ? p.foreground.Get() : p.accent.Get(), 2.0f * scale);
+        const float hoverPillTop = y + 8.0f * scale;
+        const float hoverPillBottom = y + height - 8.0f * scale;
+        if (hoverPillBottom > hoverPillTop) {
+            fillRounded(p, D2D1::RectF(width - 17.0f * scale, hoverPillTop,
+                                      width - 14.0f * scale, hoverPillBottom),
+                        1.5f * scale,
+                        highContrast ? p.selectionForeground.Get() : p.accent.Get());
+        }
     }
 
     // Icon tile scales with the text tier (32 DIP at factor 1.0, centered
@@ -1062,8 +1082,11 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
         headerHeight + static_cast<float>(count) * rowHeight + cardPad * scale;
     const D2D1_RECT_F card = D2D1::RectF(x, y, x + menuWidth, y + menuHeight);
     fillRounded(p, card, 8.0f * scale, p.surface.Get());
+    // AG8f: the card outline is chrome, not text - use the subtle border
+    // token (foreground at the 0.10 alpha convention) instead of a
+    // full-opacity muted stroke that read as heavy as the labels.
     p.target->DrawRoundedRectangle(D2D1::RoundedRect(card, 8.0f * scale, 8.0f * scale),
-                                    p.muted.Get(), scale);
+                                    p.border.Get(), scale);
 
     if (!menu.itemLabel.empty()) {
         drawSegmentCustom(p, p.sectionFormat.Get(), p.muted.Get(), menu.itemLabel,
@@ -1078,6 +1101,17 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                                              x + menuWidth - 4.0f * scale,
                                              rowY + rowHeight - 2.0f * scale);
         const bool selected = !empty && menu.rows[firstRow + i].selected;
+        const bool headerRow = !empty && menu.rows[firstRow + i].header;
+        if (headerRow) {
+            // AG8e: group caption - section-style muted text, no row
+            // chrome, no selection, sits a touch lower to separate groups.
+            drawSegmentCustom(p, p.sectionFormat.Get(), p.muted.Get(),
+                               menu.rows[firstRow + i].label, x + 20.0f * scale,
+                               rowY + 4.0f * scale,
+                               menuWidth - 32.0f * scale,
+                               rowHeight - 6.0f * scale);
+            continue;
+        }
         if (selected && !menu.help) {
             // AD7/AF8: help rows carry NO action chrome at all — no
             // selection fill and no accent bar (the bar made explained
@@ -1247,10 +1281,14 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
 
 void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
                      float x, float capY, float height, float scale,
-                     bool dimmed = false) {
+                     bool dimmed = false, bool subdued = false) {
     // AF2: a dimmed cap (Delete at the caret end) draws in the ghost
-    // token for both key and label — visible, but clearly inert.
-    ID2D1Brush* const keyBrush = dimmed ? p.ghostText.Get() : nullptr;
+    // token for both key and label - visible, but clearly inert.
+    // AG3: a subdued cap (rank-1 contextual hints while a status sentence
+    // is live) keeps its label but loses the key's full-weight foreground,
+    // so the feedback moment reads destructive/undo/primary first.
+    ID2D1Brush* const keyBrush = dimmed ? p.ghostText.Get()
+                                       : (subdued ? p.muted.Get() : nullptr);
     const float capW = keyCap(p, key, x, capY, scale, keyBrush);
     const std::wstring_view text = trimLeading(label);
     if (text.empty()) return;
@@ -1473,8 +1511,15 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         const float bw = leftWidthsPx[i];
         if (shown) {
             storeCap(left, bw, leftCaps[i].kind);
+            // AG3: while feedback is on screen, the rank-1 contextual caps
+            // (Pin/Complete/Details) recede to muted keys - the destructive
+            // Del, the undo cap and the primary keep full weight. No
+            // layout, label, hit-test or spoken change.
+            const bool subdued = hasStatus &&
+                (leftCaps[i].kind == 4 || leftCaps[i].kind == 7 ||
+                 leftCaps[i].kind == 9);
             drawActionBlock(p, leftCaps[i].key, leftCaps[i].label, left, capY, singleH,
-                            scale, bar.deleteDimmed && leftCaps[i].kind == 3);
+                            scale, bar.deleteDimmed && leftCaps[i].kind == 3, subdued);
             left += bw + 12.0f * scale;
         }
     }
@@ -1501,7 +1546,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 storeCap(left2, drawnBw, leftCaps[i].kind, 2);
                 drawActionBlock(p, leftCaps[i].key, leftCaps[i].label, left2, capY2,
                                 singleH, scale,
-                                bar.deleteDimmed && leftCaps[i].kind == 3);
+                                bar.deleteDimmed && leftCaps[i].kind == 3,
+                                hasStatus && (leftCaps[i].kind == 4 ||
+                                              leftCaps[i].kind == 7 ||
+                                              leftCaps[i].kind == 9));
                 p.target->PopAxisAlignedClip();
             }
             left2 += bw + 12.0f * scale;
@@ -1612,7 +1660,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         xLine1 -= bw;
         storeCap(xLine1, bw, rightCaps[n].kind);
         drawActionBlock(p, rightCaps[n].key, rightCaps[n].label, xLine1, capY, singleH,
-                        scale);
+                        scale, false,
+                        // AG3: Shift+Enter (secondary copy path) recedes at
+                        // feedback like the rank-1 left caps; primary,
+                        // Actions and Help stay full weight.
+                        hasStatus && rightCaps[n].kind == 6);
         bool shownBelow = false;
         for (std::size_t j = 0; j < n; ++j) {
             shownBelow = shownBelow || j >= decision.rightCount || decision.rightShown[j];

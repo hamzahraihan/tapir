@@ -324,32 +324,98 @@ TEST_CASE("no selection withholds row-dependent actions but keeps context action
 
 TEST_CASE("AB1 help items list the core chords and modes") {
     const auto items = tapir::popup::helpItems();
-    REQUIRE_EQ(items.size(), 16U);
-    CHECK_EQ(items[0].label, L"Tab — switch Apps / Clipboard");
-    CHECK_EQ(items[1].label, L"Enter — open / paste selected");
-    CHECK_EQ(items[2].label, L"Shift+Enter — copy only (Clipboard)");
-    CHECK_EQ(items[3].label, L"Del — delete entry or forward-delete text");
-    CHECK_EQ(items[4].label, L"Ctrl+Z — undo text / deletion");
-    CHECK_EQ(items[5].label, L"Ctrl+D (clipboard) — toggle details pane");
-    CHECK_EQ(items[6].label, L"Ctrl+K — actions menu");
-    CHECK_EQ(items[7].label, L"Esc — close menu / clear / hide");
+    // AG8e: 16 explanations grouped under 5 captions.
+    REQUIRE_EQ(items.size(), 21U);
+    CHECK(items[0].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[0].label, L"Modes");
+    CHECK_EQ(items[1].label, L"Tab — switch Apps / Clipboard");
+    CHECK(items[2].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[2].label, L"Keyboard");
+    CHECK_EQ(items[3].label, L"Enter — open / paste selected");
+    CHECK_EQ(items[4].label, L"Shift+Enter — copy only (Clipboard)");
+    CHECK_EQ(items[5].label, L"Ctrl+K — actions menu");
+    CHECK_EQ(items[6].label, L"Esc — close menu / clear / hide");
     // AC10: the previously omitted chords/mouse paths, one line each.
-    CHECK_EQ(items[8].label, L"PageUp/PageDown — move by page");
-    CHECK_EQ(items[9].label, L"Ctrl+PageUp/PageDown — scroll details pane");
-    CHECK_EQ(items[10].label, L"Ctrl+Shift+Delete — delete all unpinned");
-    CHECK_EQ(items[11].label, L"Right — accept ghost completion");
-    CHECK_EQ(items[12].label, L"Right-click row — actions menu");
-    CHECK_EQ(items[13].label, L"Click a cap — run its action");
+    CHECK_EQ(items[7].label, L"PageUp/PageDown — move by page");
+    CHECK_EQ(items[8].label, L"Ctrl+PageUp/PageDown — scroll details pane");
+    CHECK_EQ(items[9].label, L"Ctrl+Shift+Delete — delete all unpinned");
+    CHECK_EQ(items[10].label, L"Right — accept ghost completion");
+    CHECK(items[11].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[11].label, L"Editing");
+    CHECK_EQ(items[12].label, L"Del — delete entry or forward-delete text");
+    CHECK_EQ(items[13].label, L"Ctrl+Z — undo text / deletion");
+    CHECK_EQ(items[14].label, L"Ctrl+D (clipboard) — toggle details pane");
     // AD11: caret-end Delete, qualified Ctrl+D (above), two-press Enter.
-    CHECK_EQ(items[14].label, L"Del at end — nothing after the cursor");
-    CHECK_EQ(items[15].label, L"Enter offscreen — scrolls first, press again");
-    for (const auto& item : items) CHECK(item.action == MoreAction::HelpText);
-    MoreItem out[16]{};
-    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 16U);
+    CHECK_EQ(items[15].label, L"Del at end — nothing after the cursor");
+    CHECK(items[16].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[16].label, L"Mouse");
+    CHECK_EQ(items[17].label, L"Right-click row — actions menu");
+    CHECK_EQ(items[18].label, L"Click a cap — run its action");
+    CHECK(items[19].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[19].label, L"Offscreen");
+    CHECK_EQ(items[20].label, L"Enter offscreen — scrolls first, press again");
+    std::size_t explanations = 0;
+    for (const auto& item : items) {
+        if (item.action == MoreAction::HelpHeader) continue;
+        CHECK(item.action == MoreAction::HelpText);
+        ++explanations;
+    }
+    CHECK_EQ(explanations, 16U);
+    MoreItem out[24]{};
+    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 21U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"tab", out), 1U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"ctrl+z", out), 1U);
     // AD11: "page" also subsequence-matches "press again" in the new entry.
     CHECK_EQ(tapir::popup::filterHelpItems(L"page", out), 3U);
+    // AG8e: captions are structure, not matches - even a caption word
+    // finds only explanation rows (none here).
+    CHECK_EQ(tapir::popup::filterHelpItems(L"mouse", out), 0U);
+}
+
+TEST_CASE("AG8e menu stepping skips group captions") {
+    using tapir::popup::menuRowSelectable;
+    using tapir::popup::menuStepIndex;
+    using tapir::popup::MoreAction;
+    using tapir::popup::MoreItem;
+    const std::array<MoreItem, 5> rows{{
+        MoreItem{MoreAction::HelpHeader, L"Header"},
+        MoreItem{MoreAction::HelpText, L"one"},
+        MoreItem{MoreAction::HelpHeader, L"Header2"},
+        MoreItem{MoreAction::HelpText, L"two"},
+        MoreItem{MoreAction::HelpText, L"three"},
+    }};
+    CHECK_FALSE(menuRowSelectable(rows[0]));
+    CHECK(menuRowSelectable(rows[1]));
+    // Down from a caption lands on the next explanation; up skips back.
+    CHECK_EQ(menuStepIndex(rows, 0, 1), 1);
+    CHECK_EQ(menuStepIndex(rows, 2, -1), 1);
+    CHECK_EQ(menuStepIndex(rows, 1, 1), 3);
+    // Clamped at the ends, never on a caption.
+    CHECK_EQ(menuStepIndex(rows, 4, 1), 4);
+    CHECK_EQ(menuStepIndex(rows, 0, -1), 1);
+    // Delta 0 normalizes a caption onto the next selectable row.
+    CHECK_EQ(menuStepIndex(rows, 0, 0), 1);
+    CHECK_EQ(menuStepIndex(rows, 2, 0), 3);
+}
+
+TEST_CASE("AG6 apps empty-state wording follows index state, not the query") {
+    using tapir::popup::appsEmptyLabel;
+    using tapir::popup::kAppsSlowLoadMs;
+    // Building (or age unknown): the loading sentence, unchanged.
+    CHECK_EQ(appsEmptyLabel(false, 0, false, -1), L"Loading apps...");
+    CHECK_EQ(appsEmptyLabel(false, 0, true, 1000), L"Loading apps...");
+    // Never ready past the threshold: admit it and name the rescan path.
+    CHECK_EQ(appsEmptyLabel(false, 0, false, kAppsSlowLoadMs + 1),
+             L"Apps did not load \u2014 refresh from the tray menu");
+    // Ready but empty: never blame the query, even when one was typed.
+    CHECK_EQ(appsEmptyLabel(true, 0, false, -1), L"No apps found");
+    CHECK_EQ(appsEmptyLabel(true, 0, true, -1), L"No apps found");
+    // Ready with apps: only a non-empty query with zero matches blames it.
+    CHECK_EQ(appsEmptyLabel(true, 42, true, -1),
+             L"No results \u2014 try fewer letters");
+    // (The ready + apps + empty-query case cannot be empty; the fallback
+    // stays neutral rather than blaming a query that does not exist.)
+    CHECK_EQ(appsEmptyLabel(true, 42, false, -1), L"No results");
 }
 
 TEST_CASE("accessible root description falls back to the empty-state label") {
@@ -1672,12 +1738,13 @@ TEST_CASE("AC5 measure boxes and header indent scale with the text factor") {
 
 TEST_CASE("AC6 wrapped line 2 order is fixed by yield rank across states") {
     using tapir::popup::BarCapText;
-    // Builder order: Del(rank2), Pin(1), Undo(3), Complete(4), Confirm(0), Details(1).
+    // Builder order: Del(rank2), Pin(1), Undo(3), Complete(1), Confirm(0), Details(1).
+    // AF5: Complete joins the rank-1 yield group.
     const std::array<BarCapText, 6> left{
         BarCapText{L"Del", L" Delete", 2},
         BarCapText{L"Ctrl+P", L" Pin", 1},
         BarCapText{L"Ctrl+Z", L" Undo", 3},
-        BarCapText{L"Right", L" Complete", 4},
+        BarCapText{L"Right", L" Complete", 1},
         BarCapText{L"Ctrl+Shift+Delete", L" Delete all", 0},
         BarCapText{L"Ctrl+D", L" Details", 1}};
     const std::array<float, 6> leftW{50.0f, 50.0f, 50.0f, 50.0f, 50.0f, 50.0f};
@@ -1687,22 +1754,24 @@ TEST_CASE("AC6 wrapped line 2 order is fixed by yield rank across states") {
     // status sentence. State A (500 wide): only the rank-1 group yields.
     const BarLayoutDecision a = decideBarLayout(
         500.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
-    REQUIRE_EQ(a.line2Count, 2U);
+    REQUIRE_EQ(a.line2Count, 3U);
     CHECK_EQ(a.line2Order[0], 1U); // Pin
-    CHECK_EQ(a.line2Order[1], 5U); // Details
-    // State B (320 wide): rank 1, then Del, then Undo yield.
+    CHECK_EQ(a.line2Order[1], 3U); // Complete (same rank: builder order)
+    CHECK_EQ(a.line2Order[2], 5U); // Details
+    // State B (320 wide): rank 1, then Del yields (Undo still fits).
     const BarLayoutDecision b = decideBarLayout(
         320.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
     REQUIRE_EQ(b.line2Count, 4U);
-    // Rank order, not builder order: Pin, Details, Del, Undo.
+    // Rank order, not builder order: Pin, Complete, Details, Del.
     CHECK_EQ(b.line2Order[0], 1U);
-    CHECK_EQ(b.line2Order[1], 5U);
-    CHECK_EQ(b.line2Order[2], 0U);
-    CHECK_EQ(b.line2Order[3], 2U);
-    // Cross-state stability: Pin still precedes Details on line 2.
+    CHECK_EQ(b.line2Order[1], 3U);
+    CHECK_EQ(b.line2Order[2], 5U);
+    CHECK_EQ(b.line2Order[3], 0U);
+    // Cross-state stability: the rank-1 group keeps its relative order.
     CHECK(b.leftCapYielded);
     CHECK(b.leftShown[4]); // Confirm (rank 0) never yields
-    CHECK(b.leftShown[3]); // Complete stays on line 1 in this state
+    CHECK(b.leftShown[2]); // Undo fits in this state
+    CHECK_FALSE(b.leftShown[3]); // Complete yields with its rank-1 group
 }
 
 TEST_CASE("AC7/AF7 clipboard section label: Recent empty, Best match filtered") {
@@ -1830,7 +1899,7 @@ TEST_CASE("AE6 line-2 membership and order are stable across status presence") {
         BarCapText{L"Del", L" Delete", 2},
         BarCapText{L"Ctrl+P", L" Pin", 1},
         BarCapText{L"Ctrl+Z", L" Undo", 3},
-        BarCapText{L"Right", L" Complete", 4},
+        BarCapText{L"Right", L" Complete", 1},
         BarCapText{L"Ctrl+Shift+Delete", L" Delete all", 0},
         BarCapText{L"Ctrl+D", L" Details", 1}};
     const std::array<float, 6> leftW{50.0f, 50.0f, 50.0f, 50.0f, 50.0f, 50.0f};
@@ -1840,14 +1909,14 @@ TEST_CASE("AE6 line-2 membership and order are stable across status presence") {
         500.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
     const BarLayoutDecision longy = decideBarLayout(
         320.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
-    REQUIRE_EQ(shorty.line2Count, 2U);
+    REQUIRE_EQ(shorty.line2Count, 3U);
     REQUIRE_EQ(longy.line2Count, 4U);
     // The heavier state's line 2 starts with the lighter state's whole
-    // line 2, in the same order (Pin, Details, then Del, Undo).
+    // line 2, in the same order (Pin, Complete, Details, then Del).
     CHECK_EQ(longy.line2Order[0], shorty.line2Order[0]);
     CHECK_EQ(longy.line2Order[1], shorty.line2Order[1]);
-    CHECK_EQ(longy.line2Order[2], 0U); // Del
-    CHECK_EQ(longy.line2Order[3], 2U); // Undo
+    CHECK_EQ(longy.line2Order[2], shorty.line2Order[2]);
+    CHECK_EQ(longy.line2Order[3], 0U); // Del
 }
 
 TEST_CASE("AD10 menu hit-test accounts for the scroll offset") {
@@ -1995,8 +2064,15 @@ TEST_CASE("AF4 status persistence: failures and undo promises survive edits") {
     // Failure class (✕ prefix, AE9): persists.
     CHECK(statusPersistence(L"\u2715 Could not paste: clipboard locked \u2014 close its app, retry") ==
           StatusPersistence::PersistOnEdit);
+    // AG8g: a pure context notice (unavailable here / nothing to act on)
+    // clears on an unrelated edit - only failures with a remedy and
+    // undo promises outlive the edit.
     CHECK(statusPersistence(L"\u2715 Nothing to undo here \u2014 Ctrl+Z undoes text") ==
-          StatusPersistence::PersistOnEdit);
+          StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"\u2715 Ctrl+P is unavailable in Apps") ==
+          StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"\u2715 No action matches the filter") ==
+          StatusPersistence::ClearOnEdit);
     CHECK(statusPersistence(L"\u2715 Copy too large to save \u2014 copy something smaller") ==
           StatusPersistence::PersistOnEdit);
     // Undo-promising sentences (both tails): persist.

@@ -48,6 +48,15 @@ bool UsesSimpleTailEllipsis(ClipboardKind kind) noexcept;
 ClipboardKind Classify(std::wstring_view text) noexcept;
 std::wstring NormalizePreview(std::wstring_view text);
 std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime);
+
+// AG8b: milliseconds until the relative stamp for `filetime` can change at
+// its next minute boundary, or 0 when no minute tick is owed (hour/day/...
+// stamps change on coarser boundaries). Age-aligned, not wall-clock
+// aligned: `just now` flips to `1 minute ago` exactly 60 s after the copy,
+// so the open popup's single one-minute redraw timer fires precisely when
+// a visible label changes.
+std::uint64_t RelativeTimeMsToNextChange(std::uint64_t filetime,
+                                         std::uint64_t nowFiletime) noexcept;
 // Absolute local label for a FILETIME entry timestamp: "HH:MM" when it
 // falls on the same local day as `nowFiletime`, else "DD Mon HH:MM"
 // (plus the year when it is not `nowFiletime`'s year, AE minors).

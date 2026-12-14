@@ -40,6 +40,7 @@
 #include <array>
 #include <bit>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -775,9 +776,24 @@ bool highContrastActive() noexcept {
 // accessibility description while the list is empty).
 std::wstring_view currentEmptyLabel(const AppState& app) {
     if (app.appsMode) {
-        return (app.appIndex != nullptr && !app.appIndex->Ready())
-                   ? std::wstring_view(L"Loading apps...")
-                   : std::wstring_view(L"No results \u2014 try fewer letters");
+        // AG6: the sentence follows index state, not just the query - a
+        // never-ready build past the threshold admits failure instead of
+        // loading forever, and a ready-but-empty index says so instead of
+        // blaming a query that may not even exist.
+        if (app.appIndex == nullptr) {
+            return popup::appsEmptyLabel(false, 0, false, -1);
+        }
+        std::size_t appCount = 0;
+        if (const auto snapshot = app.appIndex->Current()) {
+            appCount = snapshot->apps.size();
+        }
+        std::int64_t buildAgeMs = -1;
+        if (const auto age = app.appIndex->BuildAge()) {
+            buildAgeMs = static_cast<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(*age).count());
+        }
+        return popup::appsEmptyLabel(app.appIndex->Ready(), appCount,
+                                     !app.text.value().empty(), buildAgeMs);
     }
     return (app.clipboard != nullptr && app.clipboard->Count() > 0)
                ? std::wstring_view(L"No results \u2014 try fewer letters")
@@ -1303,6 +1319,13 @@ std::wstring barHintText(const AppState& app) {
 
 void stopCompactTimer(AppState& app);
 
+// AG8b: keep the minute-aligned timestamp redraw timer in sync with what
+// is actually drawn. Armed only while the popup is visible AND a drawn
+// relative stamp is minute-granular; disarmed otherwise, so the popup
+// still never renders at idle (one wake per minute, only when a stamp can
+// tick). The one-shot timer re-arms from the next draw.
+void syncTimestampTimer(AppState& app, std::uint64_t nextStampMs);
+
 void draw(AppState& app) {
     if (app.gfx == nullptr) return;
     // Buffers were shrunk to 1x1 on hide; restore real size before painting
@@ -1321,6 +1344,8 @@ void draw(AppState& app) {
     std::wstring footerCharCount;
     std::wstring footerCopied;
     std::array<std::wstring, kMaxResults> timestamps{};
+    // AG8b: soonest ms until a drawn relative stamp changes (0 = none).
+    std::uint64_t nextStampMs = 0;
 
     // Compact cold-open (U7): the collapsed search row is all a first-run
     // user sees, so its placeholder teaches the one verb beyond typing.
@@ -1421,10 +1446,12 @@ void draw(AppState& app) {
             }
             // Y7.5: whitespace-only text shows "(empty)" in the pane, so
             // its count reads 0 chars — label and count agree.
+            // AG8c: count code points, not UTF-16 units - an astral
+            // character is one visible char, not two.
             footerCharCount = std::to_wstring(
                                   popup::isWhitespaceOnlyText(entry->text)
                                       ? std::size_t{0}
-                                      : entry->text.size()) +
+                                      : input::codePointCount(entry->text)) +
                               L" chars";
             view.details.footerCharCount = footerCharCount;
             // Absolute time, unlike the row's relative timestamp beside it:
@@ -1441,7 +1468,10 @@ void draw(AppState& app) {
     std::wstring menuItemLabel;
     if (app.moreMenuOpen) {
         for (std::size_t i = 0; i < app.moreCount && i < menuRows.size(); ++i) {
-            menuRows[i] = render::MenuRowView{app.moreItems[i].label, i == app.moreSelected};
+            menuRows[i] = render::MenuRowView{
+                app.moreItems[i].label,
+                i == app.moreSelected,
+                app.moreItems[i].action == popup::MoreAction::HelpHeader};
         }
         view.menu.rows = menuRows.data();
         view.menu.rowCount = app.moreCount;
@@ -1504,6 +1534,13 @@ void draw(AppState& app) {
             // from the title (W2), kind prefix included.
             timestamps[i] = std::wstring(clipboard::KindLabel(entry->kind)) + L" \u00b7 " +
                             clipboard::RelativeTime(entry->filetime, nowTicks);
+            // AG8b: the soonest minute tick among the drawn stamps arms the
+            // one-shot redraw timer; 0 means no minute-granular stamp.
+            {
+                const std::uint64_t ms =
+                    clipboard::RelativeTimeMsToNextChange(entry->filetime, nowTicks);
+                if (ms != 0 && (nextStampMs == 0 || ms < nextStampMs)) nextStampMs = ms;
+            }
             rows[i].timestampLabel = timestamps[i];
             rows[i].tailEllipsis = entry->kind == clipboard::ClipboardKind::Link ||
                                    entry->kind == clipboard::ClipboardKind::Path;
@@ -1517,6 +1554,10 @@ void draw(AppState& app) {
         rows[i].matchedCount = result->matchedCount;
         rows[i].selected = isSelected;
         rows[i].hovered = static_cast<int>(i) == app.hoveredRow;
+        // AG1: hover and selection agree on this row, so a click would
+        // activate (rowClickActivates) - the armed state gets an outline.
+        rows[i].armed = isSelected && !app.moreMenuOpen &&
+                        static_cast<int>(i) == app.hoveredRow;
         if (isSelected && app.selectionAnimation.active()) {
             const float span = static_cast<float>(app.selectionFromRow) -
                                static_cast<float>(app.selectionToRow);
@@ -1585,6 +1626,7 @@ void draw(AppState& app) {
             draw(app);
         }
     }
+    syncTimestampTimer(app, nextStampMs);
 }
 
 // The visible half of a status sentence (#77): failures, did-nothing
@@ -1727,6 +1769,10 @@ constexpr UINT_PTR kSelectionTimerId = 6;
 constexpr UINT_PTR kReloadTimerId = 3;
 constexpr UINT_PTR kHistorySaveTimerId = 4;
 constexpr UINT_PTR kIndexRebuildTimerId = 7;
+// AG8b: one-shot minute alignment so open relative timestamps ("just now",
+// "5 minutes ago") tick without a render loop - armed only while visible
+// and only when a drawn stamp is minute-granular.
+constexpr UINT_PTR kTimestampTimerId = 8;
 constexpr UINT kFrameIntervalMs = 16;
 
 // Triggering-source tags stamped onto each rebuild (see indexwatch::formatRebuildLine).
@@ -1737,6 +1783,26 @@ constexpr std::string_view kRebuildSourceTray = "tray";
 constexpr std::string_view kRebuildSourceUnknown = "unknown";
 constexpr UINT kReloadDebounceMs = 300;
 constexpr UINT kHistorySaveDebounceMs = 500;
+
+void syncTimestampTimer(AppState& app, std::uint64_t nextStampMs) {
+    if (app.popup == nullptr) return;
+    const bool wanted = app.visible && nextStampMs != 0;
+    if (!wanted) {
+        if (app.timestampTimerActive) {
+            KillTimer(app.popup, kTimestampTimerId);
+            app.timestampTimerActive = false;
+        }
+        return;
+    }
+    // Age-aligned by the caller (clipboard::RelativeTimeMsToNextChange), so
+    // the wake lands exactly when a visible stamp flips - not at a wall-clock
+    // boundary that may be up to a minute early or late.
+    const auto delay = static_cast<UINT>(
+        std::clamp<std::uint64_t>(nextStampMs, 250ull, 60'000ull));
+    if (SetTimer(app.popup, kTimestampTimerId, delay, nullptr) != 0) {
+        app.timestampTimerActive = true;
+    }
+}
 
 void flushHistory(AppState& app) {
     if (app.historySaveTimerActive && app.popup != nullptr) {
@@ -1949,6 +2015,12 @@ void refreshMoreMenu(AppState& app) {
         app.moreCount = popup::filterHelpItems(app.moreFilter.value(), app.moreItems);
         if (app.moreSelected >= app.moreCount) {
             app.moreSelected = app.moreCount > 0 ? app.moreCount - 1 : 0;
+        }
+        // AG8e: captions are never the highlight - step onto an entry.
+        if (app.moreCount > 0) {
+            app.moreSelected = static_cast<std::size_t>(popup::menuStepIndex(
+                std::span<const popup::MoreItem>(app.moreItems.data(), app.moreCount),
+                static_cast<int>(app.moreSelected), 0));
         }
         ensureMenuVisible();
         return;
@@ -2171,6 +2243,9 @@ void snapShow(AppState& app) {
     stopShowTimer(app);
     app.showAnimation.snap();
     setWindowTop(app, app.showFinalPos.y);
+    // AG8a: a snapped show is a finished show - the fade must not leave
+    // the composition visual stuck at a partial opacity.
+    if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
 }
 
 void snapActive(AppState& app) {
@@ -2188,9 +2263,15 @@ void tickShow(AppState& app) {
     const float progress = app.showAnimation.progress(now);
     setWindowTop(app, app.showFinalPos.y +
                           static_cast<int>(showOffsetPx(app, progress)));
+    // AG8a: the spec's show motion is fade-in PLUS a slight rise. The
+    // rise moves the window (above); the fade rides the DirectComposition
+    // visual's opacity - a compositor property change with no redraw, so
+    // render-on-demand is untouched (the hide path still trims).
+    gfx::setVisualState(*app.gfx, progress, 0.0f);
     if (!app.showAnimation.update(now)) {
         stopShowTimer(app);
         setWindowTop(app, app.showFinalPos.y);
+        gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
     }
 }
 
@@ -4897,8 +4978,10 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
     // (app::moveSelection), instead of wrapping around.
     case VK_UP:
         if (app.moreCount > 0) {
-            const int chosen = popup::pageClampedIndex(
-                static_cast<int>(app.moreSelected), -1, app.moreCount);
+            // AG8e: step through the help list skipping group captions.
+            const int chosen = popup::menuStepIndex(
+                std::span<const popup::MoreItem>(app.moreItems.data(), app.moreCount),
+                static_cast<int>(app.moreSelected), -1);
             if (chosen != static_cast<int>(app.moreSelected)) {
                 app.moreSelected = static_cast<std::size_t>(chosen);
                 notifyMenuItemSelected(app);
@@ -4907,8 +4990,9 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         return true;
     case VK_DOWN:
         if (app.moreCount > 0) {
-            const int chosen = popup::pageClampedIndex(
-                static_cast<int>(app.moreSelected), 1, app.moreCount);
+            const int chosen = popup::menuStepIndex(
+                std::span<const popup::MoreItem>(app.moreItems.data(), app.moreCount),
+                static_cast<int>(app.moreSelected), 1);
             if (chosen != static_cast<int>(app.moreSelected)) {
                 app.moreSelected = static_cast<std::size_t>(chosen);
                 notifyMenuItemSelected(app);
@@ -4917,11 +5001,14 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         return true;
     case VK_PRIOR:
     case VK_NEXT: {
-        // Pages by a full window of rows, like the list — not a fixed ±4.
+        // Pages by a full window of rows, like the list - not a fixed ±4.
+        // AG8e: captions are skipped (menuStepIndex), so a page lands on
+        // an explanation row.
         const int visible = static_cast<int>(app::visibleRowCount(app));
         const int delta = key == VK_PRIOR ? -visible : visible;
-        const int chosen =
-            popup::pageClampedIndex(static_cast<int>(app.moreSelected), delta, app.moreCount);
+        const int chosen = popup::menuStepIndex(
+            std::span<const popup::MoreItem>(app.moreItems.data(), app.moreCount),
+            static_cast<int>(app.moreSelected), delta);
         if (chosen != static_cast<int>(app.moreSelected)) {
             app.moreSelected = static_cast<std::size_t>(chosen);
             notifyMenuItemSelected(app);
@@ -5699,14 +5786,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 // Hand only over the inactive pill: clicking the active one
                 // changes nothing, so it keeps the arrow.
                 const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
-                hand = pillMode >= 0 && pillMode != (app->appsMode ? 0 : 1);
+                hand = pillMode >= 0; // AG8d: both pills are the affordance
             }
             if (!hand && app->gfx != nullptr && app->gfx->painter) {
                 hand = app->gfx->painter->capAt(xDip, yDip) >= 0;
             }
             if (!hand && app->moreMenuOpen) {
                 const details_layout::Widths widths = popupWidths(*app);
-                hand = popup::moreMenuRowAtPoint(
+                const int menuRow = popup::moreMenuRowAtPoint(
                            xDip, yDip, static_cast<float>(widths.listDip),
                            app->moreCount, popup::searchRowHeightDip(render::textScaleFactor()),
                            popup::menuRowHeightDip(render::textScaleFactor()),
@@ -5715,7 +5802,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                            popup::menuTopGapDip(render::textScaleFactor()),
                            popup::menuRowPaddingDip(render::textScaleFactor()),
                            app->moreScrollOffset,
-                            menuVisibleCountFor(*app, app->moreCount)) >= 0;
+                            menuVisibleCountFor(*app, app->moreCount));
+                // AG8e: a group caption is not clickable, so no hand.
+                hand = menuRow >= 0 && menuRow < static_cast<int>(app->moreCount) &&
+                       popup::menuRowSelectable(app->moreItems[static_cast<std::size_t>(menuRow)]);
             }
             if (!hand) {
                 hand = rowAtPoint(*app, pt.x, pt.y) >= 0;
@@ -5735,7 +5825,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
                 popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
                 moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset, menuVisibleCountFor(*app, app->moreCount));
-            if (item >= 0 && static_cast<std::size_t>(item) != app->moreSelected) {
+            if (item >= 0 && static_cast<std::size_t>(item) != app->moreSelected &&
+                static_cast<std::size_t>(item) < app->moreCount &&
+                // AG8e: captions never take the highlight.
+                popup::menuRowSelectable(app->moreItems[static_cast<std::size_t>(item)])) {
                 app->moreSelected = static_cast<std::size_t>(item);
                 draw(*app);
                 notifyMenuItemSelected(*app);
@@ -5791,15 +5884,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float scale = static_cast<float>(app->dpi) / 96.0f;
             const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
             const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
-            // Inactive mode pill click switches mode (mirrors Tab); the
-            // active pill is a no-op and falls through to focus handling.
+            // AG8d: the pills are the single mode-switch affordance -
+            // clicking the inactive pill switches (mirrors Tab), the
+            // active pill is an explicit no-op that returns focus to the
+            // query instead of silently doing nothing.
             if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
                 const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
-                if (pillMode >= 0 && (pillMode == 0) != app->appsMode) {
-                    switchMode(*app, pillMode == 0);
-                    onContentChanged(*app);
-                    notifyAccessibleEvent(*app, EVENT_OBJECT_NAMECHANGE, kRootChildSearch);
-                    notifyAccessibleFocus(*app);
+                if (pillMode >= 0) {
+                    if ((pillMode == 0) != app->appsMode) {
+                        switchMode(*app, pillMode == 0);
+                        onContentChanged(*app);
+                        notifyAccessibleEvent(*app, EVENT_OBJECT_NAMECHANGE, kRootChildSearch);
+                        notifyAccessibleFocus(*app);
+                    } else {
+                        SetFocus(hwnd);
+                    }
                     return 0;
                 }
             }
@@ -5818,6 +5917,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
                     moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset, menuVisibleCountFor(*app, app->moreCount));
                 if (menuRow >= 0) {
+                    // AG8e: clicking a group caption is inert (no
+                    // selection move, no action) - same bounded slice.
+                    if (static_cast<std::size_t>(menuRow) >= app->moreCount ||
+                        !popup::menuRowSelectable(
+                            app->moreItems[static_cast<std::size_t>(menuRow)])) {
+                        return 0;
+                    }
                     app->moreSelected = static_cast<std::size_t>(menuRow);
                     draw(*app);
                     // AE11: Help entries are explanations, not actions —
@@ -5867,13 +5973,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     beginSelectionSlide(*app, static_cast<std::size_t>(before),
                                         static_cast<std::size_t>(row));
                 }
-                // AF6: bind-first model kept (user decision) + a
-                // one-shot plain hint on the FIRST bind after show
-                // (once per show; never on keyboard navigation).
-                if (!activate && !app->clickBindHintShown) {
-                    app->clickBindHintShown = true;
-                    setStatus(*app, status::clickAgainToOpen());
-                    // AF6: grow for the hint's own status line (a bare
+                // AG1: bind-first model kept (user decision) + the plain
+                // hint on EVERY bind, not once per show - later binds
+                // used to be silent, which read as an inert first click.
+                // The armed row's outline (rows[i].armed) carries the
+                // same cue visually.
+                if (!activate) {
+                    setStatus(*app, status::clickAgainToOpen(app->appsMode));
+                    // Grow for the hint's own status line (a bare
                     // setStatus draw clips it at the old height).
                     onContentChanged(*app);
                 }
@@ -5983,6 +6090,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (app && wParam == kShowTimerId) tickShow(*app);
         else if (app && wParam == kSelectionTimerId) tickSelection(*app);
         else if (app && wParam == kCompactTimerId) tickCompact(*app);
+        else if (app && wParam == kTimestampTimerId) {
+            // AG8b: one wake per minute; the redraw re-arms only when a
+            // minute-granular stamp is still on screen.
+            KillTimer(hwnd, kTimestampTimerId);
+            app->timestampTimerActive = false;
+            draw(*app);
+        }
         else if (app && wParam == kReloadTimerId) {
             KillTimer(hwnd, kReloadTimerId);
             if (app->selfWritePending) {
@@ -6358,7 +6472,6 @@ void destroy(AppState& app) {
 
 void show(AppState& app) {
     if (app.popup == nullptr || app.visible) return;
-    app.clickBindHintShown = false; // AF6: hint is once per show
     app.previous = GetForegroundWindow();
     stopCompactTimer(app);
     app.compactAnimation.reset();
@@ -6367,6 +6480,7 @@ void show(AppState& app) {
     reposition(app, desiredHeightDip(app));
     RECT rect{};
     if (GetWindowRect(app.popup, &rect)) app.showFinalPos = {rect.left, rect.top};
+    bool showAnimating = false;
     if (app.gfx != nullptr && motionAllowed(app)) {
         const std::int64_t now = static_cast<std::int64_t>(GetTickCount64());
         app.showAnimation.reset();
@@ -6375,11 +6489,17 @@ void show(AppState& app) {
                               static_cast<int>(showOffsetPx(app, 0.0f)));
         if (SetTimer(app.popup, kShowTimerId, kFrameIntervalMs, nullptr) != 0) {
             app.showTimerActive = true;
+            showAnimating = true;
         } else {
             app.showAnimation.snap();
             setWindowTop(app, app.showFinalPos.y);
         }
     }
+    // AG8a: start the fade at (near) transparent before the window is
+    // shown, so the first visible frame is not a full-opacity flash that
+    // then dims. The rise and the fade share the one timeline; motion-off
+    // shows at full opacity immediately.
+    if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, showAnimating ? 0.0f : 1.0f, 0.0f);
     draw(app);
     SetWindowPos(app.popup, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -6394,7 +6514,10 @@ void show(AppState& app) {
     // its HBITMAP lands via kIconReadyMessage. No per-row deadline beyond the
     // top row is enforced — rows 2..k arrive as the worker finishes them.
     primeVisibleRowIcons(app);
-    if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
+    // AG8a: the fade's own timer owns opacity while it runs (tickShow sets
+    // it and finishes at 1.0); only an un-animated show forces full
+    // opacity here.
+    if (app.gfx != nullptr && !showAnimating) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);
     notifyAccessibleEvent(app, EVENT_OBJECT_SHOW, CHILDID_SELF);
     notifyStructureChanged(app);
     notifyAccessibleFocus(app);
@@ -6453,6 +6576,10 @@ void hide(AppState& app) {
     stopShowTimer(app);
     app.showAnimation.snap();
     setWindowTop(app, app.showFinalPos.y);
+    if (app.popup != nullptr && app.timestampTimerActive) {
+        KillTimer(app.popup, kTimestampTimerId); // AG8b: no ticks while hidden
+        app.timestampTimerActive = false;
+    }
     stopCompactTimer(app);
     app.compactAnimation.reset();
     if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);

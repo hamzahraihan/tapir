@@ -7,6 +7,7 @@
 
 #include "fuzzy.h"
 #include "input.h"
+#include "status_format.h"
 
 namespace tapir::popup {
 
@@ -57,13 +58,16 @@ std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
 }
 
 std::span<const MoreItem> helpItems() noexcept {
+  // AG8e: grouped with captions (AC10's wording unchanged) so the flat
+  // 16-entry run reads as a reference instead of a wall. Headers are
+  // HelpHeader rows: skipped by selection/hover/click and never matched
+  // by the filter (filterHelpItems).
   static constexpr MoreItem kHelp[]{
+      {MoreAction::HelpHeader, L"Modes"},
       {MoreAction::HelpText, L"Tab — switch Apps / Clipboard"},
+      {MoreAction::HelpHeader, L"Keyboard"},
       {MoreAction::HelpText, L"Enter — open / paste selected"},
       {MoreAction::HelpText, L"Shift+Enter — copy only (Clipboard)"},
-      {MoreAction::HelpText, L"Del — delete entry or forward-delete text"},
-      {MoreAction::HelpText, L"Ctrl+Z — undo text / deletion"},
-      {MoreAction::HelpText, L"Ctrl+D (clipboard) — toggle details pane"},
       {MoreAction::HelpText, L"Ctrl+K — actions menu"},
       {MoreAction::HelpText, L"Esc — close menu / clear / hide"},
       // AC10: previously omitted chords and mouse paths, one line each.
@@ -71,13 +75,47 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpText, L"Ctrl+PageUp/PageDown — scroll details pane"},
       {MoreAction::HelpText, L"Ctrl+Shift+Delete — delete all unpinned"},
       {MoreAction::HelpText, L"Right — accept ghost completion"},
+      {MoreAction::HelpHeader, L"Editing"},
+      {MoreAction::HelpText, L"Del — delete entry or forward-delete text"},
+      {MoreAction::HelpText, L"Ctrl+Z — undo text / deletion"},
+      {MoreAction::HelpText, L"Ctrl+D (clipboard) — toggle details pane"},
+      // AD11: caret-end Delete sentence.
+      {MoreAction::HelpText, L"Del at end — nothing after the cursor"},
+      {MoreAction::HelpHeader, L"Mouse"},
       {MoreAction::HelpText, L"Right-click row — actions menu"},
       {MoreAction::HelpText, L"Click a cap — run its action"},
-      // AD11: caret-end Delete sentence, two-press offscreen Enter.
-      {MoreAction::HelpText, L"Del at end — nothing after the cursor"},
+      {MoreAction::HelpHeader, L"Offscreen"},
+      // AD11: two-press offscreen Enter.
       {MoreAction::HelpText, L"Enter offscreen — scrolls first, press again"},
   };
   return kHelp;
+}
+
+bool menuRowSelectable(const MoreItem& item) noexcept {
+  return item.action != MoreAction::HelpHeader;
+}
+
+int menuStepIndex(std::span<const MoreItem> items, int from, int delta) noexcept {
+  const int count = static_cast<int>(items.size());
+  if (count == 0) return 0;
+  int i = from + delta;
+  if (i < 0) i = 0;
+  if (i >= count) i = count - 1;
+  const int step = delta < 0 ? -1 : 1;
+  while (i >= 0 && i < count && !menuRowSelectable(items[static_cast<std::size_t>(i)])) {
+    i += step;
+  }
+  if (i < 0 || i >= count) {
+    // Walk ran off the end: fall back to the nearest selectable row on the
+    // other side (a clamped arrow should still land somewhere useful).
+    i = from;
+    while (i >= 0 && i < count &&
+           !menuRowSelectable(items[static_cast<std::size_t>(i)])) {
+      i -= step;
+    }
+    if (i < 0 || i >= count) return from;
+  }
+  return i;
 }
 
 std::size_t filterHelpItems(std::wstring_view query,
@@ -86,6 +124,12 @@ std::size_t filterHelpItems(std::wstring_view query,
   std::size_t written = 0;
   for (const MoreItem& item : items) {
     if (written == out.size()) break;
+    // AG8e: captions are structure, not matches - shown only on the
+    // unfiltered list, never resurrected by a query.
+    if (item.action == MoreAction::HelpHeader) {
+      if (query.empty()) out[written++] = item;
+      continue;
+    }
     std::size_t queryIndex = 0;
     for (std::size_t i = 0; i < item.label.size() && queryIndex < query.size(); ++i) {
       if (fuzzy::Fold(item.label[i]) == fuzzy::Fold(query[queryIndex])) ++queryIndex;
@@ -93,6 +137,25 @@ std::size_t filterHelpItems(std::wstring_view query,
     if (queryIndex == query.size()) out[written++] = item;
   }
   return written;
+}
+
+std::wstring_view appsEmptyLabel(bool indexReady, std::size_t appCount,
+                                 bool hasQuery,
+                                 std::int64_t buildAgeMs) noexcept {
+  if (!indexReady) {
+    // AG6: a first build that never publishes used to leave
+    // `Loading apps...` up forever with no hint that anything was wrong.
+    if (buildAgeMs >= kAppsSlowLoadMs) {
+      return L"Apps did not load \u2014 refresh from the tray menu";
+    }
+    return L"Loading apps...";
+  }
+  if (appCount == 0) return L"No apps found";
+  // Only a real query against a populated index can rightly blame the
+  // query; with an empty query an empty list would be a bug, and the
+  // neutral sentence is still better than a false "no apps" claim.
+  if (!hasQuery) return L"No results";
+  return L"No results \u2014 try fewer letters";
 }
 
 std::size_t filterMoreActions(bool appsMode, bool packagedApp, bool hasSelection,
@@ -523,15 +586,20 @@ bool emptyPasteWouldDestroySelection(bool hasSelection) noexcept {
 
 StatusPersistence statusPersistence(std::wstring_view status) noexcept {
   if (status.empty()) return StatusPersistence::ClearOnEdit;
-  // Failure class: every ✕ sentence (AE9) persists across edits.
-  if (status.size() >= 2 && status[0] == L'\u2715' && status[1] == L' ')
-    return StatusPersistence::PersistOnEdit;
-  // Undo-promising sentences persist (typing the fix must not erase
-  // the sentence explaining undo; X1 capture still replaces on capture).
+  // Undo-promising sentences persist first: typing the fix must not
+  // erase the sentence explaining undo (X1 capture still replaces).
   if (statusPromisesUndo(status)) return StatusPersistence::PersistOnEdit;
   // AF4/AD8: the pending-on-show capture notice is failure-class even
   // though it carries no ✕ — it must survive the first keystroke.
   if (status == L"New copy \u2014 the deletion can no longer be undone")
+    return StatusPersistence::PersistOnEdit;
+  // AG8g: a pure context notice (✕ sentence or not) explains the current
+  // context - unavailable here / nothing to act on - so an unrelated edit
+  // clears it like any plain notice. Failures with a remedy keep their
+  // explanation: they persist below.
+  if (status::isContextNotice(status)) return StatusPersistence::ClearOnEdit;
+  // Failure class: every other ✕ sentence (AE9) persists across edits.
+  if (status.size() >= 2 && status[0] == L'\u2715' && status[1] == L' ')
     return StatusPersistence::PersistOnEdit;
   return StatusPersistence::ClearOnEdit;
 }

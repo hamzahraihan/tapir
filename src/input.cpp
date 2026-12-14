@@ -50,6 +50,17 @@ std::size_t snapCodePointBoundary(std::wstring_view text, std::size_t offset) no
     return offset;
 }
 
+std::size_t codePointCount(std::wstring_view text) noexcept {
+    // AG8c: a well-formed surrogate pair is one code point, so subtract
+    // one unit per pair. A lone surrogate counts as one unit (the count
+    // stays a true upper bound on visible characters for malformed text).
+    std::size_t count = text.size();
+    for (std::size_t i = 1; i < text.size(); ++i) {
+        if (isHighSurrogate(text[i - 1]) && isLowSurrogate(text[i])) --count;
+    }
+    return count;
+}
+
 std::wstring_view TextBuffer::value() const noexcept { return text_; }
 std::size_t TextBuffer::caret() const noexcept { return caret_; }
 

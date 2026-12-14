@@ -15,6 +15,11 @@ namespace tapir::input {
 std::size_t snapCodePointBoundary(std::wstring_view text,
                                   std::size_t offset) noexcept;
 
+// AG8c: number of Unicode code points in `text` - a surrogate pair
+// counts once, so a char-count label matches what the user sees (one
+// emoji is one character, not two UTF-16 units).
+std::size_t codePointCount(std::wstring_view text) noexcept;
+
 class TextBuffer {
 public:
     std::wstring_view value() const noexcept;

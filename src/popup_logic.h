@@ -22,7 +22,11 @@ enum class MoreAction {
   // AB1: opens the help list (the menu surface itself, entries = chord
   // explanations); HelpText rows are those explanations (non-actionable:
   // Enter/click just closes the menu).
-  Help, HelpText
+  Help, HelpText,
+  // AG8e: a non-selectable group caption inside the help list ("Keyboard",
+  // "Mouse", ...). Drawn as a section-style row; arrows/paging/hover/click
+  // skip it, and filtering never matches it.
+  HelpHeader
 };
 
 struct MoreItem {
@@ -42,11 +46,36 @@ std::size_t filterMoreActions(bool appsMode, bool packagedApp, bool hasSelection
                               std::wstring_view query,
                               std::span<MoreItem> out) noexcept;
 
-// AB1: the help list shown in the More menu after activating Help —
+// AB1: the help list shown in the More menu after activating Help -
 // entries are the core chord/mode explanations, filterable like actions.
+// AG8e: grouped under HelpHeader captions (Modes/Keyboard/Editing/Mouse/
+// Offscreen); the captions are skipped by selection and filtering.
 std::span<const MoreItem> helpItems() noexcept;
 std::size_t filterHelpItems(std::wstring_view query,
                             std::span<MoreItem> out) noexcept;
+// AG8e: whether a menu row can take the highlight. HelpHeader captions
+// cannot - every selection path (keys, paging, hover, click, opening the
+// list) resolves through this predicate and menuStepIndex below.
+bool menuRowSelectable(const MoreItem& item) noexcept;
+// AG8e: `from + delta` clamped into [0, count) and then walked past any
+// HelpHeader caption in the direction of travel (falling back to the
+// nearest selectable row at the other end when the walk runs out).
+int menuStepIndex(std::span<const MoreItem> items, int from, int delta) noexcept;
+
+// AG6: how long a first app-index build may run before the empty state
+// stops saying `Loading apps...` and admits the load may have failed
+// (15 s: a cold AppsFolder enumeration is seconds, not minutes).
+inline constexpr std::int64_t kAppsSlowLoadMs = 15'000;
+// AG6: the Apps empty-state sentence, from index state instead of the
+// query alone. Not ready and still within the threshold -> building;
+// not ready past it -> load-failure sentence naming the tray rescan path;
+// ready but empty -> `No apps found` (never `try fewer letters` for a
+// query that is empty or an index that has nothing to match); only a
+// ready, non-empty index with a non-empty query that matched nothing
+// blames the query. `buildAgeMs` < 0 means unknown (treat as building).
+std::wstring_view appsEmptyLabel(bool indexReady, std::size_t appCount,
+                                 bool hasQuery,
+                                 std::int64_t buildAgeMs) noexcept;
 
 EnterAction enterAction(bool appsMode, bool shift) noexcept;
 // Bar-cap and menu labels that name the pin toggle's resulting action, so
