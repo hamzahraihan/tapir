@@ -448,15 +448,14 @@ SectionPlan planSections(const AppState& app) {
     }
     const std::size_t visible = std::min(app::visibleRowCount(app), kMaxResults);
 
-    if (!app.appsMode) {
-        // AC7: only the empty query is recency-ordered ("Recent"). A
-        // filtered list is in fuzzy-score order, so it carries no
-        // section header rather than a false recency label.
-        const std::wstring_view label =
-            popup::clipboardSectionLabel(app.text.value().empty());
+    if (!app.appsMode && app.text.value().empty()) {
+        // AC7: only the empty query is recency-ordered ("Recent").
+        const std::wstring_view label = popup::clipboardSectionLabel(true);
         if (!label.empty()) plan.sections[plan.count++] = {label, 0, visible};
         return plan;
     }
+    // AF7: a filtered Clipboard list is fuzzy-score ordered like Apps,
+    // so it takes the same truthful Best match/Other split below.
     if (!app.text.value().empty()) {
         if (visible > 1) {
             plan.sections[plan.count++] = {L"Best match", 0, 1};
@@ -540,6 +539,13 @@ struct CommandBarBuild {
     // Owned label for the clear-all confirm cap (kind 8, W3); the view
     // carries a view into it, like offscreenLabel.
     std::wstring confirmLabel;
+    // AF1: owned hover-marked cap labels (" Paste (hovered)" etc.);
+    // the view carries views into whichever are non-empty this build.
+    std::wstring hoverPrimaryLabel;
+    std::wstring hoverPinLabel;
+    std::wstring hoverDeleteLabel;
+    std::wstring hoverShiftLabel;
+    std::wstring hoverDetailsLabel;
     bool wrapped = false;
     // Z2: identity of this exact bar (caps/status/width) for matching a
     // painter-measured wrap verdict back to a later build.
@@ -558,7 +564,7 @@ struct CommandBarBuild {
     // order instead of builder order.
     std::size_t leftLine2Fields[6]{};
     std::size_t leftLine2Count = 0;
-    bool rightShownByField[3] = {true, true, true};
+    bool rightShownByField[4] = {true, true, true, true}; // + AF8 Help
     bool decisionValid = false;
 };
 CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState);
@@ -828,6 +834,17 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         selectionOffscreen
             ? std::wstring(popup::primaryCapLabel(true, app.appsMode))
             : std::wstring{};
+    // AF1: acting-on-hovered = the effective target IS the hovered row
+    // and differs from the keyboard selection (target==hovered!=sel).
+    // Entry-acting cap labels then carry an explicit "(hovered)"
+    // marker (builder -> painter -> spoken hints -> Z2 signature);
+    // the fill-vs-outline row distinction alone was too subtle.
+    const bool actingHovered =
+        popup::actingOnHoveredRow(app.hoveredRow, app.scrollOffset,
+                                  app.selected, app.moreMenuOpen) &&
+        targetIndex >= 0 && app.hoveredRow >= 0 &&
+        static_cast<std::size_t>(targetIndex) ==
+            app.scrollOffset + static_cast<std::size_t>(app.hoveredRow);
     // While the menu is open the command bar stays below the card and the
     // primary hint becomes the way out (Esc closes the menu). In the empty
     // state the primary slot carries the recovery key instead: Esc clears
@@ -860,29 +877,57 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // (activation only closes), so the Esc Close more-slot would be a
     // second, duplicate Close cap — collapse to the one primary cap
     // (Esc still closes the menu from the keyboard).
+    if (actingHovered && !selectionOffscreen && !app.moreMenuOpen &&
+        !showEmptyState) {
+        build.hoverPrimaryLabel =
+            popup::hoverMarkedCapLabel(build.view.primaryLabel, true);
+        build.view.primaryLabel = build.hoverPrimaryLabel;
+    }
     build.view.moreKey = app.moreMenuOpen ? L"Esc" : L"Ctrl+K";
     build.view.moreLabel = app.moreMenuOpen ? L" Close" : L" Actions";
     build.view.showMore = !(app.moreMenuOpen && app.moreMenuHelp);
+    // AF8: visible "?" Help cap next to Actions from the cold-open bar
+    // (kind 10; opens the help list directly). Hidden while the menu
+    // is open — the Esc Close slot owns the exit there.
+    build.view.helpKey = app.moreMenuOpen ? L"" : L"?";
+    build.view.helpLabel = app.moreMenuOpen ? L"" : L" Help";
     build.view.showFilter =
         !app.moreMenuOpen && !app.text.value().empty() && !showEmptyState;
-    // AA2/AB2/AC1: Delete forward-edits text and deletes the entry only
-    // from an empty field — the cap relabels to the action it will take
-    // ("Delete text" vs "Delete", popup::deleteCapLabel; AA2 keyboard
-    // semantics unchanged, label only). AC1: at the caret end with a
-    // collapsed selection forward-delete would no-op, so the cap hides.
-    // Also hidden in Apps mode, while the menu is open, and in the empty
+    // AA2/AB2/AC1/AF2: Delete forward-edits text and deletes the entry
+    // only from an empty field — the cap relabels to the action it will
+    // take ("Delete text" vs "Delete", popup::deleteCapLabel; AA2
+    // keyboard semantics unchanged). AF2: at the caret end with a
+    // collapsed selection forward-delete would no-op, so the cap stays
+    // VISIBLE but dimmed (deleteCapDimmed) instead of vanishing. Also
+    // hidden in Apps mode, while the menu is open, and in the empty
     // state. The caret/selection state flows in here, and the label
-    // flows into the Z2 signature below (finding AC1) and the spoken
-    // hints; the cap-3 click branches on this same label for parity.
+    // (plus dimmed state) flows into the Z2 signature below and the
+    // spoken hints; the cap-3 click branches on this same label/state
+    // for parity (dimmed click = Del key's Nothing-after-cursor note).
     const std::wstring_view deleteLabel = popup::deleteCapLabel(
         app.appsMode, app.moreMenuOpen, showEmptyState, app.text.value(),
         app.text.caret(), app.text.hasSelection());
     build.view.deleteKey = deleteLabel.empty() ? L"" : L"Del";
     build.view.deleteLabel = deleteLabel;
+    build.view.deleteDimmed = popup::deleteCapDimmed(
+        app.appsMode, app.moreMenuOpen, showEmptyState, app.text.value(),
+        app.text.caret(), app.text.hasSelection());
+    if (actingHovered && deleteLabel == L" Delete") {
+        // AF1: the entry-delete cap names the hovered entry it acts on
+        // ("Delete text" acts on the field text, never row-marked).
+        build.hoverDeleteLabel =
+            popup::hoverMarkedCapLabel(deleteLabel, true);
+        build.view.deleteLabel = build.hoverDeleteLabel;
+    }
     build.view.pinKey = (app.appsMode || showEmptyState || app.moreMenuOpen) ? L"" : L"Ctrl+P";
     build.view.pinLabel = (app.appsMode || showEmptyState || app.moreMenuOpen)
                                  ? L""
                                  : popup::pinCapLabel(targetPinned(app));
+    if (actingHovered && !build.view.pinLabel.empty()) {
+        build.hoverPinLabel =
+            popup::hoverMarkedCapLabel(build.view.pinLabel, true);
+        build.view.pinLabel = build.hoverPinLabel;
+    }
     // Shift+Enter copies without pasting in Clipboard mode; in Apps it has
     // no action (only the explanatory sentence), so no cap there. The undo
     // cap tracks its snapshot — including the empty state right after a
@@ -901,6 +946,12 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             ? (selectionOffscreen ? std::wstring_view(L" Scroll to entry")
                                   : std::wstring_view(L" Copy"))
             : L"";
+    if (actingHovered && !selectionOffscreen &&
+        !build.view.shiftEnterLabel.empty()) {
+        build.hoverShiftLabel =
+            popup::hoverMarkedCapLabel(build.view.shiftEnterLabel, true);
+        build.view.shiftEnterLabel = build.hoverShiftLabel;
+    }
     // The undo cap shows while a snapshot exists, except while the More
     // menu is open (the bar there is Esc Close). Under bar load its
     // rank-3 yield wraps the bar so it flows to line 2 (AA1
@@ -929,6 +980,14 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.detailsKey = showDetailsCap ? L"Ctrl+D" : L"";
     build.view.detailsLabel =
         showDetailsCap ? popup::detailsCapLabel(detailsShown(app)) : L"";
+    if (actingHovered && showDetailsCap) {
+        // AF4(d) oracle extra: the Details cap toggles the pane for
+        // the acted-on (hovered) entry — mark it like the other
+        // entry-acting caps (spoken/signature flow via the view label).
+        build.hoverDetailsLabel =
+            popup::hoverMarkedCapLabel(build.view.detailsLabel, true);
+        build.view.detailsLabel = build.hoverDetailsLabel;
+    }
     // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
     // is always empty and this hint never appears there.
     const bool ghostOnScreen =
@@ -966,21 +1025,23 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             }
         };
         // Yield ranks mirror the renderer's precedence chain (decideBarLayout):
-        // Pin/Details first, then Del, Undo, Complete; Confirm (rank 0)
-        // never yields while armed. Field order: Del, Pin, Undo,
+        // AF5: Pin/Details/Complete yield first as a group (contextual,
+        // non-destructive), then Del (destructive), then Undo; Confirm
+        // (rank 0) never yields while armed. Primary + Actions stay
+        // anchored (right segment). Field order: Del, Pin, Undo,
         // Complete, Confirm, Details (the builder/draw order).
         const auto rebuildLeftCaps = [&]() {
             leftCount = 0;
             addLeft(build.view.deleteKey, build.view.deleteLabel, 2, 0);
             addLeft(build.view.pinKey, build.view.pinLabel, 1, 1);
             addLeft(build.view.undoKey, build.view.undoLabel, 3, 2);
-            addLeft(build.view.completeKey, build.view.completeLabel, 4, 3);
+            addLeft(build.view.completeKey, build.view.completeLabel, 1, 3);
             addLeft(build.view.confirmKey, build.view.confirmLabel, 0, 4);
             addLeft(build.view.detailsKey, build.view.detailsLabel, 1, 5);
         };
         rebuildLeftCaps();
-        std::array<popup::BarCapText, 3> rightCaps{};
-        std::array<std::size_t, 3> rightField{};
+        std::array<popup::BarCapText, 4> rightCaps{};
+        std::array<std::size_t, 4> rightField{};
         std::size_t rightCount = 0;
         const auto rebuildRightCaps = [&]() {
             rightCount = 0;
@@ -996,6 +1057,8 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             if (build.view.showMore) {
                 addRight(build.view.moreKey, build.view.moreLabel, 2);
             }
+            // AF8: field 3 = Help ("?" cap, kind 10), next to Actions.
+            addRight(build.view.helpKey, build.view.helpLabel, 3);
         };
         rebuildRightCaps();
         // The funnel word always draws beside the glyph (U8), at any width.
@@ -1054,6 +1117,12 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             appendPart(build.view.shiftEnterLabel);
             appendPart(build.view.detailsKey);
             appendPart(build.view.detailsLabel);
+            appendPart(build.view.helpKey);
+            appendPart(build.view.helpLabel);
+            // AF2/Z2: the dimmed state is bar identity too (same label
+            // text, inert drawing + non-actionable spoken hint).
+            appendPart(build.view.deleteDimmed ? std::wstring_view(L"dimmed")
+                                               : std::wstring_view{});
             appendPart(build.offscreenLabel);
             appendPart(build.view.showFilter ? std::wstring_view(L"filter")
                                              : std::wstring_view{});
@@ -1159,8 +1228,8 @@ std::wstring barHintText(const AppState& app) {
         out += L".";
     };
     // Field order 0..5 = Del, Pin, Undo, Complete, Confirm, Details
-    // (builder/draw order), cap kinds 3, 4, 5, 7, 8, 9; 0..2 right =
-    // primary (1), Shift+Enter (6), more slot (2).
+    // (builder/draw order), cap kinds 3, 4, 5, 7, 8, 9; 0..3 right =
+    // primary (1), Shift+Enter (6), more slot (2), Help (10, AF8).
     const auto drawnLine = [&](int kind) {
         if (app.gfx == nullptr || !app.gfx->painter.has_value()) return -1;
         return app.gfx->painter->drawnCapLine(kind);
@@ -1173,14 +1242,23 @@ std::wstring barHintText(const AppState& app) {
         return build.wrapped ? 2 : 0;
     };
     const auto rightShown = [&](std::size_t field) {
-        constexpr int kKinds[3] = {1, 6, 2};
+        constexpr int kKinds[4] = {1, 6, 2, 10};
         const int drawn = drawnLine(kKinds[field]);
         if (drawn >= 0) return drawn > 0;
         return !build.decisionValid || build.rightShownByField[field];
     };
     const auto addField = [&](std::size_t field) {
         switch (field) {
-        case 0: add(bar.deleteKey, bar.deleteLabel); break;
+        case 0:
+            if (bar.deleteDimmed) {
+                // AF2: spoken truthfully — the dimmed cap is named as
+                // the no-op it is, never as an actionable Delete.
+                if (!out.empty()) out += L" ";
+                out += L"Del Delete text (nothing after cursor).";
+            } else {
+                add(bar.deleteKey, bar.deleteLabel);
+            }
+            break;
         case 1: add(bar.pinKey, bar.pinLabel); break;
         case 2: add(bar.undoKey, bar.undoLabel); break;
         case 3: add(bar.completeKey, bar.completeLabel); break;
@@ -1197,6 +1275,7 @@ std::wstring barHintText(const AppState& app) {
     if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel);
     if (rightShown(1)) add(bar.shiftEnterKey, bar.shiftEnterLabel);
     if (bar.showMore && rightShown(2)) add(bar.moreKey, bar.moreLabel);
+    if (rightShown(3)) add(bar.helpKey, bar.helpLabel);
     // AC6: line-2 caps speak in the drawn (yield-rank) order; any field
     // the painter put on line 2 that the estimated order did not foresee
     // (one-frame transient) follows in builder order, never dropped.
@@ -1265,6 +1344,10 @@ void draw(AppState& app) {
     // in the filter) instead of forcing a collapsed caret.
     view.search.selection = app.moreMenuOpen
         ? app.moreFilter.selection() : app.text.selection();
+    // AF11(v): mirror the active-filter state in the search row glyph.
+    view.search.filtered = app.moreMenuOpen
+                               ? !app.moreFilter.value().empty()
+                               : !app.text.value().empty();
     view.search.focused = app.focused;
     view.search.glyph = glyph;
     view.search.ghost = app.moreMenuOpen ? L""
@@ -1368,8 +1451,9 @@ void draw(AppState& app) {
             menuVisibleCountFor(app, app.moreCount);
         view.menu.help = app.moreMenuHelp;
         if (app.moreMenuHelp) {
-            // AD7: the band names the surface, not a row.
-            menuItemLabel = L"Help";
+            // AD7/AF8: the band names the surface, not a row, and says
+            // how help entries behave — they only close (Enter/Esc).
+            menuItemLabel = L"Help \u2014 Enter/Esc closes";
             view.menu.itemLabel = menuItemLabel;
         } else if (moreMenuNamesItem(app)) {
             // The same title/preview the selected row shows, through the
@@ -1549,6 +1633,12 @@ void setStatus(AppState& app, std::wstring_view text) {
 
 void clearStatus(AppState& app) {
     disarmClearAll(app);
+    // AF4(a): a clear resets the raise dedupe, so the cleared value
+    // (and a later identical set) always raise exactly once.
+    app.statusRaiseLastValid = false;
+    app.statusRaiseLastText.clear();
+    app.statusRaiseRootValid = false;
+    app.statusRaiseRootText.clear();
     if (app.statusText.empty()) return;
     app.statusText.clear();
     ++app.statusRevision; // AD3: see setStatus
@@ -1559,6 +1649,16 @@ void clearStatus(AppState& app) {
         draw(app);
         notifyStatusChanged(app); // Z1: cleared value pushed too
     }
+}
+
+// AF4: classification at the clear-on-edit funnel. A query-changing
+// edit clears only ClearOnEdit sentences (plain confirmations/prompts);
+// failure-class (✕), undo-promising and pending-on-show sentences
+// persist until the next action attempt sets its own sentence, Esc/
+// dismiss clears, or a capture replaces a dead undo promise (X1).
+bool statusClearsOnEdit(const AppState& app) noexcept {
+    return popup::statusPersistence(app.statusText) ==
+           popup::StatusPersistence::ClearOnEdit;
 }
 
 // AD3: after a Ctrl+Z TEXT-undo step (precedence unchanged, Z4), a live
@@ -2260,10 +2360,13 @@ bool copyToClipboard(HWND hwnd, const std::wstring& text) {
     return false;
 }
 
-// AE12: distinguishes "clipboard unavailable" (locked after retries,
-// no CF_UNICODETEXT format, or unreadable data — std::nullopt, the
-// edit is a NO-OP with a failure sentence) from genuinely empty text
-// (a present format holding "" — the replace-with-empty stands).
+// AE12/AF11(iii): distinguishes "clipboard unavailable" (locked after
+// retries, no CF_UNICODETEXT format, or unreadable data — std::nullopt,
+// the edit is a NO-OP with a failure sentence) from genuinely empty
+// text (a present format holding ""). AF11(iii): with a live selection
+// the empty replace is ALSO a no-op (+ plain "Clipboard is empty"
+// notice) — it would silently destroy the selected query/filter text;
+// with a collapsed caret replace("") is already a no-op.
 std::optional<std::wstring> pasteFromClipboard(HWND hwnd) {
     for (int attempt = 0; attempt < 5; ++attempt) {
         if (!OpenClipboard(hwnd)) {
@@ -3613,7 +3716,17 @@ public:
         buffer.replace(value);
         const std::wstring after(app_.moreMenuOpen ? app_.moreFilter.value()
                                                    : app_.text.value());
-        if (popup::queryChangedByEdit(before, after)) clearStatus(app_);
+        // AF4(b): a persistent-class sentence survives this edit too
+        // and re-announces once below (subject to the AF4(a) dedupe) —
+        // mirroring the WM_CHAR/dispatchEditing path exactly.
+        bool persistedStatus = false;
+        if (popup::queryChangedByEdit(before, after)) {
+            if (statusClearsOnEdit(app_)) {
+                clearStatus(app_);
+            } else {
+                persistedStatus = true;
+            }
+        }
         onContentChanged(app_);
         // AD11 B(k): an identical SetValue still mutated the buffer
         // above (caret/undo), but it raises no VALUECHANGE — nothing
@@ -3621,6 +3734,7 @@ public:
         if (popup::queryChangedByEdit(before, after)) {
             notifyAccessibleEvent(app_, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
         }
+        if (persistedStatus) notifyStatusChanged(app_);
         return S_OK;
     }
 
@@ -4280,14 +4394,22 @@ private:
         case Node::Status: {
             // AE7/AE6: the status sentence's own line — the bar's last
             // line at the window bottom, spanning the list width.
+            // AF11(ii): with no sentence live the node is empty — a
+            // zero-height rect at the window bottom, never a phantom
+            // bar-height rect pointing at the last caps line.
             RECT rect{};
             if (!GetClientRect(app_.popup, &rect)) return false;
             const float barH =
                 popup::commandBarHeightDip(render::textScaleFactor());
             *pxLeft = origin.x;
+            *pcxWidth = static_cast<long>(std::lround(listW * scale));
+            if (app_.statusText.empty()) {
+                *pyTop = origin.y + (rect.bottom - rect.top);
+                *pcyHeight = 0;
+                return true;
+            }
             *pyTop = origin.y + (rect.bottom - rect.top) -
                      static_cast<long>(std::lround(barH * scale));
-            *pcxWidth = static_cast<long>(std::lround(listW * scale));
             *pcyHeight = static_cast<long>(std::lround(barH * scale));
             return true;
         }
@@ -4395,6 +4517,14 @@ void notifyMenuClosed(AppState& app) noexcept {
 // (see ui-spec §4.5) — structure only is claimed.
 void notifyStatusChanged(AppState& app) noexcept {
     if (!app.visible || !g_accessibleRoot) return;
+    // AF4(a): dedupe identical raises per target (Status Name, Root
+    // HelpText). A persisted sentence re-announced on every
+    // query-changing keystroke raised once per keystroke (20 identical
+    // raises); now each target raises only when its value changes, until
+    // clearStatus/hide resets the records. Tracking the pair (value,
+    // target) means a target that was unreachable at raise time (compact
+    // collapsed: no Status bar node) still gets its first raise when it
+    // appears. Clear→set-same-text still raises (clear resets).
     const auto raise = [](AccessibleNode* node, PROPERTYID property,
                           const std::wstring& value) noexcept {
         if (node == nullptr) return;
@@ -4414,13 +4544,19 @@ void notifyStatusChanged(AppState& app) noexcept {
     const RootSlots slots = rootSlotsFor(app);
     if (slots.status) {
         AccessibleNode* statusNode = accessibleSlotObject(app, slots.statusId);
-        if (statusNode != nullptr) {
+        if (statusNode != nullptr &&
+            !(app.statusRaiseLastValid && app.statusRaiseLastText == app.statusText)) {
             raise(statusNode, UIA_NamePropertyId, app.statusText);
+            notifyAccessibleEvent(app, EVENT_OBJECT_NAMECHANGE, slots.statusId);
+            app.statusRaiseLastText = app.statusText;
+            app.statusRaiseLastValid = true;
         }
-        notifyAccessibleEvent(app, EVENT_OBJECT_NAMECHANGE, slots.statusId);
     }
-    raise(g_accessibleRoot.Get(), UIA_HelpTextPropertyId,
-          g_accessibleRoot->descriptionText());
+    const std::wstring rootText = g_accessibleRoot->descriptionText();
+    if (app.statusRaiseRootValid && app.statusRaiseRootText == rootText) return;
+    raise(g_accessibleRoot.Get(), UIA_HelpTextPropertyId, rootText);
+    app.statusRaiseRootText = rootText;
+    app.statusRaiseRootValid = true;
 }
 
 void ensureAccessibleRoot(AppState& app) {
@@ -4889,7 +5025,15 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
         if (GetKeyState(VK_CONTROL) & 0x8000) {
             if (const std::optional<std::wstring> pasted =
                     pasteFromClipboard(hwnd)) {
-                app.moreFilter.replace(*pasted);
+                // AF11(iii): engaged-empty must not delete the filter
+                // selection — no-op + plain notice instead.
+                if (pasted->empty() &&
+                    popup::emptyPasteWouldDestroySelection(
+                        app.moreFilter.hasSelection())) {
+                    setStatus(app, status::clipboardEmpty());
+                } else {
+                    app.moreFilter.replace(*pasted);
+                }
             } else {
                 setStatus(app, status::pasteUnavailable());
             }
@@ -4929,14 +5073,25 @@ bool dispatchEditing(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
     // cut confirmation, AD3's rebuilt delete sentence) survives its own
     // edit: AD3 tells them apart by statusRevision, which setStatus/
     // clearStatus bump even when the rebuilt text equals the old one.
+    // AF4: persistent-class sentences (✕ failures, undo promises,
+    // pending-on-show notices) survive the edit that would have
+    // cleared them; they re-announce once below (single Z1 raise,
+    // after the draw). AD3's restored sentence bumps the revision,
+    // so it is never cleared here either way.
+    bool persistedStatus = false;
     if (popup::queryChangedByEdit(before, queryValue(app)) &&
         app.statusRevision == statusRevisionBefore) {
-        clearStatus(app);
+        if (statusClearsOnEdit(app)) {
+            clearStatus(app);
+        } else {
+            persistedStatus = true;
+        }
     }
     onContentChanged(app);
     if (queryValue(app) != before) {
         notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
     }
+    if (persistedStatus) notifyStatusChanged(app);
     if (app.appsMode != appsModeBefore) {
         notifyAccessibleEvent(app, EVENT_OBJECT_NAMECHANGE, kRootChildSearch);
         notifyAccessibleFocus(app);
@@ -4956,7 +5111,9 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             // sentence replaces the clear (setStatus disarms itself), so
             // this keypress raises the status exactly once (Z1).
             const bool wasArmed = app.clearAllArmed;
-            if (!wasArmed) clearStatus(app);
+            // AF4: typing clears plain sentences; a persistent-class
+            // sentence stays (dispatchEditing re-announces it once).
+            if (!wasArmed && statusClearsOnEdit(app)) clearStatus(app);
             if (app.moreMenuOpen) app.moreFilter.insert(std::wstring_view(&ch, 1));
             else app.text.insert(std::wstring_view(&ch, 1));
             if (wasArmed) setStatus(app, status::clearAllCancelled());
@@ -4968,6 +5125,17 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
 
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    // AF11(i): during IME composition the IME owns its chords — gate
+    // Ctrl+P/D/Z and Delete routing here (same probe as Enter's gate;
+    // mouse paths unchanged). Plain typing/caret keys still flow to
+    // the composition. The chord test runs first so the IMM probe
+    // only fires for gated chords.
+    {
+        const bool gatedChord =
+            wParam == VK_DELETE ||
+            (ctrl && (wParam == 'P' || wParam == 'D' || wParam == 'Z'));
+        if (gatedChord && imeIsComposing(hwnd, app)) return true;
+    }
     if (handleMoreMenu(hwnd, app, wParam)) return true;
     switch (wParam) {
     case VK_BACK:
@@ -5068,7 +5236,12 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
             setStatus(app, status::ctrlZUnavailableOnApps());
             break;
         case popup::CtrlZAction::UndoDelete:
-            return undoLastDelete(app);
+            // AF4: do not return false here — undoLastDelete sets its
+            // sentence (failure or restored) and dispatchEditing's
+            // reposition must run so the status line is not clipped
+            // at the old window height (the false return skipped it).
+            undoLastDelete(app);
+            break;
         }
         break;
     }
@@ -5114,7 +5287,15 @@ bool handleEditingRaw(HWND hwnd, AppState& app, UINT message, WPARAM wParam) {
         if (ctrl) {
             if (const std::optional<std::wstring> pasted =
                     pasteFromClipboard(hwnd)) {
-                app.text.replace(*pasted);
+                // AF11(iii): engaged-empty must not delete the query
+                // selection — no-op + plain notice instead.
+                if (pasted->empty() &&
+                    popup::emptyPasteWouldDestroySelection(
+                        app.text.hasSelection())) {
+                    setStatus(app, status::clipboardEmpty());
+                } else {
+                    app.text.replace(*pasted);
+                }
             } else {
                 // AE12: unavailable is a no-op + sentence, never a
                 // silent deletion of the current selection.
@@ -5211,7 +5392,7 @@ void primeVisibleRowIcons(AppState& app) {
 // Command-bar cap clicks route through the same handlers the keys call:
 // 1 primary (Enter/Esc slot), 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo,
 // 6 Shift+Enter (copy only), 7 ghost Complete, 8 clear-all Confirm,
-// 9 Details (Ctrl+D).
+// 9 Details (Ctrl+D), 10 Help ("?" cap, AF8).
 // Mouse-only paths refresh explicitly (the keyboard paths rely on
 // dispatchEditing's after-refresh).
 void activateCap(HWND hwnd, AppState& app, int cap) {
@@ -5253,13 +5434,18 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
             onContentChanged(app);
         } else {
             openMoreMenu(app);
+            // Blocker 2 (oracle): openMoreMenu only bare-draws; the
+            // menu height must sync or the card/bar clip below the
+            // fold (keyboard Ctrl+K reaches this via dispatchEditing).
+            onContentChanged(app);
         }
         break;
     case 3: {
-        // AA2/AC1: branch on the builder's label for exact click parity —
-        // "Delete text" forward-deletes, "Delete" deletes the entry, and
-        // a hidden cap (caret end, collapsed) makes a stale rect no-op
-        // instead of deleting an entry the key would not touch.
+        // AA2/AC1/AF2: branch on the builder's label/state for exact
+        // click parity — "Delete text" forward-deletes, "Delete"
+        // deletes the entry, and the dimmed cap (caret end, collapsed)
+        // runs the same Nothing-after-cursor explanation as the Del
+        // key instead of deleting an entry the key would not touch.
         // AD11: recompute the real empty state for exact parity with
         // the builder instead of hardcoding false.
         const bool emptyState = popup::needsEmptyState(
@@ -5269,9 +5455,34 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         const std::wstring_view label = popup::deleteCapLabel(
             app.appsMode, app.moreMenuOpen, emptyState, app.text.value(),
             app.text.caret(), app.text.hasSelection());
-        if (label == L" Delete text") {
-            app.text.deleteForward();
+        if (popup::deleteCapDimmed(app.appsMode, app.moreMenuOpen, emptyState,
+                                   app.text.value(), app.text.caret(),
+                                   app.text.hasSelection())) {
+            setStatus(app, status::nothingAfterCursor());
+            // Blocker 1 (oracle): grow for the status line — a bare
+            // setStatus draw clips it at the stale height (window
+            // stuck 218 vs needed 258). Same sync as the AF6 hint;
+            // keyboard Del reaches it via dispatchEditing (parity).
             onContentChanged(app);
+        } else if (label == L" Delete text") {
+            // AF4(c): same persistence gate as every other edit site —
+            // plain confirmations clear on this query change, a
+            // persisted-class sentence survives (re-announced once,
+            // deduped by the Z1 funnel).
+            const std::wstring before(app.text.value());
+            const std::uint64_t revisionBefore = app.statusRevision;
+            app.text.deleteForward();
+            bool persistedStatus = false;
+            if (popup::queryChangedByEdit(before, app.text.value()) &&
+                app.statusRevision == revisionBefore) {
+                if (statusClearsOnEdit(app)) {
+                    clearStatus(app);
+                } else {
+                    persistedStatus = true;
+                }
+            }
+            onContentChanged(app);
+            if (persistedStatus) notifyStatusChanged(app);
         } else if (!label.empty()) {
             deleteSelected(app);
             onContentChanged(app);
@@ -5298,15 +5509,25 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
             // tail (not erased); any other sentence clears on the
             // query change exactly like the keyboard path.
             restoreDeleteSentenceAfterTextUndo(app, beforeStatus);
+            // AF4: same persistence classification as dispatchEditing.
+            bool persistedStatus = false;
             if (popup::queryChangedByEdit(before, app.text.value()) &&
                 app.statusRevision == revisionBefore) {
-                clearStatus(app);
+                if (statusClearsOnEdit(app)) {
+                    clearStatus(app);
+                } else {
+                    persistedStatus = true;
+                }
             }
             onContentChanged(app);
             if (popup::queryChangedByEdit(before, app.text.value())) {
                 notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
             }
-        } else if (undoLastDelete(app)) {
+            if (persistedStatus) notifyStatusChanged(app);
+        } else {
+            // AF4: failure sentences from undoLastDelete reposition
+            // too (same clipped-status fix as the keyboard path).
+            undoLastDelete(app);
             onContentChanged(app);
         }
         break;
@@ -5324,10 +5545,14 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
             // query-changing edit (dispatchEditing), the previous status
             // sentence and any clear-all arm end here (W8). The keyboard
             // Right path reaches this via dispatchEditing's clear; the cap
-            // click bypasses it, so clear explicitly.
-            clearStatus(app);
+            // click bypasses it, so clear explicitly — AF4: a
+            // persistent-class sentence survives ghost completion too
+            // (keyboard Right reaches the same rule via dispatchEditing).
+            const bool persistedStatus = !statusClearsOnEdit(app);
+            if (!persistedStatus) clearStatus(app);
             onContentChanged(app);
             notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+            if (persistedStatus) notifyStatusChanged(app);
         }
         break;
     case 8:
@@ -5341,6 +5566,17 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         // Details cap (Z7): same toggle as Ctrl+D and the menu item.
         toggleDetails(app);
         onContentChanged(app);
+        break;
+    case 10:
+        // AF8: "?" Help cap opens the help list directly (one level,
+        // instead of Ctrl+K then Help last). Hidden while the menu is
+        // open, so a stale rect there is a no-op.
+        // Blocker 2 (oracle): sync height after openMoreMenu's bare
+        // draw or the help card + Enter Close bar clip below the fold.
+        if (!app.moreMenuOpen) {
+            openMoreMenu(app, /*help=*/true);
+            onContentChanged(app);
+        }
         break;
     default:
         break;
@@ -5530,7 +5766,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     track.hwndTrack = hwnd;
                     TrackMouseEvent(&track);
                 }
-                draw(*app);
+                // AF1: hover-marked labels can wrap the bar (or unwrap
+                // on leave) — a bare draw would clip line 2 at the old
+                // window height, so hover changes reposition like
+                // every other content change.
+                onContentChanged(*app);
             }
         }
         return 0;
@@ -5542,7 +5782,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         // selection events, just the redraw.
         if (app && app->hoveredRow >= 0) {
             app->hoveredRow = -1;
-            draw(*app);
+            onContentChanged(*app); // AF1: unwrap height sync (above)
         }
         return 0;
     }
@@ -5603,11 +5843,39 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const std::size_t beforeSelected = app->selected;
                 app->selected = app->scrollOffset + static_cast<std::size_t>(row);
                 app->hoveredRow = row;
-                draw(*app);
+                // AF1: arm leave-tracking on the click-bind path too
+                // (the hover-move and right-click paths already did) —
+                // a stationary-pointer click then exit must still fire
+                // WM_MOUSELEAVE so the stale hover stops binding caps.
+                {
+                    TRACKMOUSEEVENT track{};
+                    track.cbSize = sizeof(track);
+                    track.dwFlags = TME_LEAVE;
+                    track.hwndTrack = hwnd;
+                    TrackMouseEvent(&track);
+                }
+                // Blocker 3 (oracle): bind changes cap labels (hover
+                // markers drop once selection==hovered, bar can unwrap)
+                // — sync height like hover-move/leave, or the window
+                // keeps the hover-grown height (blank strip). The
+                // selection event below is unchanged: onContentChanged
+                // refreshes results (revision unchanged here, so it
+                // raises no structure/selection events of its own).
+                onContentChanged(*app);
                 if (app->selected != beforeSelected) notifyAccessibleSelection(*app);
                 if (before >= 0) {
                     beginSelectionSlide(*app, static_cast<std::size_t>(before),
                                         static_cast<std::size_t>(row));
+                }
+                // AF6: bind-first model kept (user decision) + a
+                // one-shot plain hint on the FIRST bind after show
+                // (once per show; never on keyboard navigation).
+                if (!activate && !app->clickBindHintShown) {
+                    app->clickBindHintShown = true;
+                    setStatus(*app, status::clickAgainToOpen());
+                    // AF6: grow for the hint's own status line (a bare
+                    // setStatus draw clips it at the old height).
+                    onContentChanged(*app);
                 }
                 if (activate) activateSelected(*app, false);
             } else {
@@ -6090,6 +6358,7 @@ void destroy(AppState& app) {
 
 void show(AppState& app) {
     if (app.popup == nullptr || app.visible) return;
+    app.clickBindHintShown = false; // AF6: hint is once per show
     app.previous = GetForegroundWindow();
     stopCompactTimer(app);
     app.compactAnimation.reset();
@@ -6160,6 +6429,12 @@ void show(AppState& app) {
 void hide(AppState& app) {
     if (app.popup == nullptr || !app.visible) return;
     clearStatus(app);
+    // AF4(a): hide resets the raise dedupe too (clearStatus already
+    // did; belt-and-braces so a re-show + identical set always raises).
+    app.statusRaiseLastValid = false;
+    app.statusRaiseLastText.clear();
+    app.statusRaiseRootValid = false;
+    app.statusRaiseRootText.clear();
     // AA7.9: text-undo history does not survive hide/show (the query
     // text itself is retained in both buffers).
     app.text.clearUndo();

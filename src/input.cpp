@@ -90,9 +90,17 @@ void TextBuffer::clearUndo() noexcept {
 }
 
 void TextBuffer::assign(std::wstring_view text) {
-    // Programmatic replacement (mode-switch retention, ghost accept):
+    // Programmatic replacement (mode-switch retention):
     // not a user edit, and undo must never cross it into another query.
+    // (Ghost accept uses assignPushingUndo instead — AF11(vi).)
     undoStack_.clear();
+    text_.assign(text);
+    caret_ = text_.size();
+    anchor_ = caret_;
+}
+
+void TextBuffer::assignPushingUndo(std::wstring_view text) {
+    if (text_ != text) pushUndoState();
     text_.assign(text);
     caret_ = text_.size();
     anchor_ = caret_;

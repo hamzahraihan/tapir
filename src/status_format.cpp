@@ -223,13 +223,26 @@ std::wstring pinUnavailableInMenu() {
     return failureSentence(L"Ctrl+P is unavailable in menu");
 }
 
+std::wstring clipboardEmpty() {
+    return L"Clipboard is empty";
+}
+
+std::wstring clickAgainToOpen() {
+    return L"Click again to open";
+}
+
 std::wstring ctrlZUnavailableOnApps() {
-    // Z4: say what Ctrl+Z does here (it undoes typed text first).
-    return failureSentence(L"Ctrl+Z undoes text here");
+    // AF3: state what did NOT happen (nothing was undone — no deletion
+    // snapshot acts here); the capability note stays as explanation.
+    // Z4 text-first precedence is unchanged. ✕ per AE9 (failed
+    // invocation: the chord had nothing to act on in this context).
+    return failureSentence(
+        L"Nothing to undo here \u2014 Ctrl+Z undoes text");
 }
 
 std::wstring ctrlZUnavailableInMenu() {
-    return failureSentence(L"Ctrl+Z undoes filter text here");
+    return failureSentence(
+        L"Nothing to undo here \u2014 Ctrl+Z undoes filter text");
 }
 
 std::wstring noActionMatchesFilter() {

@@ -44,6 +44,10 @@ struct SearchRowView {
     std::size_t caret = 0;
     std::pair<std::size_t, std::size_t> selection{0, 0};
     bool focused = false;
+    // AF11(v): a filter is active (non-empty query/filter text) — the
+    // search-row glyph tints to the accent so the state is visible in
+    // the search row itself, not only in the command-bar funnel.
+    bool filtered = false;
     wchar_t glyph = 0;
     float widthDip = 680.0f;
     float heightDip = 62.0f; // base; draw() always sets the scaled value
@@ -134,6 +138,15 @@ struct CommandBarView {
     // (or Ctrl+D) toggles the pane like the menu's Toggle details item.
     std::wstring_view detailsKey;
     std::wstring_view detailsLabel;
+    // AF2: true while the Delete cap is visible-but-dimmed (caret end,
+    // collapsed selection — forward delete would no-op). The painter
+    // draws it dimmed and spoken hints never present it as actionable.
+    bool deleteDimmed = false;
+    // AF8: "?" Help cap (right segment, kind 10), next to Actions,
+    // present while the More menu is closed; clicking opens the help
+    // list directly (one level instead of Ctrl+K, then Help last).
+    std::wstring_view helpKey;
+    std::wstring_view helpLabel;
     bool showMore = true;
     bool showFilter = false;
     wchar_t filterGlyph = 0;
@@ -219,12 +232,12 @@ public:
     int caretIndexAt(float xDip, float yDip) const;
     // Command-bar cap at the DIP point, or -1: 1 primary (Enter/Esc slot),
     // 2 Actions/Esc slot, 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete,
-    // 8 clear-all Confirm, 9 Details.
+    // 8 clear-all Confirm, 9 Details, 10 Help ("?").
     // Rects cover glyph+label and are those of the most recent draw.
     int capAt(float xDip, float yDip) const;
     // X5: line on which the given cap kind (1 primary, 2 Actions/Esc,
     // 3 Del, 4 Pin, 5 Undo, 6 Shift+Enter, 7 Complete, 8 Confirm,
-    // 9 Details) was drawn in the most recent command-bar draw: 0 not
+    // 9 Details, 10 Help) was drawn in the most recent command-bar draw: 0 not
     // drawn, 1 line 1, 2 line 2; -1 when no bar frame has been drawn yet
     // (caller falls back to its estimates). Lets the spoken bar hints
     // consume the measured drawn set (previous frame, ≤1 frame lag)

@@ -113,6 +113,9 @@ struct AppState {
     std::size_t selected = 0;
     std::size_t scrollOffset = 0;
     int hoveredRow = -1;
+    // AF6: the one-shot "Click again to open" hint has fired this show
+    // (reset in show()); only the first click-bind after show sets it.
+    bool clickBindHintShown = false;
     // AE5: an IME composition is in flight in the query/filter field
     // (WM_IME_STARTCOMPOSITION..ENDCOMPOSITION). While composing,
     // Enter confirms the composition instead of activating — the
@@ -143,6 +146,16 @@ struct AppState {
     // leave the query unchanged do not clear it (see the clearStatus call
     // sites in window.cpp).
     std::wstring statusText;
+    // AF4(a) oracle repair: last value actually raised by
+    // notifyStatusChanged, tracked per raise target (the Status node's
+    // Name, the Root's HelpText) so a target that was unreachable when
+    // the other raised still gets its first raise later. A persisted
+    // sentence re-announced on every keystroke raises only once;
+    // clearStatus/hide reset both so Clear→set-same-text still raises.
+    std::wstring statusRaiseLastText;
+    std::wstring statusRaiseRootText;
+    bool statusRaiseLastValid = false;
+    bool statusRaiseRootValid = false;
     // AD8: a capture invalidated the delete-undo snapshot while hidden;
     // the sentence is stashed here and applied on the next show (only if
     // no newer setStatus landed meanwhile — setStatus clears it).

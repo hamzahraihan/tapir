@@ -58,11 +58,11 @@ std::wstring_view pinMenuLabel(bool pinned) noexcept;
 // Menu PageUp/PageDown target: `current + delta` clamped into the item
 // range (0 when there are no items), mirroring list paging.
 int pageClampedIndex(int current, int delta, std::size_t count) noexcept;
-// Bounds text appended to an accessibility HelpText: at most 4096
-// characters kept, plus a single ellipsis when longer. The cap exists so a
-// 1 MB entry cannot flood an announcement; 4096 keeps the pasted content
-// itself reachable for screen-reader users (the visual preview is one
-// line, and the details pane has no AT node).
+// AF11(viii): bounds text appended to a result ROW's accessibility
+// subtitle only: at most 4096 characters kept, plus a single ellipsis
+// when longer, so a 1 MB entry cannot flood a row announcement. The
+// details pane's document node (AE2) carries the FULL uncapped entry
+// text separately — this cap does not apply there.
 std::wstring cappedFullText(std::wstring_view text);
 // True when the selection sits inside the scrolled viewport
 // [scrollOffset, scrollOffset+visibleCount) — the guard for raising
@@ -84,9 +84,10 @@ std::wstring announcedRowName(std::wstring_view name, bool selectedOffscreen);
 // filter names while the More menu is open (help variant while the help
 // list shows), else the mode's search name.
 std::wstring_view searchNodeName(bool menuOpen, bool helpOpen, bool appsMode) noexcept;
-// AC7: the clipboard section header label. `Recent` only for the empty
-// query (launch-time order really is recency); a filtered list is in
-// fuzzy-score order, so it carries no header rather than a false one.
+// AC7/AF7: the clipboard section header label. `Recent` only for the
+// empty query (launch-time order really is recency); a filtered list is
+// in fuzzy-score order, so it carries the same truthful `Best match`
+// header the Apps filtered list uses (never a false `Recent`).
 std::wstring_view clipboardSectionLabel(bool queryEmpty) noexcept;
 // Single source for menu naming-band presence: the band is drawn (and the
 // window sized, and hit-testing offset) exactly when the menu is open and
@@ -264,19 +265,52 @@ std::wstring_view undoCapLabel(bool menuOpen, bool appsMode, bool hasTextUndo,
 enum class DeleteKeyAction { TextForwardDelete, DeleteEntry, ClearAllUnpinned };
 bool fieldHasDeleteTextContext(std::wstring_view query,
                                bool hasSelection) noexcept;
-// AB2/AC1: the Del cap label names what plain Delete will do NOW (AA2
-// keyboard semantics unchanged — label only): " Delete text" only when a
-// forward delete would actually act (a ranged selection, or the caret
-// before the end of the query), " Delete" for the entry from an empty
-// field, and empty (cap hidden) at the caret end with a collapsed
-// selection, where forward-delete would silently no-op. Also empty in
-// Apps mode, while the menu is open, and in the empty state — the builder
-// shows the cap exactly when this is non-empty, so the label, the spoken
-// hint and the Z2 signature all carry it, and the cap-click handler
-// branches on this same label for exact parity.
+// AB2/AC1/AF2: the Del cap label names what plain Delete will do NOW
+// (AA2 keyboard semantics unchanged — label only): " Delete text" when a
+// forward delete would act (a ranged selection, or the caret before the
+// end of the query) AND at the caret end with a collapsed selection —
+// there the cap stays VISIBLE but dimmed (deleteCapDimmed), so the cue
+// never vanishes where pressing Del explains "Nothing after the
+// cursor"; " Delete" for the entry from an empty field. Empty only in
+// Apps mode, while the menu is open, and in the empty state — the
+// builder shows the cap exactly when this is non-empty, so the label,
+// the spoken hint and the Z2 signature all carry it, and the cap-click
+// handler branches on this same label for exact parity (a dimmed click
+// runs the same no-op explanation as the Del key).
 std::wstring_view deleteCapLabel(bool appsMode, bool menuOpen, bool emptyState,
                                  std::wstring_view query, std::size_t caret,
                                  bool hasSelection) noexcept;
+// AF2: true exactly where the Delete-text cap is visible-but-dimmed:
+// Clipboard mode, menu closed, non-empty state, non-empty query, caret
+// at the end, collapsed selection (forward delete would no-op). The
+// painter draws it dimmed; spoken hints never present it as actionable.
+bool deleteCapDimmed(bool appsMode, bool menuOpen, bool emptyState,
+                     std::wstring_view query, std::size_t caret,
+                     bool hasSelection) noexcept;
+// AF1: while the mouse hovers a visible row (menu closed) that row is
+// the action target, but it is "acting on hovered" only when it differs
+// from the keyboard selection — when they agree the caps act on the
+// selection the user already sees highlighted, so no marker is owed.
+bool actingOnHoveredRow(int hoveredRow, std::size_t scrollOffset,
+                        std::size_t selected, bool menuOpen) noexcept;
+// AF1: cap label with the explicit acting-on-hovered marker appended
+// (" Paste (hovered)"); unchanged when not acting on hovered or empty.
+// Flows builder -> painter -> spoken hints -> Z2 signature.
+std::wstring hoverMarkedCapLabel(std::wstring_view label,
+                                 bool actingOnHovered);
+// AF11(iii): a present-but-empty clipboard text would destroy the
+// field's selected text if replaced in — blocked as a no-op with a
+// plain notice instead (a collapsed caret replace("") is already a
+// no-op in TextBuffer, so only a live selection is at risk).
+bool emptyPasteWouldDestroySelection(bool hasSelection) noexcept;
+// AF4: whether a status sentence survives a query-changing edit.
+// Failure class (✕-prefixed, AE9), undo-promising sentences (both
+// Ctrl+Z tails), and the capture-invalidated pending notice persist
+// until the next action attempt/Esc/dismiss replaces or clears them;
+// plain confirmations, prompts and no-op notices clear on edit. The
+// capture path itself (X1) still replaces a dead undo promise at once.
+enum class StatusPersistence { ClearOnEdit, PersistOnEdit };
+StatusPersistence statusPersistence(std::wstring_view status) noexcept;
 // AB7: the Details cap names its toggle from the pane state: " Details"
 // while closed, " Close" while open (kind/click/chord unchanged).
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept;
@@ -304,9 +338,10 @@ std::size_t snapToCodePointBoundary(std::wstring_view text,
 
 // One command-bar cap block's texts for the wrap estimator below.
 // `yieldRank` mirrors the renderer's measured precedence net: when the
-// CAPS alone overflow their line, the Pin cap yields first (rank 1),
-// then Del (rank 2); rank 0 caps never yield. A status sentence never
-// triggers a yield (AE6: it owns its own line below the caps).
+// CAPS alone overflow their line, Pin/Details/Complete yield first as
+// a group (rank 1, AF5), then Del (rank 2), then Undo (rank 3); rank 0
+// caps never yield. A status sentence never triggers a yield (AE6: it
+// owns its own line below the caps).
 struct BarCapText {
     std::wstring_view key;
     std::wstring_view label;
@@ -349,8 +384,10 @@ float wrapSafetyMarginDip(float textScale) noexcept;
 // sentence never enters the caps fit; when present it owns its own
 // line below the caps lines (statusOwnLine, counted in barLines), so
 // no cap changes line or home because a sentence appeared. Yield
-// order mirrors the renderer precedence: Pin (rank 1), Del (2), Undo
-// (3), Complete (4), then — unwrapped only — secondary right caps in
+// order mirrors the renderer precedence: Pin/Details/Complete (rank 1
+// group, AF5 — contextual/non-destructive caps yield before the
+// destructive Del and the undo cap), Del (2), Undo (3), then —
+// unwrapped only — secondary right caps in
 // order. The primary is never hidden: when the caps alone still
 // overflow after every yield, it ellipsizes. The status allocation is
 // its wanted width clamped to the bar width on its own line (the

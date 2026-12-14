@@ -150,12 +150,12 @@ struct Painter::Impl {
     // Clickable command-bar cap rects (DIP, glyph+label) from the most
     // recent draw. Kinds: 1 primary, 2 Actions/Esc slot, 3 Del, 4 Pin,
     // 5 Undo, 6 Shift+Enter, 7 ghost Complete, 8 clear-all Confirm,
-    // 9 Details.
+    // 9 Details, 10 Help ("?").
     // drawnCapLine[kind] (X5): line the kind was drawn on in that draw
     // (0 not drawn, 1 line 1, 2 line 2); barDrawnValid is false until a
     // command bar has actually been drawn. drawnBarWrapped (Z2) is the
     // measured needs-wrap verdict of that draw (-1 none, 0 fits, 1 wrap).
-    std::array<int, 10> drawnCapLine{};
+    std::array<int, 11> drawnCapLine{}; // kinds 1..10 (AF8 adds Help)
     bool barDrawnValid = false;
     int drawnBarWrapped = -1;
     struct CapHit {
@@ -425,7 +425,8 @@ void fillRounded(Impl& p, const D2D1_RECT_F& rect, float radius, ID2D1Brush* bru
     p.target->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush);
 }
 
-float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale);
+float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
+             ID2D1Brush* brushOverride = nullptr);
 
 // Segoe Fluent Icons code points, with Segoe MDL2 Assets fallbacks chosen where
 // the older font has the same glyph. No image assets and no D2D geometry needed.
@@ -560,7 +561,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     if (textW <= 0.0f || width <= 0.0f || height <= 0.0f) return;
 
     if (view.glyph != 0) {
-        drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(),
+        // AF11(v): filtered state tints the search-row glyph to the
+        // accent, mirroring the command-bar funnel below.
+        drawSegment(p, tapir::util::TextFormatId::glyph,
+                    view.filtered ? p.accent.Get() : p.muted.Get(),
                     std::wstring_view(&view.glyph, 1), glyphX, 0.0f, glyphW, height);
     }
 
@@ -1006,7 +1010,8 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     }
 }
 
-float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
+float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
+             ID2D1Brush* brushOverride) {
     const float capHeight = popup::keycapHeightDip(p.textScale) * scale;
     // AC5: measure box scales with the text factor (160 DIP base).
     const float labelW = textWidth(p, tapir::util::TextFormatId::key, label,
@@ -1016,7 +1021,8 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale) {
     // mirrors these exact terms — see estimatedCapBlockDip).
     const float capW = labelW + scaledTextBoxDip(12.0f, p.textScale) * scale;
     fillRounded(p, D2D1::RectF(x, y, x + capW, y + capHeight), 4.0f * scale, p.surface.Get());
-    drawSegment(p, tapir::util::TextFormatId::key, p.key.Get(), label,
+    drawSegment(p, tapir::util::TextFormatId::key,
+                brushOverride != nullptr ? brushOverride : p.key.Get(), label,
                  x + scaledTextBoxDip(6.0f, p.textScale) * scale, y, labelW + scale,
                  capHeight);
     return capW;
@@ -1072,10 +1078,13 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                                              x + menuWidth - 4.0f * scale,
                                              rowY + rowHeight - 2.0f * scale);
         const bool selected = !empty && menu.rows[firstRow + i].selected;
-        if (selected) {
-            // AD7: help rows carry no action pill (focus accent below
-            // stays, so keyboard position still reads).
-            if (!menu.help) fillRounded(p, row, 5.0f * scale, p.selection.Get());
+        if (selected && !menu.help) {
+            // AD7/AF8: help rows carry NO action chrome at all — no
+            // selection fill and no accent bar (the bar made explained
+            // text look actionable; Enter/Esc closes, said in the band).
+            // Keyboard position in help reads from the label weight
+            // below (foreground vs muted), not from action chrome.
+            fillRounded(p, row, 5.0f * scale, p.selection.Get());
             p.target->FillRectangle(
                 D2D1::RectF(x + 8.0f * scale, rowY + 6.0f * scale,
                             x + 11.0f * scale, rowY + rowHeight - 8.0f * scale),
@@ -1087,6 +1096,12 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
             empty ? tapir::util::TextFormatId::subtitle : tapir::util::TextFormatId::title;
         ID2D1Brush* labelBrush =
             selected && p.highContrast ? p.selectionForeground.Get() : p.foreground.Get();
+        if (menu.help) {
+            // AF8: non-interactive styling — unselected help rows sit
+            // muted; the keyboard-highlighted explanation alone is full
+            // foreground (position cue, not an action affordance).
+            labelBrush = selected ? p.foreground.Get() : p.muted.Get();
+        }
         drawSegment(p, labelFormat, labelBrush, label, x + 20.0f * scale, rowY,
                      menuWidth - 32.0f * scale, rowHeight - 2.0f * scale);
     }
@@ -1231,14 +1246,19 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
 }
 
 void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
-                     float x, float capY, float height, float scale) {
-    const float capW = keyCap(p, key, x, capY, scale);
+                     float x, float capY, float height, float scale,
+                     bool dimmed = false) {
+    // AF2: a dimmed cap (Delete at the caret end) draws in the ghost
+    // token for both key and label — visible, but clearly inert.
+    ID2D1Brush* const keyBrush = dimmed ? p.ghostText.Get() : nullptr;
+    const float capW = keyCap(p, key, x, capY, scale, keyBrush);
     const std::wstring_view text = trimLeading(label);
     if (text.empty()) return;
     const float labelW = textWidth(p, tapir::util::TextFormatId::label, text,
                                     popup::commandCapLabelMeasureDip(p.textScale) * scale,
                                     height);
-    drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), text,
+    drawSegment(p, tapir::util::TextFormatId::label,
+                dimmed ? p.ghostText.Get() : p.muted.Get(), text,
                  x + capW + 6.0f * scale, capY, labelW + scale,
                  popup::keycapHeightDip(p.textScale) * scale);
 }
@@ -1298,7 +1318,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // 22 DIP box — the whole line the cap sits on is clickable.
     const auto storeCap = [&](float x, float w, int kind, int line = 1) {
         const float hitTop = (line == 2 ? y + singleH : y) / scale;
-        if (kind >= 1 && kind <= 9) p.drawnCapLine[static_cast<std::size_t>(kind)] = line;
+        if (kind >= 1 && kind <= 10) p.drawnCapLine[static_cast<std::size_t>(kind)] = line;
         if (p.capCount < p.caps.size()) {
             p.caps[p.capCount++] = {x / scale, hitTop, w / scale, singleH / scale, kind};
         }
@@ -1382,10 +1402,12 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
             ++leftCount;
         }
     };
+    // AF5: Complete joins the rank-1 yield group (Pin/Details/Complete
+    // yield before the destructive Del and the Undo cap).
     addLeftCap(bar.deleteKey, bar.deleteLabel, 2, 3);
     addLeftCap(bar.pinKey, bar.pinLabel, 1, 4);
     addLeftCap(bar.undoKey, bar.undoLabel, 3, 5);
-    addLeftCap(bar.completeKey, bar.completeLabel, 4, 7);
+    addLeftCap(bar.completeKey, bar.completeLabel, 1, 7);
     addLeftCap(bar.confirmKey, bar.confirmLabel, 0, 8);
     addLeftCap(bar.detailsKey, bar.detailsLabel, 1, 9);
 
@@ -1396,9 +1418,9 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         std::wstring_view label;
         int kind;
     };
-    std::array<RightCap, 3> rightCaps{};
-    std::array<popup::BarCapText, 3> rightTexts{};
-    std::array<float, 3> rightWidthsPx{};
+    std::array<RightCap, 4> rightCaps{};
+    std::array<popup::BarCapText, 4> rightTexts{};
+    std::array<float, 4> rightWidthsPx{};
     std::size_t rightCount = 0;
     int primaryIdx = -1;
     const auto addRight = [&](std::wstring_view key, std::wstring_view label, int kind) {
@@ -1413,6 +1435,9 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     addRight(bar.primaryKey, bar.primaryLabel, 1);
     addRight(bar.shiftEnterKey, bar.shiftEnterLabel, 6);
     if (bar.showMore) addRight(bar.moreKey, bar.moreLabel, 2);
+    // AF8: the "?" Help cap sits next to Actions (drawn to its right);
+    // its key is empty while the menu is open, so it stays out then.
+    addRight(bar.helpKey, bar.helpLabel, 10);
 
     const auto toDip = [&](std::span<const float> widthsPx) {
         // Block widths excluding inter-cap gaps, in DIP (see the helper).
@@ -1449,13 +1474,13 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         if (shown) {
             storeCap(left, bw, leftCaps[i].kind);
             drawActionBlock(p, leftCaps[i].key, leftCaps[i].label, left, capY, singleH,
-                            scale);
+                            scale, bar.deleteDimmed && leftCaps[i].kind == 3);
             left += bw + 12.0f * scale;
         }
     }
     const float leftLine1End = left;
     // AC6: yielded caps flow to line 2 in the decision's stabilized
-    // yield-rank order (Pin, Details, Del, Undo, Complete), so each cap
+    // yield-rank order (Pin, Complete, Details, Del, Undo — AF5 ranks), so each cap
     // kind keeps the same relative line-2 position in every state.
     if (bar.wrapped) {
         for (std::size_t n = 0; n < decision.line2Count; ++n) {
@@ -1475,7 +1500,8 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 storeCap(left2, drawnBw, leftCaps[i].kind, 2);
                 drawActionBlock(p, leftCaps[i].key, leftCaps[i].label, left2, capY2,
-                                singleH, scale);
+                                singleH, scale,
+                                bar.deleteDimmed && leftCaps[i].kind == 3);
                 p.target->PopAxisAlignedClip();
             }
             left2 += bw + 12.0f * scale;
@@ -1771,7 +1797,7 @@ int Painter::capAt(float xDip, float yDip) const {
 
 int Painter::drawnCapLine(int kind) const {
     if (!impl_ || !impl_->barDrawnValid) return -1;
-    if (kind < 1 || kind > 9) return 0;
+    if (kind < 1 || kind > 10) return 0;
     return impl_->drawnCapLine[static_cast<std::size_t>(kind)];
 }
 

@@ -411,15 +411,22 @@ std::wstring RelativeTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
   if (filetime == 0 || filetime > nowFiletime) return L"just now";
   const std::uint64_t delta = nowFiletime - filetime;
   if (delta < ticksPerMinute) return L"just now";
+  // AF9: words throughout the scale — "5m" read as minute/month
+  // ambiguously and switched notation mid-scale; every band now uses
+  // the same spelled-out unit style (months/years already did).
   if (delta < ticksPerHour) {
-    return std::to_wstring(delta / ticksPerMinute) + L"m ago";
+    const std::uint64_t minutes = delta / ticksPerMinute;
+    return std::to_wstring(minutes) +
+           (minutes == 1 ? L" minute ago" : L" minutes ago");
   }
   if (delta < ticksPerDay) {
-    return std::to_wstring(delta / ticksPerHour) + L"h ago";
+    const std::uint64_t hours = delta / ticksPerHour;
+    return std::to_wstring(hours) +
+           (hours == 1 ? L" hour ago" : L" hours ago");
   }
   const std::uint64_t days = delta / ticksPerDay;
   if (days < 30) {
-    return std::to_wstring(days) + L"d ago";
+    return std::to_wstring(days) + (days == 1 ? L" day ago" : L" days ago");
   }
   // Z8.8/AA7.11: months/years past the day band in plain words ("400d
   // ago" and the cryptic "1mo ago" told the user nothing). Month = 30

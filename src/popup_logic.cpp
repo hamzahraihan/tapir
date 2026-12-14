@@ -156,7 +156,9 @@ std::wstring_view searchNodeName(bool menuOpen, bool helpOpen, bool appsMode) no
 }
 
 std::wstring_view clipboardSectionLabel(bool queryEmpty) noexcept {
-    return queryEmpty ? std::wstring_view(L"Recent") : std::wstring_view{};
+    // AF7: filtered clipboard lists are fuzzy-score ordered like Apps,
+    // so they carry the truthful Best match header (not Recent).
+    return queryEmpty ? std::wstring_view(L"Recent") : std::wstring_view(L"Best match");
 }
 
 bool menuNamesItem(bool menuOpen, bool hasSelection) noexcept {
@@ -485,13 +487,53 @@ std::wstring_view deleteCapLabel(bool appsMode, bool menuOpen, bool emptyState,
                                  std::wstring_view query, std::size_t caret,
                                  bool hasSelection) noexcept {
   if (appsMode || menuOpen || emptyState) return {};
-  // AC1: mirror forward-delete exactly — it acts only on a ranged
-  // selection or with the caret before the end. At the caret end with a
-  // collapsed selection it would no-op, so the cap hides instead of
-  // promising a text delete that does nothing. The empty field is the
-  // entry case (Delete removes the selected entry).
+  // AC1 predicate unchanged (AA2 semantics): forward delete acts only
+  // on a ranged selection or with the caret before the end. AF2: at the
+  // caret end with a collapsed selection the cap stays visible but
+  // DIMMED (deleteCapDimmed) instead of vanishing — the label text is
+  // the same " Delete text". The empty field is the entry case.
   if (hasSelection || caret < query.size()) return L" Delete text";
-  return query.empty() ? std::wstring_view(L" Delete") : std::wstring_view{};
+  return query.empty() ? std::wstring_view(L" Delete")
+                       : std::wstring_view(L" Delete text");
+}
+
+bool deleteCapDimmed(bool appsMode, bool menuOpen, bool emptyState,
+                     std::wstring_view query, std::size_t caret,
+                     bool hasSelection) noexcept {
+  if (appsMode || menuOpen || emptyState) return false;
+  return deleteForwardWouldNoOp(query, caret, hasSelection);
+}
+
+bool actingOnHoveredRow(int hoveredRow, std::size_t scrollOffset,
+                        std::size_t selected, bool menuOpen) noexcept {
+  if (hoveredRow < 0 || menuOpen) return false;
+  return scrollOffset + static_cast<std::size_t>(hoveredRow) != selected;
+}
+
+std::wstring hoverMarkedCapLabel(std::wstring_view label,
+                                 bool actingOnHovered) {
+  std::wstring out(label);
+  if (actingOnHovered && !label.empty()) out += L" (hovered)";
+  return out;
+}
+
+bool emptyPasteWouldDestroySelection(bool hasSelection) noexcept {
+  return hasSelection;
+}
+
+StatusPersistence statusPersistence(std::wstring_view status) noexcept {
+  if (status.empty()) return StatusPersistence::ClearOnEdit;
+  // Failure class: every ✕ sentence (AE9) persists across edits.
+  if (status.size() >= 2 && status[0] == L'\u2715' && status[1] == L' ')
+    return StatusPersistence::PersistOnEdit;
+  // Undo-promising sentences persist (typing the fix must not erase
+  // the sentence explaining undo; X1 capture still replaces on capture).
+  if (statusPromisesUndo(status)) return StatusPersistence::PersistOnEdit;
+  // AF4/AD8: the pending-on-show capture notice is failure-class even
+  // though it carries no ✕ — it must survive the first keystroke.
+  if (status == L"New copy \u2014 the deletion can no longer be undone")
+    return StatusPersistence::PersistOnEdit;
+  return StatusPersistence::ClearOnEdit;
 }
 
 std::wstring_view detailsCapLabel(bool paneOpen) noexcept {
@@ -712,7 +754,8 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
   };
 
   // AE6 stable cap homes: caps compete ONLY with the caps. Yield left
-  // caps in rank order (Pin, Del, Undo, Complete) until the caps fit;
+  // caps in rank order (Pin/Details/Complete group, Del, Undo) until
+  // the caps fit (AF5: contextual caps yield before destructive/undo);
   // unwrapped, secondary right caps yield next. Wrapped, right caps
   // stay anchored and yielded left caps flow to line 2. The status
   // sentence never enters available() — it owns its own line below.
@@ -1218,7 +1261,9 @@ bool ghostVisible(std::wstring_view ghost, std::wstring_view query, std::size_t 
 
 bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexcept {
   if (completion.empty() || text.hasSelection() || text.caret() != text.value().size()) return false;
-  text.assign(completion);
+  // AF11(vi): push an undo step first so Ctrl+Z reverts the completion
+  // (assign alone would clear the stacks and destroy text-undo).
+  text.assignPushingUndo(completion);
   return true;
 }
 

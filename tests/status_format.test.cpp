@@ -217,9 +217,12 @@ TEST_CASE("every failure sentence states the cause and a next action, within one
     CHECK(nothingToCut() == L"\u2715 Nothing to cut");
     CHECK(pinUnavailableOnApps() == L"\u2715 Ctrl+P is unavailable in Apps");
     CHECK(pinUnavailableInMenu() == L"\u2715 Ctrl+P is unavailable in menu");
-    // Z4: the unavailable wording says what Ctrl+Z DOES here (undo text).
-    CHECK(ctrlZUnavailableOnApps() == L"\u2715 Ctrl+Z undoes text here");
-    CHECK(ctrlZUnavailableInMenu() == L"\u2715 Ctrl+Z undoes filter text here");
+    // AF3: wording states what did NOT happen (capability stays as the
+    // remedy explanation); Z4 text-first precedence unchanged.
+    CHECK(ctrlZUnavailableOnApps() ==
+          L"\u2715 Nothing to undo here \u2014 Ctrl+Z undoes text");
+    CHECK(ctrlZUnavailableInMenu() ==
+          L"\u2715 Nothing to undo here \u2014 Ctrl+Z undoes filter text");
     CHECK(noActionMatchesFilter() == L"\u2715 No action matches the filter");
     CHECK(noActionsAvailable() == L"\u2715 No actions available");
     CHECK(undoInvalidatedByCapture() ==
@@ -342,4 +345,9 @@ TEST_CASE("a restored clear-all names how many entries came back") {
     CHECK(restoredCleared(0).empty());
     CHECK(restoredCleared(1) == L"Restored 1 clipboard item");
     CHECK(restoredCleared(12) == L"Restored 12 clipboard items");
+}
+
+TEST_CASE("AF6/AF11(iii) click-bind hint and clipboard-empty notices are plain") {
+    CHECK(tapir::status::clickAgainToOpen() == L"Click again to open");
+    CHECK(tapir::status::clipboardEmpty() == L"Clipboard is empty");
 }

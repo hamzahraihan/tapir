@@ -154,6 +154,10 @@ TEST_CASE("Right at end accepts the ghost and parks the caret at the end") {
     CHECK_EQ(buffer.value(), L"Visual Studio Code");
     CHECK_EQ(buffer.caret(), buffer.value().size());
     CHECK_FALSE(buffer.hasSelection());
+    // AF11(vi): ghost accept pushes undo state, so Ctrl+Z reverts it.
+    CHECK(buffer.hasUndo());
+    REQUIRE(buffer.undo());
+    CHECK_EQ(buffer.value(), L"vsc");
 }
 
 TEST_CASE("Right inside text or with a selection does not accept the ghost") {
@@ -1561,8 +1565,10 @@ TEST_CASE("AB2 delete cap label names the text action under text context") {
     // Ranged selection at end of text: forward delete clears it.
     CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, L"abc", 3, true),
              L" Delete text");
-    // Caret at end, collapsed: forward delete would no-op -> cap hidden.
-    CHECK(tapir::popup::deleteCapLabel(false, false, false, L"abc", 3, false).empty());
+    // AF2: caret at end, collapsed: cap stays VISIBLE (" Delete text")
+    // but dimmed (deleteCapDimmed below) — forward delete would no-op.
+    CHECK_EQ(tapir::popup::deleteCapLabel(false, false, false, L"abc", 3, false),
+             L" Delete text");
     // Hidden in Apps mode, while the menu is open, and in the empty state.
     CHECK(tapir::popup::deleteCapLabel(true, false, false, L"", 0, false).empty());
     CHECK(tapir::popup::deleteCapLabel(true, false, false, L"abc", 1, false).empty());
@@ -1699,9 +1705,9 @@ TEST_CASE("AC6 wrapped line 2 order is fixed by yield rank across states") {
     CHECK(b.leftShown[3]); // Complete stays on line 1 in this state
 }
 
-TEST_CASE("AC7 clipboard section label is Recent only for an empty query") {
+TEST_CASE("AC7/AF7 clipboard section label: Recent empty, Best match filtered") {
     CHECK_EQ(tapir::popup::clipboardSectionLabel(true), L"Recent");
-    CHECK(tapir::popup::clipboardSectionLabel(false).empty());
+    CHECK_EQ(tapir::popup::clipboardSectionLabel(false), L"Best match");
 }
 
 TEST_CASE("AC9a keyboard selection moves announce even offscreen") {
@@ -1950,4 +1956,73 @@ TEST_CASE("AE3 rows fitting the work area clamp the list like the menu viewport"
     CHECK_EQ(rowsFittingWorkArea(1000.0f, 200.0f, 100.0f, 0), 0U);
     // Wanted below the fit: wanted wins.
     CHECK_EQ(rowsFittingWorkArea(1000.0f, 200.0f, 100.0f, 3), 3U);
+}
+
+TEST_CASE("AF1 acting-on-hovered marker labels only the hovered target") {
+    using tapir::popup::actingOnHoveredRow;
+    using tapir::popup::hoverMarkedCapLabel;
+    // Hovered visible row != keyboard selection (menu closed): acting.
+    CHECK(actingOnHoveredRow(2, 0, 0, false));
+    CHECK(actingOnHoveredRow(1, 10, 0, false)); // scrolled window
+    CHECK_FALSE(actingOnHoveredRow(0, 0, 0, false)); // hover == selection
+    CHECK_FALSE(actingOnHoveredRow(-1, 0, 3, false)); // no hover
+    CHECK_FALSE(actingOnHoveredRow(2, 0, 0, true)); // menu open: no bind
+    CHECK_EQ(hoverMarkedCapLabel(L" Paste", true), L" Paste (hovered)");
+    CHECK_EQ(hoverMarkedCapLabel(L" Pin", true), L" Pin (hovered)");
+    CHECK_EQ(hoverMarkedCapLabel(L" Delete", true), L" Delete (hovered)");
+    CHECK_EQ(hoverMarkedCapLabel(L" Paste", false), L" Paste");
+    CHECK_EQ(hoverMarkedCapLabel(L"", true), L"");
+}
+
+TEST_CASE("AF2 delete cap is dimmed exactly where forward delete no-ops") {
+    using tapir::popup::deleteCapDimmed;
+    // Caret end, collapsed, non-empty query: dimmed (visible).
+    CHECK(deleteCapDimmed(false, false, false, L"abc", 3, false));
+    // Active delete-text cases are not dimmed.
+    CHECK_FALSE(deleteCapDimmed(false, false, false, L"abc", 1, false));
+    CHECK_FALSE(deleteCapDimmed(false, false, false, L"abc", 3, true));
+    // Entry delete from empty field is not dimmed.
+    CHECK_FALSE(deleteCapDimmed(false, false, false, L"", 0, false));
+    // Hidden contexts (Apps/menu/empty) are never dimmed-visible.
+    CHECK_FALSE(deleteCapDimmed(true, false, false, L"abc", 3, false));
+    CHECK_FALSE(deleteCapDimmed(false, true, false, L"abc", 3, false));
+    CHECK_FALSE(deleteCapDimmed(false, false, true, L"abc", 3, false));
+}
+
+TEST_CASE("AF4 status persistence: failures and undo promises survive edits") {
+    using tapir::popup::StatusPersistence;
+    using tapir::popup::statusPersistence;
+    // Failure class (✕ prefix, AE9): persists.
+    CHECK(statusPersistence(L"\u2715 Could not paste: clipboard locked \u2014 close its app, retry") ==
+          StatusPersistence::PersistOnEdit);
+    CHECK(statusPersistence(L"\u2715 Nothing to undo here \u2014 Ctrl+Z undoes text") ==
+          StatusPersistence::PersistOnEdit);
+    CHECK(statusPersistence(L"\u2715 Copy too large to save \u2014 copy something smaller") ==
+          StatusPersistence::PersistOnEdit);
+    // Undo-promising sentences (both tails): persist.
+    CHECK(statusPersistence(L"Deleted \"x\" (Ctrl+Z to undo)") ==
+          StatusPersistence::PersistOnEdit);
+    CHECK(statusPersistence(L"Deleted 3 clipboard items (Ctrl+Z undo text first)") ==
+          StatusPersistence::PersistOnEdit);
+    // Pending-on-show capture notice (AD8, plain text): failure class.
+    CHECK(statusPersistence(L"New copy \u2014 the deletion can no longer be undone") ==
+          StatusPersistence::PersistOnEdit);
+    // Plain confirmations/notices/prompts: clear on a query edit.
+    CHECK(statusPersistence(L"Copied \"abc\"") == StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"Pinned \"abc\"") == StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"Restored clipboard item") == StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"Nothing after the cursor") == StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"Press again to delete 3 unpinned items") ==
+          StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"Scrolled to \"abc\" \u2014 Enter again to paste") ==
+          StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"Click again to open") == StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"Clipboard is empty") == StatusPersistence::ClearOnEdit);
+    CHECK(statusPersistence(L"") == StatusPersistence::ClearOnEdit);
+}
+
+TEST_CASE("AF11(iii) engaged-empty paste blocked only with a selection") {
+    using tapir::popup::emptyPasteWouldDestroySelection;
+    CHECK(emptyPasteWouldDestroySelection(true));
+    CHECK_FALSE(emptyPasteWouldDestroySelection(false));
 }

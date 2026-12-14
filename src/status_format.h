@@ -80,6 +80,14 @@ std::wstring copyFailure();
 // AE12: Ctrl+V found no usable clipboard text (locked, or no
 // CF_UNICODETEXT) — the edit is a no-op and this sentence says why.
 std::wstring pasteUnavailable();
+// AF11(iii): Ctrl+V with a present-but-empty clipboard text while a
+// selection is live — replacing would silently delete the selection,
+// so the edit is a no-op and this plain notice says why (no ✕, like
+// nothingAfterCursor: a no-op location explanation, not a failure).
+std::wstring clipboardEmpty();
+// AF6: one-shot plain hint on the first click-bind after show ("Click
+// again to open") — a confirmation-class sentence (clears on edit).
+std::wstring clickAgainToOpen();
 // AE13: a copy exceeded the per-entry cap and was not saved.
 std::wstring copyTooLarge();
 // AD2: Delete at the caret end of a non-empty query deleted nothing.

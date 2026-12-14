@@ -22,6 +22,10 @@ public:
     bool hasSelection() const noexcept;
     std::pair<std::size_t, std::size_t> selection() const noexcept; // [first,last) normalized
     void assign(std::wstring_view text);            // resets caret/anchor to end
+    // AF11(vi): programmatic replacement that PUSHES one undo step
+    // first (ghost accept), so Ctrl+Z reverts the completion. An
+    // identical text pushes nothing (no phantom step).
+    void assignPushingUndo(std::wstring_view text);
     void clear();
     void insert(std::wstring_view text);            // replaces selection, caret after inserted
     void backspace();                                 // delete selection or one code point left (AE8)

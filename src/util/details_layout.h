@@ -9,11 +9,11 @@ struct Widths {
     int paneDip;
 };
 
-// Pane width at a text-scale factor (AB8/AD10d): 280 DIP at 1.0,
-// scaled by the factor clamped to 2.0x (560 DIP at 2.0). The pane
-// cannot swallow the window: partition() gives the whole width to
-// the list when the total is at or below the pane width, so at a
-// 680 DIP total the list keeps at least 120 DIP even at 2.0x.
+// Wanted pane width at a text-scale factor (AB8/AD10d): 280 DIP at
+// 1.0, scaled by the factor clamped to 2.0x (560 DIP at 2.0). This is
+// the UNCAPPED want; partition() caps it (AF10: at most 40% of the
+// total width, with a 280 DIP list floor where the total allows), so
+// the pane can never starve the list at large text factors.
 int paneWidthDip(float textScale) noexcept;
 
 Widths partition(int totalWidthDip, bool showPane);

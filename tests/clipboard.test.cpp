@@ -541,9 +541,12 @@ TEST_CASE("clipboard: relative time labels are stable for known tick deltas") {
 
   CHECK(RelativeTime(now, now) == L"just now");
   CHECK(RelativeTime(now - 5 * tick, now) == L"just now");
-  CHECK(RelativeTime(now - 3 * 60 * tick, now) == L"3m ago");
-  CHECK(RelativeTime(now - 2 * 60 * 60 * tick, now) == L"2h ago");
-  CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * tick, now) == L"3d ago");
+  CHECK(RelativeTime(now - 3 * 60 * tick, now) == L"3 minutes ago");
+  CHECK(RelativeTime(now - 1 * 60 * tick, now) == L"1 minute ago");
+  CHECK(RelativeTime(now - 2 * 60 * 60 * tick, now) == L"2 hours ago");
+  CHECK(RelativeTime(now - 1 * 60 * 60 * tick, now) == L"1 hour ago");
+  CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * tick, now) == L"3 days ago");
+  CHECK(RelativeTime(now - 1 * 24 * 60 * 60 * tick, now) == L"1 day ago");
   CHECK(tapir::clipboard::AbsoluteTime(0, now).empty());
   // Same instant formats as local 12-hour time with AM/PM (AA7.11),
   // whatever the machine timezone.
@@ -562,7 +565,7 @@ TEST_CASE("clipboard: relative time labels are stable for known tick deltas") {
   // Z8.8: months/years past the day band instead of "400d ago". (A large
   // `now` base: 400 days of ticks exceeds this test's 1e14 base epoch.)
   constexpr std::uint64_t nowLarge = 1'000'000'000'000'000ull;
-  CHECK(RelativeTime(nowLarge - 29 * 24 * 60 * 60 * tick, nowLarge) == L"29d ago");
+  CHECK(RelativeTime(nowLarge - 29 * 24 * 60 * 60 * tick, nowLarge) == L"29 days ago");
   CHECK(RelativeTime(nowLarge - 30 * 24 * 60 * 60 * tick, nowLarge) == L"1 month ago");
   CHECK(RelativeTime(nowLarge - 95 * 24 * 60 * 60 * tick, nowLarge) == L"3 months ago");
   CHECK(RelativeTime(nowLarge - 400 * 24 * 60 * 60 * tick, nowLarge) == L"1 year ago");
@@ -762,7 +765,7 @@ TEST_CASE("clipboard: RelativeTime returns stable labels for known tick deltas")
   CHECK(RelativeTime(0, now) == L"just now");
   CHECK(RelativeTime(now + ticksPerSecond, now) == L"just now");
   CHECK(RelativeTime(now - 30 * ticksPerSecond, now) == L"just now");
-  CHECK(RelativeTime(now - 3 * 60 * ticksPerSecond, now) == L"3m ago");
-  CHECK(RelativeTime(now - 2 * 60 * 60 * ticksPerSecond, now) == L"2h ago");
-  CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * ticksPerSecond, now) == L"3d ago");
+  CHECK(RelativeTime(now - 3 * 60 * ticksPerSecond, now) == L"3 minutes ago");
+  CHECK(RelativeTime(now - 2 * 60 * 60 * ticksPerSecond, now) == L"2 hours ago");
+  CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * ticksPerSecond, now) == L"3 days ago");
 }

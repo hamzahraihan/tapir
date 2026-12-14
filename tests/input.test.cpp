@@ -379,6 +379,22 @@ TEST_CASE("AE8: snap and placeCaret never land mid-pair; BMP stepping unchanged"
     CHECK(b.caret() == 1);
 }
 
+TEST_CASE("AF11(vi) assignPushingUndo keeps one revert step; identical pushes none") {
+    TextBuffer b;
+    b.assign(L"vsc");
+    CHECK_FALSE(b.hasUndo());
+    b.assignPushingUndo(L"Visual Studio Code");
+    CHECK(b.value() == L"Visual Studio Code");
+    CHECK(b.caret() == b.value().size());
+    CHECK(b.hasUndo());
+    REQUIRE(b.undo());
+    CHECK(b.value() == L"vsc");
+    CHECK(b.caret() == 3);
+    // Identical programmatic assign: no phantom undo step (AC11 spirit).
+    b.assignPushingUndo(L"vsc");
+    CHECK_FALSE(b.hasUndo());
+}
+
 TEST_CASE("extend flag controls anchor on movement") {
     TextBuffer b;
     b.assign(L"abc");
