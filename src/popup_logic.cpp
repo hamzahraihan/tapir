@@ -71,6 +71,8 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpText, L"Ctrl+K — actions menu"},
       {MoreAction::HelpText, L"F1 — this help list"},
       {MoreAction::HelpText, L"Esc — close menu / dismiss / clear / hide"},
+      // AJ3: the ladder behind the Esc line, in press order.
+      {MoreAction::HelpText, L"Esc ladder — menu, then status, then hide; Esc again clears the kept query"},
       // AC10: previously omitted chords and mouse paths, one line each.
       {MoreAction::HelpText, L"PageUp/PageDown — move by page"},
       {MoreAction::HelpText, L"Ctrl+PageUp/PageDown — scroll details pane"},
@@ -79,10 +81,14 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpHeader, L"Editing"},
       {MoreAction::HelpText, L"Del — delete entry or forward-delete text"},
       {MoreAction::HelpText, L"Ctrl+Z — undo text / deletion"},
+      // AJ8: the edit chords act on the query, never on the highlighted entry.
+      {MoreAction::HelpText, L"Ctrl+C/X/V — edit the query, not the entry"},
       {MoreAction::HelpText, L"Ctrl+D (clipboard) — toggle details pane"},
       // AD11: caret-end Delete sentence.
       {MoreAction::HelpText, L"Del at end — nothing after the cursor"},
       {MoreAction::HelpHeader, L"Mouse"},
+      // AJ3: the one recitable rule behind the split targeting (AH2).
+      {MoreAction::HelpText, L"Hover row — caps target it, keys stay on the selection"},
       {MoreAction::HelpText, L"Right-click row — actions menu"},
       {MoreAction::HelpText, L"Click a cap — run its action"},
       {MoreAction::HelpHeader, L"Offscreen"},
@@ -446,7 +452,10 @@ std::wstring forSelectedItemLabel(std::wstring_view nameOrPreview) {
 }
 
 std::wstring cappedFullText(std::wstring_view text) {
-    constexpr std::size_t kMaxChars = 4096;
+    // AJ6: rows announce a short excerpt; the full entry stays reachable
+    // through the details-pane document node (AE2), so 4096-char row dumps
+    // are not owed to AT.
+    constexpr std::size_t kMaxChars = 160;
     if (text.size() <= kMaxChars) return std::wstring(text);
     std::wstring capped(text.substr(0, kMaxChars));
     capped.push_back(L'\u2026');
@@ -1196,6 +1205,14 @@ std::size_t selectionFollowingEntryKey(
 
 float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept {
   return std::clamp(wantedDip, 0.0f, std::max(0.0f, maxDip));
+}
+
+float detailsScrollForThumbTop(float thumbTopDip, float trackHeightDip,
+                               float thumbHeightDip, float maxScrollDip) noexcept {
+  const float travel = trackHeightDip - thumbHeightDip;
+  if (!(travel > 0.0f) || !(maxScrollDip > 0.0f)) return 0.0f;
+  const float fraction = std::clamp(thumbTopDip / travel, 0.0f, 1.0f);
+  return fraction * maxScrollDip;
 }
 
 float detailsKeyboardScrollStepDip() noexcept {

@@ -25,7 +25,7 @@ Press `Ctrl+Space`. Find an app or paste from clipboard history. tapir is a Spot
 |---|---|---|
 | ![tapir app search results](assets/screenshots/apps-code.png) | ![tapir acronym search for chr](assets/screenshots/apps-chr.png) | ![tapir clipboard history](assets/screenshots/clipboard.png) |
 
-The images use `tapir.exe --demo`, a curated, side-effect-free mode for reproducible captures. It does not read your app index, your clipboard history, or your `config.toml`: every shot shows the built-in defaults. Pass `--demo-config=<file>` (or `tools/capture.ps1 -DemoConfig <file>`) to render one fixture instead; `tools/fixtures/capture-mica-light.toml` is the alternate appearance (Nord light, Mica, 760 DIP).
+The images use `tapir.exe --demo`, a curated, side-effect-free mode for reproducible captures. It does not read your app index, your clipboard history, or your `config.toml`: every shot shows the built-in defaults. Pass `--demo-config=<file>` (or `tools/capture.ps1 -DemoConfig <file>`) to render one fixture instead; `tools/fixtures/capture-mica-light.toml` is the alternate appearance (Nord light, Mica, 760 DIP). `--demo-first-run` forces the cold-open first-run teaching state so a capture can show the tip cycle without touching the real first-run marker.
 
 ## Why tapir
 

@@ -98,17 +98,13 @@ std::wstring countedSentence(const wchar_t* verb, std::size_t count, bool undoHi
 std::wstring deletedEntry(std::wstring_view preview, bool textUndoNext) {
     if (preview.empty())
         return L"Deleted clipboard item" + undoTail(textUndoNext);
-    // The undo tail is the remedy, so this sentence carries a shrunk
-    // preview budget (6 chars — the resulting sentence stays whole on
-    // line 1 of the wrapped bar at 680 DIP: yielded left caps (Pin and
-    // Details as a group, AB3) flow to line 2 per AA1 wrap-on-yield,
-    // which takes precedence over a one-line bar; the budget was 10 in
-    // the first Z5 cut and the bar still overflowed, hence 6). That budget
-    // alone does not guarantee the tail under heavier load — the bar
-    // decision's floor (first word + remedy tail, see
-    // popup::estimatedStatusFloorDip) and the two-line wrap protect it
-    // there, not this length cap.
-    return L"Deleted " + quotedPreview(preview, 6) + undoTail(textUndoNext);
+    // AJ12: 24 chars (the same budget scrolledToEntry uses) so the sentence
+    // identifies WHICH entry was deleted. The old 6-char cap was sized for a
+    // one-line bar; AE6 now gives the sentence its own line, where it
+    // middle-shortens with the undo tail kept, so the tail is protected by
+    // the bar decision's floor (popup::estimatedStatusFloorDip), not by
+    // starving the preview.
+    return L"Deleted " + quotedPreview(preview, 24) + undoTail(textUndoNext);
 }
 
 std::wstring clearedUnpinned(std::size_t removed, bool textUndoNext) {

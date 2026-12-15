@@ -1,6 +1,7 @@
 #include "render.h"
 
 #include "popup_logic.h"
+#include "util/text.h"
 #include "util/text_layout_cache.h"
 
 #include <algorithm>
@@ -67,16 +68,6 @@ std::wstring_view trimLeading(std::wstring_view text) noexcept {
     return text;
 }
 
-// Section headers are fixed ASCII labels ("Best match", "Recent", …):
-// invariant ASCII uppercase, never locale-dependent casing (Turkish-i).
-std::wstring_view uppercase(std::wstring_view text, std::wstring& buffer) {
-    buffer.assign(text);
-    for (wchar_t& ch : buffer) {
-        if (ch >= L'a' && ch <= L'z') ch = static_cast<wchar_t>(ch - L'a' + L'A');
-    }
-    return buffer;
-}
-
 wchar_t tailDelimiter(std::wstring_view text) noexcept {
     return text.find(L"://") == std::wstring_view::npos ? L'\\' : L'/';
 }
@@ -141,6 +132,14 @@ struct Painter::Impl {
     ComPtr<IDWriteTextFormat> detailsMonoFormat;
     tapir::util::BoundedTextLayoutCache<CachedLayout> layoutCache;
     CachedLayout scratchLayout;
+    // AJ10: one-slot layout cache for details text above the bounded
+    // cache's cap. Keyed by text hash + size + content width, so a wheel
+    // notch (scroll only) reuses the layout and its measured height
+    // instead of rebuilding a 1 MB text layout per notch.
+    std::uint64_t largeDetailsHash = 0;
+    std::size_t largeDetailsSize = 0;
+    float largeDetailsWidth = 0.0f;
+    CachedLayout largeDetailsLayout;
     // Mode-pill hit rects from the most recent search-row draw (DIPs);
     // empty while the menu's Actions pill is shown. Only the two mode
     // pills are stored - the Tab chip is a passive hint (AG8d) - so the
@@ -149,6 +148,13 @@ struct Painter::Impl {
     std::size_t modePillCount = 0;
     float modePillTopDip = 0.0f;
     float modePillHeightDip = 0.0f;
+    // AJ11: clear-query button rect (DIP) from the most recent search-row
+    // draw; shown only while it was actually painted.
+    bool clearShown = false;
+    float clearLeftDip = 0.0f;
+    float clearTopDip = 0.0f;
+    float clearWidthDip = 0.0f;
+    float clearHeightDip = 0.0f;
     // AE4 caret-at-point geometry from the most recent search-row draw.
     std::wstring caretText;
     std::size_t caretFirstVisible = 0;
@@ -175,6 +181,8 @@ struct Painter::Impl {
     int drawnBarWrapped = -1;
     // AH15: the list scroll thumb geometry of the most recent draw.
     ScrollThumbInfo scrollThumb;
+    // AJ9: the details-pane scroll thumb geometry of the most recent draw.
+    ScrollThumbInfo detailsThumb;
     struct CapHit {
         float left = 0.0f;
         float top = 0.0f;
@@ -546,6 +554,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                            : textWidth(p, tapir::util::TextFormatId::key, modeKey,
                                        80.0f * scale, capH * scale) +
                                  scaledTextBoxDip(12.0f, p.textScale) * scale;
+    // AJ11: the clear-query button is a square keycap-sized hit box after the
+    // pills/Tab chip; it participates in the AH12 yield chain (tab, clear,
+    // inactive, active) so the query field keeps its legible minimum.
+    const float clearBoxW = capH * scale;
+    const float clearGapW = 8.0f * scale;
     // AD11: mode pills occupy FIXED slots (Apps left, Clipboard right)
     // in both modes, so a mode switch restyles a slot instead of
     // swapping pill positions. Slot widths measure each label in the
@@ -572,6 +585,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // pill, then the active pill, keeping a legible minimum for the text.
     constexpr float kMinSearchTextDip = 48.0f;
     bool showTabChip = keyW > 0.0f;
+    bool showClear = view.showClear;
     bool showPairActive = modePair;
     bool showPairInactive = modePair;
     bool showActivePill = !modePair && !active.empty();
@@ -592,7 +606,8 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             if (showInactivePill) pills += inactiveW;
         }
         slotW = pills + (showTabChip ? keyW : 0.0f) +
-                (showTabChip && pills > 0.0f ? 8.0f * scale : 0.0f);
+                (showTabChip && pills > 0.0f ? 8.0f * scale : 0.0f) +
+                (showClear ? clearBoxW + clearGapW : 0.0f);
         textW = width - textX - slotW - 12.0f * scale;
     };
     recomputeSearchSlots();
@@ -600,6 +615,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         return textW < kMinSearchTextDip * scale;
     };
     if (starved()) { showTabChip = false; recomputeSearchSlots(); }
+    if (starved()) { showClear = false; recomputeSearchSlots(); }
     if (starved() && modePair) { showPairInactive = false; recomputeSearchSlots(); }
     if (starved() && modePair) { showPairActive = false; recomputeSearchSlots(); }
     if (starved()) { showInactivePill = false; recomputeSearchSlots(); }
@@ -607,6 +623,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // Y7.8: clear last draw's pill rects BEFORE the early return below,
     // so a too-narrow frame cannot leave stale pills clickable.
     p.modePillCount = 0;
+    p.clearShown = false;
     p.caretGeomValid = false;
     if (textW <= 0.0f || width <= 0.0f || height <= 0.0f) return;
 
@@ -871,6 +888,29 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), modeKey, x,
                     (height - capH * scale) * 0.5f, keyW, capH * scale);
     }
+    if (showClear) {
+        // AJ11: explicit clear affordance. A square outline with the
+        // multiplication-sign glyph reads as a button (unlike the passive
+        // Tab text), and clicking it runs the Esc ladder's clear step
+        // without hiding the popup.
+        x += clearGapW;
+        const float boxTop = (height - clearBoxW) * 0.5f;
+        const D2D1_RECT_F box =
+            D2D1::RectF(x, boxTop, x + clearBoxW, boxTop + clearBoxW);
+        p.target->DrawRoundedRectangle(
+            D2D1::RoundedRect(box, clearBoxW * 0.25f, clearBoxW * 0.25f),
+            p.muted.Get(), scale);
+        constexpr std::wstring_view kClearMark = L"\u00D7";
+        const float markW = textWidth(p, tapir::util::TextFormatId::label, kClearMark,
+                                      clearBoxW, clearBoxW);
+        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), kClearMark,
+                    x + (clearBoxW - markW) * 0.5f, boxTop, clearBoxW, clearBoxW);
+        p.clearShown = true;
+        p.clearLeftDip = x / scale;
+        p.clearTopDip = boxTop / scale;
+        p.clearWidthDip = clearBoxW / scale;
+        p.clearHeightDip = clearBoxW / scale;
+    }
 }
 
 // fitToWidth is defined below with the command bar; drawHighlightedTitle's
@@ -991,12 +1031,16 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         p.target->DrawRoundedRectangle(
             D2D1::RoundedRect(area, 8.0f * scale, 8.0f * scale),
             p.hoverOutline.Get(), 1.0f * scale);
-        const float hoverPillTop = y + 8.0f * scale;
-        const float hoverPillBottom = y + height - 8.0f * scale;
+        // AJ1: the hover pill is the exact mirror of the selection's left
+        // pill - same 4 DIP width, full row height, 2 DIP radius - so the
+        // pair reads as one cue with two ends. Only the fill/outline stay
+        // calmer, which is what distinguishes inspect from selected.
+        const float hoverPillTop = area.top;
+        const float hoverPillBottom = area.bottom;
         if (hoverPillBottom > hoverPillTop) {
-            fillRounded(p, D2D1::RectF(width - 17.0f * scale, hoverPillTop,
+            fillRounded(p, D2D1::RectF(width - 18.0f * scale, hoverPillTop,
                                       width - 14.0f * scale, hoverPillBottom),
-                        1.5f * scale,
+                        2.0f * scale,
                         highContrast ? p.selectionForeground.Get() : p.accent.Get());
         }
     }
@@ -1233,6 +1277,7 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                       float height, float scale) {
     // Y5: reset per draw; set from the measured metrics below.
     p.detailsMaxScrollDip = 0.0f;
+    p.detailsThumb = ScrollThumbInfo{};
     if (width <= 0.0f || height <= 0.0f) return;
 
     p.target->FillRectangle(D2D1::RectF(x, y, x + width, y + height),
@@ -1285,10 +1330,37 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
             if (view.monospace) {
                 cached = customLayout(p, p.detailsMonoFormat.Get(), view.text,
                                        contentW, 1.0e6f, false);
-            } else {
-                const bool cacheable = view.text.size() <= kMaxCachedDetailsChars;
+            } else if (view.text.size() <= kMaxCachedDetailsChars) {
                 cached = layoutFor(p, tapir::util::TextFormatId::details,
-                                    view.text, contentW, 1.0e6f, false, cacheable);
+                                    view.text, contentW, 1.0e6f, false, true);
+            } else {
+                // AJ10: text above the bounded cache's cap gets one dedicated
+                // slot, so wheel notches and hover churn on the same entry
+                // reuse both the layout and the measured height.
+                // Caveat: the key is a 64-bit FNV-1a hash + size + width. A
+                // collision (astronomically unlikely) would reuse the wrong
+                // layout; the size check narrows it further but does not make
+                // it impossible. Cost: hashing is O(text) per draw - linear
+                // but cheap (a few hundred microseconds at 1 MB) next to the
+                // CreateTextLayout/GetMetrics it replaces.
+                const std::uint64_t hash = tapir::util::textHash(view.text);
+                if (p.largeDetailsLayout.layout != nullptr &&
+                    hash == p.largeDetailsHash &&
+                    view.text.size() == p.largeDetailsSize &&
+                    contentW == p.largeDetailsWidth) {
+                    cached = &p.largeDetailsLayout;
+                } else {
+                    const CachedLayout* made = layoutFor(
+                        p, tapir::util::TextFormatId::details, view.text,
+                        contentW, 1.0e6f, false, false);
+                    if (made != nullptr) {
+                        p.largeDetailsHash = hash;
+                        p.largeDetailsSize = view.text.size();
+                        p.largeDetailsWidth = contentW;
+                        p.largeDetailsLayout = *made;
+                        cached = &p.largeDetailsLayout;
+                    }
+                }
             }
             if (cached != nullptr && cached->layout != nullptr) {
                 float scroll = view.scrollDip * scale;
@@ -1362,6 +1434,16 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
             const float thumbY = trackTop + (trackH - thumbH) * (scroll / maxScroll);
             fillRounded(p, D2D1::RectF(trackX, thumbY, trackX + 2.0f * scale,
                                         thumbY + thumbH), scale, p.accent.Get());
+            // AJ9: record the same geometry the list thumb records, so the
+            // window can drag this thumb instead of leaving it inert.
+            p.detailsThumb.shown = true;
+            p.detailsThumb.leftDip = trackX / scale;
+            p.detailsThumb.topDip = thumbY / scale;
+            p.detailsThumb.widthDip = 2.0f;
+            p.detailsThumb.heightDip = thumbH / scale;
+            p.detailsThumb.trackTopDip = trackTop / scale;
+            p.detailsThumb.trackHeightDip = trackH / scale;
+            p.detailsThumb.maxScrollDip = maxScroll / scale;
         }
     }
 }
@@ -1654,6 +1736,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     // plus as much label as fits, ellipsis included).
     float xLine1 = width - barMargin;
     float primaryAvailPx = -1.0f;
+    bool dropSecondaryRight = false;
     if (decision.primaryEllipsized && primaryIdx >= 0) {
         float otherExtent = 0.0f;
         bool anyOther = false;
@@ -1672,9 +1755,23 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         // no status term — the sentence is on its own line below.
         primaryAvailPx =
             width - barMargin - 12.0f * scale - leftLine1End - otherExtent;
+        // AJ12: the primary is never hidden. When the wrapped right segment
+        // cannot hold even its keycap beside the secondary caps, this draw
+        // gives the secondary caps up instead of squeezing the primary to
+        // nothing (X5's drawnCapLine feedback drops their spoken hints on
+        // the next frame, ≤1 frame lag). The left segment has already
+        // yielded everything it can by the time the decision ellipsizes.
+        const float minPrimaryPx =
+            popup::ellipsizedPrimaryMinWidthDip(rightCaps[primaryIdx].key,
+                                                p.textScale) * scale;
+        if (primaryAvailPx < minPrimaryPx && anyOther) {
+            dropSecondaryRight = true;
+            primaryAvailPx = width - barMargin - 12.0f * scale - leftLine1End;
+        }
     }
     for (std::size_t n = rightCount; n-- > 0;) {
         if (n < decision.rightCount && !decision.rightShown[n]) continue;
+        if (dropSecondaryRight && static_cast<int>(n) != primaryIdx) continue;
         // No availability gate (W9): at extreme-narrow widths the old
         // `primaryAvailPx >= 0` check skipped ellipsizing entirely and
         // the full primary overdraw the left segment. Below the
@@ -1945,6 +2042,14 @@ int Painter::modePillAt(float xDip, float yDip) const {
                                  impl_->modePills.data(), impl_->modePillCount));
 }
 
+bool Painter::clearButtonAt(float xDip, float yDip) const {
+    if (!impl_ || !impl_->clearShown) return false;
+    return xDip >= impl_->clearLeftDip &&
+           xDip <= impl_->clearLeftDip + impl_->clearWidthDip &&
+           yDip >= impl_->clearTopDip &&
+           yDip <= impl_->clearTopDip + impl_->clearHeightDip;
+}
+
 int Painter::capAt(float xDip, float yDip) const {
     if (!impl_) return -1;
     for (std::size_t i = 0; i < impl_->capCount; ++i) {
@@ -1976,6 +2081,10 @@ ScrollThumbInfo Painter::scrollThumb() const {
     return impl_ != nullptr ? impl_->scrollThumb : ScrollThumbInfo{};
 }
 
+ScrollThumbInfo Painter::detailsThumb() const {
+    return impl_ != nullptr ? impl_->detailsThumb : ScrollThumbInfo{};
+}
+
 void Painter::setTarget(ComPtr<ID2D1RenderTarget> target) {
     if (!impl_ || !target) return;
     impl_->target = std::move(target);
@@ -1988,6 +2097,8 @@ void Painter::applySettings(const Settings& settings) {
     impl_->theme = settings.theme;
     impl_->highContrast = highContrastActive();
     impl_->layoutCache.clear();
+    impl_->largeDetailsLayout.layout.Reset();
+    impl_->largeDetailsHash = 0;
     if (!recreateBrushes(*impl_)) return;
     // Recreate formats when the font or the Windows text-size factor moved
     // (createFormats re-reads the factor and stores it).
@@ -2013,11 +2124,14 @@ void Painter::draw(const PaletteView& view) {
     p.barDrawnValid = false;
     p.drawnBarWrapped = -1;
     p.scrollThumb = ScrollThumbInfo{};
+    p.detailsThumb = ScrollThumbInfo{};
     // If the text-size factor moved without an applySettings recreation
     // (e.g. a settings broadcast that skipped it), recreate formats and
     // drop cached layouts here so no frame mixes old/new text metrics.
     if (textScaleFactor() != p.textScale) {
         p.layoutCache.clear();
+        p.largeDetailsLayout.layout.Reset();
+        p.largeDetailsHash = 0;
         if (!createFormats(p)) return;
     }
     const float textFactor = p.textScale;
@@ -2086,13 +2200,15 @@ void Painter::draw(const PaletteView& view) {
     drawSearchRow(p, view.search, scale);
     if (listVisible) {
         float y = searchHeight;
-        std::wstring upper;
         const auto drawHeader = [&](std::wstring_view text) {
             const float headerOffset = popup::headerTextOffsetDip(textFactor) * scale;
             // AC5: the header indent scales with the text factor (28 DIP
             // base) with the tile column it aligns to.
+            // AJ12: title case as specified ("Best match", not "BEST MATCH") -
+            // the uppercase pass was louder than the spec's small muted label
+            // and cost a string copy per header.
             drawSegmentCustom(p, p.sectionFormat.Get(), p.muted.Get(),
-                               uppercase(text, upper),
+                               text,
                                popup::headerTextIndentDip(textFactor) * scale,
                                y + headerOffset, listWidth - 40.0f * scale,
                                headerHeight - headerOffset, false);
@@ -2104,7 +2220,10 @@ void Painter::draw(const PaletteView& view) {
             // zeroes sectionCount in this state (headerCount is 0), so
             // there is never a header to draw here (X10 dead draw).
             const float emptyLabelH = popup::emptyLabelHeightDip(textFactor);
-            drawSegmentCustom(p, p.emptyLabelFormat.Get(), p.muted.Get(), view.emptyLabel,
+            // AJ12: the recovery hint was the smallest text on screen (11pt)
+            // while it is the only guidance in this state - draw it at the
+            // notice tier (12pt) so it reads as information, not a whisper.
+            drawSegmentCustom(p, p.statusNoticeFormat.Get(), p.muted.Get(), view.emptyLabel,
                                0.0f, y + rowHeight * 0.5f - emptyLabelH * 0.5f * scale,
                                listWidth, emptyLabelH * scale);
             y += rowHeight;
@@ -2196,7 +2315,9 @@ void Painter::draw(const PaletteView& view) {
                 p.scrollThumb.shown = true;
                 p.scrollThumb.leftDip = trackX / scale;
                 p.scrollThumb.topDip = thumbTop / scale;
-                p.scrollThumb.widthDip = 3.0f;
+                // AJ12: record the width actually drawn (4 DIP), so the
+                // documented 16 DIP drag band (4 + 6 + 6) is the real one.
+                p.scrollThumb.widthDip = 4.0f;
                 p.scrollThumb.heightDip = thumb.heightDip;
                 p.scrollThumb.trackTopDip = searchHeight / scale;
                 p.scrollThumb.trackHeightDip = trackHeightDip;
@@ -2230,7 +2351,11 @@ void Painter::draw(const PaletteView& view) {
 }
 
 void Painter::clearTextCache() noexcept {
-    if (impl_) impl_->layoutCache.clear();
+    if (impl_) {
+        impl_->layoutCache.clear();
+        impl_->largeDetailsLayout.layout.Reset();
+        impl_->largeDetailsHash = 0;
+    }
 }
 
 } // namespace tapir::render

@@ -2,6 +2,8 @@
 
 #include "constants.h"
 #include "hotkey.h"
+#include "render.h"
+#include "render_palette.h"
 #include "settings_keys.h"
 #include "themes.h"
 #include "update_check.h"
@@ -60,6 +62,11 @@ std::wstring withAppName(const wchar_t* before, const wchar_t* after) {
     return std::wstring(before) + std::wstring(kAppName) + after;
 }
 
+// AJ12: the window's product name is built from kAppName, never typed.
+std::wstring settingsWindowName() {
+    return std::wstring(kAppName) + L" Settings";
+}
+
 const Field kFields[] = {
     {tapir::settings_keys::FieldId::GeneralVersion, L"Config version", 0, Kind::Int,
      withAppName(L"Config version - the schema version ", L" writes to config.toml.")},
@@ -102,7 +109,7 @@ const Field kFields[] = {
     {tapir::settings_keys::FieldId::HistoryMaxEntries, L"Max entries", 3, Kind::Int,
      L"Max entries - clipboard items kept; pinned items are exempt from the cap."},
     {tapir::settings_keys::FieldId::HistoryMaxEntryBytes, L"Max entry bytes", 3, Kind::Int,
-     L"Max entry bytes - the largest single clipboard entry saved (UTF-16 bytes)."},
+     L"Max entry bytes - the largest single clipboard entry saved, in UTF-16 bytes (2 per character)."},
     {tapir::settings_keys::FieldId::HistoryIgnoreProcesses, L"Ignored processes", 3, Kind::List,
      L"Ignored processes - process names whose clipboard copies are never captured."},
     {tapir::settings_keys::FieldId::IndexSources, L"Index sources", 4, Kind::List,
@@ -149,6 +156,18 @@ struct State {
     bool recording = false;
     bool trackingMouse = false;
     bool closing = false;
+    // AJ2: vertical scroll of the content column (rows + releases block) in
+    // DIP. Clamped to the content extent so rows can never escape the frame
+    // at short client heights; wheel, PageUp/PageDown and focus moves drive
+    // it.
+    float scrollY = 0.0f;
+    // AJ4: Windows text-size factor and the resolved palette (the same
+    // effectivePalette the popup paints with, so high contrast is honoured
+    // instead of drawing raw theme colors).
+    float textScale = 1.0f;
+    render::PaletteColors palette{};
+    std::wstring brushSignature;
+    Rgb backgroundColor{};
     unsigned dpi = 96;
     std::wstring error;
     std::wstring versionText;
@@ -170,6 +189,7 @@ struct State {
     ComPtr<ID2D1SolidColorBrush> accentBrush;
     ComPtr<ID2D1SolidColorBrush> focusBorderBrush;
     ComPtr<ID2D1SolidColorBrush> mutedBorderBrush;
+    ComPtr<ID2D1SolidColorBrush> failureBrush;
 };
 
 std::optional<State> g_state;
@@ -181,6 +201,9 @@ void notifySettingsFocus(const State& state);
 LRESULT settingsAccessibleObject(WPARAM wParam);
 // AI2: native UIA fragment root for the UiaRootObjectId probe.
 LRESULT settingsRawObject(HWND hwnd, WPARAM wParam, LPARAM lParam);
+// AJ12: drop the cached MSAA/UIA provider globals when the dialog closes, so
+// no stale HWND/provider outlives it.
+void releaseSettingsAccessibility();
 
 std::wstring trim(std::wstring_view text) {
     std::size_t begin = 0;
@@ -290,19 +313,109 @@ void initializeValues(State& state) {
     }
 }
 
+// AJ4: the six editable color values, in kFields order (background,
+// foreground, accent, muted, surface, selection). Any theme edit - direct
+// color typing, a preset/mode cycle, or a reset - changes at least one of
+// them, so this signature is the one trigger for rebuilding the brushes
+// (AJ12: theme edits used to leave the window painted with the old colors).
+void applyWindowChrome(const State& state);
+
+// AJ12: the live draft theme follows the edited color values, so a theme edit
+// repaints with the new colors instead of the palette captured at open.
+void syncDraftThemeFromValues(State& state) {
+    const auto parseInto = [](const std::wstring& text, Rgb& out) {
+        Rgb parsed{};
+        if (parseHexColor(text, parsed)) out = parsed;
+    };
+    parseInto(state.values[7], state.draft.theme.background);
+    parseInto(state.values[8], state.draft.theme.foreground);
+    parseInto(state.values[9], state.draft.theme.accent);
+    parseInto(state.values[10], state.draft.theme.muted);
+    parseInto(state.values[11], state.draft.theme.surface);
+    parseInto(state.values[12], state.draft.theme.selection);
+}
+
+std::wstring themeSignature(const State& state) {
+    std::wstring signature;
+    for (const int index : {7, 8, 9, 10, 11, 12}) {
+        signature += state.values[index];
+        signature += L'|';
+    }
+    signature += render::highContrastActive() ? L"hc" : L"theme";
+    return signature;
+}
+
 bool ensureBrushes(State& state) {
-    if (state.backgroundBrush != nullptr) return true;
-    const Settings::Theme& theme = state.draft.theme;
+    const std::wstring signature = themeSignature(state);
+    if (state.backgroundBrush != nullptr && signature == state.brushSignature) return true;
+    state.brushSignature = signature;
+    syncDraftThemeFromValues(state);
+    // AJ4: the popup's resolved palette - 4.6:1 text correction, the
+    // worst-case backdrop spans and Windows high contrast all apply here,
+    // instead of painting the raw draft theme.
+    state.palette = render::effectivePalette(state.draft.theme);
+    const render::PaletteColors& colors = state.palette;
+    state.backgroundColor = colors.background;
+    applyWindowChrome(state);
     const auto make = [&](D2D1_COLOR_F color, ComPtr<ID2D1SolidColorBrush>& brush) {
+        brush.Reset();
         return SUCCEEDED(state.target->CreateSolidColorBrush(color, brush.GetAddressOf()));
     };
-    return make(toColor(theme.background), state.backgroundBrush) &&
-           make(toColor(theme.surface, 0.72f), state.surfaceBrush) &&
-           make(toColor(theme.foreground), state.textBrush) &&
-           make(toColor(theme.muted), state.mutedBrush) &&
-           make(toColor(theme.accent), state.accentBrush) &&
-           make(toColor(theme.accent), state.focusBorderBrush) &&
-           make(toColor(theme.muted, 0.45f), state.mutedBorderBrush);
+    return make(toColor(colors.background), state.backgroundBrush) &&
+           make(toColor(colors.surface, 0.72f), state.surfaceBrush) &&
+           make(toColor(colors.foreground), state.textBrush) &&
+           make(toColor(colors.muted), state.mutedBrush) &&
+           make(toColor(colors.accent), state.accentBrush) &&
+           make(toColor(colors.accent), state.focusBorderBrush) &&
+           make(toColor(colors.muted, 0.45f), state.mutedBorderBrush) &&
+           make(toColor(colors.failureText), state.failureBrush);
+}
+
+// AJ4: the popup's text tiers scale with the Windows text-size setting, so
+// Settings' three formats do too (row height follows in layout()).
+bool createFormats(State& state) {
+    if (state.write == nullptr) return false;
+    const float scale = std::max(1.0f, state.textScale);
+    const std::wstring& family = state.draft.theme.font;
+    const wchar_t* chosen = family.empty() ? L"Segoe UI" : family.c_str();
+    const auto make = [&](float size, DWRITE_FONT_WEIGHT weight,
+                          ComPtr<IDWriteTextFormat>& format) {
+        return SUCCEEDED(state.write->CreateTextFormat(
+            chosen, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            size * scale, L"en-US", format.GetAddressOf()));
+    };
+    // Transactional: build into locals and only replace the live formats when
+    // every one succeeded, so a failed live text-size change keeps the old
+    // formats instead of leaving nulls behind a paint.
+    ComPtr<IDWriteTextFormat> label;
+    ComPtr<IDWriteTextFormat> value;
+    ComPtr<IDWriteTextFormat> smallTier; // `small` is a Windows header macro
+    if (!make(12.0f, DWRITE_FONT_WEIGHT_NORMAL, label) ||
+        !make(12.0f, DWRITE_FONT_WEIGHT_NORMAL, value) ||
+        !make(11.0f, DWRITE_FONT_WEIGHT_NORMAL, smallTier)) {
+        return false;
+    }
+    state.labelFormat = std::move(label);
+    state.valueFormat = std::move(value);
+    state.smallFormat = std::move(smallTier);
+    return true;
+}
+
+// AJ4: DWM chrome for the dialog, matching the popup's use of the system
+// material attributes: rounded corners and the immersive dark title bar
+// derived from the RESOLVED background (so high contrast follows too).
+void applyWindowChrome(const State& state) {
+    constexpr int kCornerPreferenceAttribute = 33;
+    constexpr int kCornerRound = 2;
+    constexpr int kDarkModeAttribute = 20; // DWMWA_USE_IMMERSIVE_DARK_MODE
+    if (state.hwnd == nullptr) return;
+    const Rgb& background = state.palette.background;
+    const float luminance = 0.2126f * background.r + 0.7152f * background.g +
+                            0.0722f * background.b;
+    const BOOL darkMode = luminance < 128.0f ? TRUE : FALSE;
+    DwmSetWindowAttribute(state.hwnd, kDarkModeAttribute, &darkMode, sizeof(darkMode));
+    const int corner = kCornerRound;
+    DwmSetWindowAttribute(state.hwnd, kCornerPreferenceAttribute, &corner, sizeof(corner));
 }
 
 bool recreateTarget(State& state) {
@@ -325,6 +438,7 @@ bool recreateTarget(State& state) {
     state.accentBrush.Reset();
     state.focusBorderBrush.Reset();
     state.mutedBorderBrush.Reset();
+    state.failureBrush.Reset();
     return ensureBrushes(state);
 }
 
@@ -352,19 +466,10 @@ bool createResources(State& state) {
         return false;
     }
     if (FAILED(raw.As(&state.write))) return false;
-
-    const std::wstring& family = state.draft.theme.font;
-    const wchar_t* chosen = family.empty() ? L"Segoe UI" : family.c_str();
-    const auto make = [&](float size, DWRITE_FONT_WEIGHT weight,
-                          ComPtr<IDWriteTextFormat>& format) {
-        return SUCCEEDED(state.write->CreateTextFormat(
-            chosen, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-            size, L"en-US", format.GetAddressOf()));
-    };
-    return make(12.0f, DWRITE_FONT_WEIGHT_NORMAL, state.labelFormat) &&
-           make(12.0f, DWRITE_FONT_WEIGHT_NORMAL, state.valueFormat) &&
-           make(11.0f, DWRITE_FONT_WEIGHT_NORMAL, state.smallFormat);
+    return createFormats(state);
 }
+
+int rowCount(int tab);
 
 struct Layout {
     float width = 0.0f;
@@ -381,6 +486,17 @@ struct Layout {
     float controlX = 0.0f;
     float controlWidth = 0.0f;
     float footerY = 0.0f;
+    // AJ2: live scroll offset and the clipped content viewport. The viewport
+    // bottom leaves the help band (footerY-18..footerY-2) untouched, so a
+    // scrolled row can never overdraw it.
+    float scrollY = 0.0f;
+    float viewportTop = 0.0f;
+    float viewportBottom = 0.0f;
+    // AJ4: Windows text-size factor and the metrics derived from it, so the
+    // rows grow with the fonts instead of clipping them.
+    float scale = 1.0f;
+    float rowHeight = kRowHeight;
+    float rowPitch = kRowHeight + kRowGap;
 };
 
 Layout layout(State& state) {
@@ -390,14 +506,68 @@ Layout layout(State& state) {
         result.width = size.width;
         result.height = size.height;
     }
+    result.scale = std::max(1.0f, state.textScale);
+    result.rowHeight = kRowHeight * result.scale;
+    result.rowPitch = (kRowHeight + kRowGap) * result.scale;
     result.contentX = 16.0f + result.sidebarWidth + 20.0f;
     result.footerY = result.height - 52.0f;
     result.contentWidth = std::max(10.0f, result.width - result.contentX - 24.0f);
     result.contentHeight = std::max(10.0f, result.footerY - 16.0f - result.contentY);
     result.labelX = result.contentX + 20.0f;
-    result.controlX = result.contentX + 176.0f;
+    result.controlX = result.contentX + 176.0f * result.scale;
     result.controlWidth = std::max(60.0f, result.width - result.controlX - 28.0f);
+    // The five tabs share the sidebar's remaining height at large factors
+    // instead of running past the footer.
+    result.tabHeight = std::min(
+        result.tabHeight * result.scale,
+        std::max(24.0f, (result.footerY - result.tabY - 16.0f) / kTabCount));
+    // The tab title band above the rows is drawn UNCLIPPED, so the scrollable
+    // viewport starts below it - a scrolled row can never paint over it.
+    result.viewportTop = result.contentY + 38.0f;
+    result.viewportBottom = std::max(result.viewportTop, result.footerY - 22.0f);
+    // Clamp here so every caller (draw, hit-testing, focus) sees the same
+    // offset: after a resize that shrinks the extent there is no stale frame.
+    const float viewportHeight = result.viewportBottom - result.viewportTop;
+    const float extent = 44.0f + static_cast<float>(rowCount(state.tab)) * result.rowPitch +
+                         8.0f + 80.0f * result.scale + 8.0f;
+    state.scrollY = std::clamp(state.scrollY, 0.0f, std::max(0.0f, extent - viewportHeight));
+    result.scrollY = state.scrollY;
     return result;
+}
+
+// AJ2: scrollable content extent below contentY (rows, then the releases
+// block with its version lines), plus one small margin.
+float contentExtentDip(const Layout& layout, int tab) {
+    return 44.0f + static_cast<float>(rowCount(tab)) * layout.rowPitch + 8.0f +
+           80.0f * layout.scale + 8.0f;
+}
+
+float maxScrollDip(const Layout& layout, int tab) {
+    const float viewportHeight = std::max(0.0f, layout.viewportBottom - layout.viewportTop);
+    return std::max(0.0f, contentExtentDip(layout, tab) - viewportHeight);
+}
+
+void clampScroll(State& state, const Layout& layout) {
+    state.scrollY = std::min(std::max(0.0f, state.scrollY), maxScrollDip(layout, state.tab));
+}
+
+// AJ2: keyboard focus must land in view - Tab used to be able to focus a row
+// that a short window had pushed below the fold.
+void ensureFocusVisible(State& state, const Layout& layout) {
+    if (state.focus < 0 || state.focus >= kFieldCount) return;
+    if (kFields[state.focus].tab != state.tab) return;
+    int row = 0;
+    for (int i = 0; i < state.focus; ++i) {
+        if (kFields[i].tab == state.tab) ++row;
+    }
+    const float top = layout.contentY + 44.0f + static_cast<float>(row) * layout.rowPitch;
+    const float bottom = top + layout.rowHeight;
+    if (top < layout.viewportTop + state.scrollY) {
+        state.scrollY = top - layout.viewportTop;
+    } else if (bottom > layout.viewportBottom + state.scrollY) {
+        state.scrollY = bottom - layout.viewportBottom;
+    }
+    state.scrollY = std::min(std::max(0.0f, state.scrollY), maxScrollDip(layout, state.tab));
 }
 
 int rowCount(int tab) {
@@ -409,17 +579,17 @@ int rowCount(int tab) {
 }
 
 D2D1_RECT_F rowRect(const Layout& layout, int row) {
-    const float y = layout.contentY + 44.0f + row * (kRowHeight + kRowGap);
+    const float y = layout.contentY + 44.0f - layout.scrollY + row * layout.rowPitch;
     return D2D1::RectF(layout.controlX, y,
                        layout.controlX + layout.controlWidth - kResetButtonWidth -
                            kResetButtonGap,
-                       y + kRowHeight);
+                       y + layout.rowHeight);
 }
 
 D2D1_RECT_F resetButtonRect(const Layout& layout, int row) {
-    const float y = layout.contentY + 44.0f + row * (kRowHeight + kRowGap);
+    const float y = layout.contentY + 44.0f - layout.scrollY + row * layout.rowPitch;
     return D2D1::RectF(layout.controlX + layout.controlWidth - kResetButtonWidth, y + 3.0f,
-                       layout.controlX + layout.controlWidth, y + kRowHeight - 3.0f);
+                       layout.controlX + layout.controlWidth, y + layout.rowHeight - 3.0f);
 }
 
 D2D1_RECT_F restoreAllRect(const Layout& layout) {
@@ -429,16 +599,21 @@ D2D1_RECT_F restoreAllRect(const Layout& layout) {
 }
 
 D2D1_RECT_F releasesRect(const Layout& layout, int tab) {
-    const float y = layout.contentY + 44.0f +
-                    rowCount(tab) * (kRowHeight + kRowGap) + 8.0f;
-    return D2D1::RectF(layout.contentX, y + 50.0f, layout.contentX + 180.0f, y + 80.0f);
+    const float y = layout.contentY + 44.0f - layout.scrollY +
+                    rowCount(tab) * layout.rowPitch + 8.0f;
+    return D2D1::RectF(layout.contentX, y + 50.0f * layout.scale,
+                       layout.contentX + 180.0f * layout.scale,
+                       y + 80.0f * layout.scale);
 }
 
 bool releasesVisible(const Layout& layout, const D2D1_RECT_F& rect) {
-    return rect.bottom <= layout.footerY - 8.0f;
+    // AJ2: the block scrolls with the content, so it must be fully inside the
+    // clipped viewport to draw or take clicks.
+    return rect.top >= layout.viewportTop && rect.bottom <= layout.viewportBottom;
 }
 
 int fieldAtPoint(State& state, float x, float y, const Layout& layout) {
+    if (y < layout.viewportTop || y > layout.viewportBottom) return -1;
     int row = 0;
     for (int i = 0; i < kFieldCount; ++i) {
         if (kFields[i].tab != state.tab) continue;
@@ -456,6 +631,7 @@ int tabAtPoint(float x, float y, const Layout& layout) {
 }
 
 int resetAtPoint(const State& state, float x, float y, const Layout& layout) {
+    if (y < layout.viewportTop || y > layout.viewportBottom) return -1;
     int row = 0;
     for (int i = 0; i < kFieldCount; ++i) {
         if (kFields[i].tab != state.tab) continue;
@@ -498,9 +674,9 @@ float measuredTextWidth(State& state, IDWriteTextFormat* format, std::wstring_vi
 void draw(State& state) {
     if (state.target == nullptr && !recreateTarget(state)) return;
     const Layout lay = layout(state);
-    const Rgb& background = state.draft.theme.background;
 
     if (!ensureBrushes(state)) return;
+    const Rgb background = state.backgroundColor;
     ComPtr<ID2D1SolidColorBrush>& backgroundBrush = state.backgroundBrush;
     ComPtr<ID2D1SolidColorBrush>& surfaceBrush = state.surfaceBrush;
     ComPtr<ID2D1SolidColorBrush>& textBrush = state.textBrush;
@@ -565,11 +741,21 @@ void draw(State& state) {
                          lay.contentX + lay.contentWidth - 16.0f, lay.contentY + 34.0f),
              textBrush.Get());
 
+    // AJ2: every row and the releases block scroll inside this clip, so a
+    // short window can never paint a row over the footer or the help band.
+    clampScroll(state, lay);
+    const Layout clipped = layout(state);
+    state.target->PushAxisAlignedClip(
+        D2D1::RectF(0.0f, clipped.viewportTop, clipped.width, clipped.viewportBottom),
+        D2D1_ANTIALIAS_MODE_ALIASED);
+
     int row = 0;
     for (int i = 0; i < kFieldCount; ++i) {
         if (kFields[i].tab != state.tab) continue;
         const int rowIndex = row++;
-        const D2D1_RECT_F rect = rowRect(lay, rowIndex);
+        // Post-clamp layout: rows and reset buttons agree with the clip and
+        // the hit-test layout even in the frame after a clamping resize.
+        const D2D1_RECT_F rect = rowRect(clipped, rowIndex);
         const D2D1_RECT_F labelRect = D2D1::RectF(lay.labelX, rect.top,
                                                   lay.controlX - 10.0f, rect.bottom);
         drawText(state.target.Get(), state.labelFormat.Get(), kFields[i].label, labelRect,
@@ -599,15 +785,15 @@ void draw(State& state) {
                                           surfaceBrush.Get());
             state.target->DrawRoundedRectangle(D2D1::RoundedRect(frame, 5.0f, 5.0f),
                                           borderBrush, 1.0f);
+            // AJ12: every cycle field takes Left/Right, so every one shows
+            // the same hint (only Monitor used to).
             D2D1_RECT_F textRect = frame;
-            if (i == 13) textRect.right -= 28.0f;
+            textRect.right -= 28.0f;
             drawText(state.target.Get(), state.valueFormat.Get(), state.values[i], textRect,
                      textBrush.Get());
-            if (i == 13) {
-                drawText(state.target.Get(), state.smallFormat.Get(), L"< >",
-                         D2D1::RectF(frame.right - 32.0f, frame.top, frame.right, frame.bottom),
-                         mutedBrush.Get());
-            }
+            drawText(state.target.Get(), state.smallFormat.Get(), L"< >",
+                     D2D1::RectF(frame.right - 32.0f, frame.top, frame.right, frame.bottom),
+                     mutedBrush.Get());
             break;
         }
         case Kind::Hotkey: {
@@ -629,15 +815,22 @@ void draw(State& state) {
             break;
         }
         default: {
-            state.target->FillRoundedRectangle(D2D1::RoundedRect(frame, 5.0f, 5.0f),
-                                          surfaceBrush.Get());
-            state.target->DrawRoundedRectangle(D2D1::RoundedRect(frame, 5.0f, 5.0f),
-                                          borderBrush, 1.0f);
-            const std::wstring& shown = (focused && state.focus == i) ? state.edit : state.values[i];
+            // AJ12: the config schema version is owned by the app - shown,
+            // never edited (validation already pins it to 1).
+            const bool readOnly =
+                kFields[i].key == tapir::settings_keys::FieldId::GeneralVersion;
+            if (!readOnly) {
+                state.target->FillRoundedRectangle(D2D1::RoundedRect(frame, 5.0f, 5.0f),
+                                              surfaceBrush.Get());
+                state.target->DrawRoundedRectangle(D2D1::RoundedRect(frame, 5.0f, 5.0f),
+                                              borderBrush, 1.0f);
+            }
+            const std::wstring& shown =
+                (focused && state.focus == i && !readOnly) ? state.edit : state.values[i];
             drawText(state.target.Get(), state.valueFormat.Get(), shown,
                      D2D1::RectF(frame.left + 8.0f, frame.top, frame.right - 8.0f, frame.bottom),
-                     textBrush.Get());
-            if (focused && state.focus == i && !state.recording) {
+                     readOnly ? mutedBrush.Get() : textBrush.Get());
+            if (focused && state.focus == i && !state.recording && !readOnly) {
                 // AH16: measured prefix instead of a 6.5 DIP/char estimate.
                 const std::size_t caret = std::min(state.caret, state.edit.size());
                 const float caretX =
@@ -654,7 +847,7 @@ void draw(State& state) {
         }
         }
 
-        const D2D1_RECT_F resetButton = resetButtonRect(lay, rowIndex);
+        const D2D1_RECT_F resetButton = resetButtonRect(clipped, rowIndex);
         const bool resetHovered = state.hover == kHoverResetBase - i;
         if (resetHovered) {
             state.target->FillRoundedRectangle(D2D1::RoundedRect(resetButton, 5.0f, 5.0f),
@@ -666,8 +859,8 @@ void draw(State& state) {
                  resetHovered ? backgroundBrush.Get() : mutedBrush.Get());
     }
 
-    const D2D1_RECT_F releases = releasesRect(lay, state.tab);
-    if (releasesVisible(lay, releases)) {
+    const D2D1_RECT_F releases = releasesRect(clipped, state.tab);
+    if (releasesVisible(clipped, releases)) {
         const float infoY = releases.top - 50.0f;
         drawText(state.target.Get(), state.valueFormat.Get(), state.versionText,
                  D2D1::RectF(lay.contentX, infoY, lay.contentX + lay.contentWidth,
@@ -682,6 +875,34 @@ void draw(State& state) {
                                            hovered ? accentBrush.Get() : surfaceBrush.Get());
         drawText(state.target.Get(), state.valueFormat.Get(), L"Open releases page", releases,
                  hovered ? backgroundBrush.Get() : textBrush.Get());
+    }
+
+    state.target->PopAxisAlignedClip();
+
+    // AJ2: a quiet proportional scrollbar at the content column's right edge
+    // when the active tab's content is taller than the viewport, so the
+    // scrolling is discoverable instead of hidden.
+    {
+        const float viewportHeight = std::max(0.0f, clipped.viewportBottom - clipped.viewportTop);
+        const float extent = contentExtentDip(clipped, state.tab);
+        const float maxScroll = maxScrollDip(clipped, state.tab);
+        if (maxScroll > 0.0f) {
+            const float trackTop = clipped.viewportTop;
+            const float trackHeight = viewportHeight;
+            const float thumbHeight =
+                std::max(24.0f, trackHeight * trackHeight / std::max(extent, 1.0f));
+            const float thumbTop =
+                trackTop + (trackHeight - thumbHeight) * (state.scrollY / maxScroll);
+            const float x = clipped.width - 12.0f;
+            state.target->FillRoundedRectangle(
+                D2D1::RoundedRect(
+                    D2D1::RectF(x, trackTop, x + 3.0f, trackTop + trackHeight), 1.5f, 1.5f),
+                state.mutedBorderBrush.Get());
+            state.target->FillRoundedRectangle(
+                D2D1::RoundedRect(
+                    D2D1::RectF(x, thumbTop, x + 3.0f, thumbTop + thumbHeight), 1.5f, 1.5f),
+                state.mutedBrush.Get());
+        }
     }
 
     // AI11: explain a technical field label while it is hovered or focused.
@@ -708,8 +929,12 @@ void draw(State& state) {
                              footerStatus.right, footerStatus.bottom),
                  mutedBrush.Get());
     } else {
-        drawText(state.target.Get(), state.smallFormat.Get(), state.error, footerStatus,
-                 accentBrush.Get());
+        // AJ12: the uniform severity rule - a failure carries the same marker
+        // and failure color the popup's status line uses, not a bare accent
+        // sentence.
+        drawText(state.target.Get(), state.smallFormat.Get(), L"\u2715 " + state.error,
+                 footerStatus,
+                 state.failureBrush != nullptr ? state.failureBrush.Get() : accentBrush.Get());
     }
     const D2D1_RECT_F cancel = D2D1::RectF(lay.width - 176.0f, lay.footerY,
                                            lay.width - 96.0f, lay.footerY + 32.0f);
@@ -735,6 +960,7 @@ void destroyWindow() {
     state.hwnd = nullptr;
     if (hwnd != nullptr) DestroyWindow(hwnd);
     g_state.reset();
+    releaseSettingsAccessibility();
 }
 
 int validate(State& state) {
@@ -859,6 +1085,8 @@ void setFocus(State& state, int focus) {
         state.edit = state.values[focus];
         state.caret = state.edit.size();
     }
+    // AJ2: keyboard focus always lands in the clipped viewport.
+    ensureFocusVisible(state, layout(state));
     InvalidateRect(state.hwnd, nullptr, FALSE);
     // AH1: let assistive tech follow keyboard focus through the exposed tree.
     notifySettingsFocus(state);
@@ -866,7 +1094,9 @@ void setFocus(State& state, int focus) {
 
 bool isEditable(const State& state, int focus) {
     return focus >= 0 && focus < kFieldCount && kFields[focus].tab == state.tab &&
-           kFields[focus].kind != Kind::Bool && kFields[focus].kind != Kind::Cycle;
+           kFields[focus].kind != Kind::Bool && kFields[focus].kind != Kind::Cycle &&
+           // AJ12: the schema version is app-owned, not a user value.
+           kFields[focus].key != tapir::settings_keys::FieldId::GeneralVersion;
 }
 
 void cycleField(State& state, int field, int step) {
@@ -966,17 +1196,26 @@ void accept(State& state) {
         result.values.push_back(std::move(value));
     }
     const DoneCallback done = state.done;
-    HWND hwnd = state.hwnd;
-    if (done != nullptr) done(result);
-    if (g_state.has_value() && g_state->hwnd == hwnd && hwnd != nullptr) destroyWindow();
+    // AJ5: a failed apply keeps the dialog (and every edit) alive and shows
+    // the failure; only an applied result closes it.
+    if (done != nullptr) {
+        const std::wstring failure = done(result);
+        if (!failure.empty()) {
+            state.error = failure;
+            InvalidateRect(state.hwnd, nullptr, FALSE);
+            return;
+        }
+    }
+    destroyWindow();
 }
 
 void cancel(State& state) {
     // AH14: Cancel/Esc/WM_CLOSE on a dirty draft asks first - one Esc used
     // to discard a whole editing session with no warning.
     if (hasUnsavedEdits(state)) {
+        const std::wstring title = settingsWindowName();
         const int answer = MessageBoxW(
-            state.hwnd, L"Discard your changes?", L"tapir Settings",
+            state.hwnd, L"Discard your changes?", title.c_str(),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
         if (answer != IDYES) return;
     }
@@ -1053,6 +1292,17 @@ void onKeyDown(State& state, WPARAM key) {
     case VK_RETURN:
         accept(state);
         return;
+    case VK_PRIOR:
+    case VK_NEXT: {
+        // AJ2: page the content column when it is taller than the viewport.
+        const Layout lay = layout(state);
+        const float page =
+            std::max(kRowHeight, lay.viewportBottom - lay.viewportTop - kRowHeight);
+        state.scrollY += key == VK_PRIOR ? -page : page;
+        clampScroll(state, lay);
+        InvalidateRect(state.hwnd, nullptr, FALSE);
+        return;
+    }
     case VK_TAB: {
         const bool back = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         int next = state.focus - 1;
@@ -1088,6 +1338,7 @@ void onKeyDown(State& state, WPARAM key) {
     case VK_LEFT:
         if (state.focus == kFocusTabs) {
             state.tab = (state.tab + kTabCount - 1) % kTabCount;
+            state.scrollY = 0.0f;
             InvalidateRect(state.hwnd, nullptr, FALSE);
         } else if (state.focus >= 0 && kFields[state.focus].kind == Kind::Cycle) {
             cycleField(state, state.focus, -1);
@@ -1096,6 +1347,7 @@ void onKeyDown(State& state, WPARAM key) {
     case VK_RIGHT:
         if (state.focus == kFocusTabs) {
             state.tab = (state.tab + 1) % kTabCount;
+            state.scrollY = 0.0f;
             InvalidateRect(state.hwnd, nullptr, FALSE);
         } else if (state.focus >= 0 && kFields[state.focus].kind == Kind::Cycle) {
             cycleField(state, state.focus, 1);
@@ -1164,10 +1416,55 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     }
+    // AJ2: minimum-size guard - WM_GETMINMAXINFO arrives before WM_CREATE, so
+    // this branch must not depend on the per-window State. 560x360 DIP keeps
+    // the five tabs, one full row and the footer usable; a smaller work area
+    // wins over the floor so the dialog never leaves the screen.
+    if (message == WM_GETMINMAXINFO) {
+        // Fill the system defaults first (max track = work area, etc.); this
+        // handler used to return without them, leaving the caller's zeroed
+        // fields in place and making some resizes silently no-op.
+        DefWindowProcW(hwnd, message, wParam, lParam);
+        auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+        if (info != nullptr) {
+            const unsigned dpi = GetDpiForWindow(hwnd);
+            const float scale = dpi != 0 ? static_cast<float>(dpi) / 96.0f : 1.0f;
+            // The floor must also fit the scaled label column, so it grows
+            // with the Windows text-size factor like the layout does.
+            const float textScale = render::textScaleFactor();
+            const float minWidthDip = std::max(560.0f, 342.0f + 176.0f * textScale);
+            int minWidth = static_cast<int>(minWidthDip * scale);
+            int minHeight = static_cast<int>(360.0f * textScale * scale);
+            MONITORINFO monitor{};
+            monitor.cbSize = sizeof(monitor);
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+                minWidth = std::min(
+                    minWidth, static_cast<int>(monitor.rcWork.right - monitor.rcWork.left));
+                minHeight = std::min(
+                    minHeight, static_cast<int>(monitor.rcWork.bottom - monitor.rcWork.top));
+            }
+            info->ptMinTrackSize.x =
+                std::min<LONG>(static_cast<LONG>(minWidth), info->ptMaxTrackSize.x);
+            info->ptMinTrackSize.y =
+                std::min<LONG>(static_cast<LONG>(minHeight), info->ptMaxTrackSize.y);
+        }
+        return 0;
+    }
     State* state = reinterpret_cast<State*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (state == nullptr) return DefWindowProcW(hwnd, message, wParam, lParam);
 
     switch (message) {
+    case WM_MOUSEWHEEL: {
+        // AJ2: wheel scrolls the content column; the clamp keeps overscroll
+        // from accumulating.
+        const Layout lay = layout(*state);
+        const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+        state->scrollY -= static_cast<float>(delta) / static_cast<float>(WHEEL_DELTA) *
+                          3.0f * (kRowHeight + kRowGap);
+        clampScroll(*state, lay);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         BeginPaint(hwnd, &paint);
@@ -1215,6 +1512,24 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED: {
+        // AJ4: apply a live text-size change (the palette follows the
+        // high-contrast state on its own through the brush signature).
+        const float scale = render::textScaleFactor();
+        if (scale != state->textScale) {
+            state->textScale = scale;
+            // createFormats is transactional: on failure the old formats
+            // stay live, and the failure is surfaced instead of ignored.
+            if (!createFormats(*state)) {
+                state->error = L"Could not apply the new text size; keeping the last one.";
+            }
+            clampScroll(*state, layout(*state));
+        }
+        state->brushSignature.clear();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         onKeyDown(*state, wParam);
@@ -1259,6 +1574,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         const int tab = tabAtPoint(x, y, lay);
         if (tab >= 0) {
             state->tab = tab;
+            state->scrollY = 0.0f;
             setFocus(*state, kFocusTabs);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -1380,7 +1696,7 @@ unsigned dpiForCursorMonitor() {
 // accessibility tree at all. This MSAA client object exposes the painted
 // controls as simple children (UIA reaches it through the MSAA proxy):
 //
-//   Pane "tapir Settings"
+//   Pane "<kAppName> Settings"
 //   ├─ PageTab General/Appearance/Window/History/Advanced (selected marked)
 //   ├─ PushButton Restore all defaults
 //   ├─ per row: StaticText label, control (CheckButton / ComboBox / Text),
@@ -1724,13 +2040,16 @@ IRawElementProviderFragment* settingsRootFragment() noexcept;
 IRawElementProviderFragment* settingsChildFragment(long childId) noexcept;
 long settingsChildCount() noexcept;
 
+// AJ12 thread-safety: deliberately NOT agile (no FtmBase/IMarshal). The
+// providers read g_state, which only the UI thread mutates; apartment-bound
+// objects make COM marshal every UIA/MSAA call onto that thread instead of
+// letting a UIA client thread race the settings state.
 class SettingsChildProvider final : public IAccessible,
                                     public IAccessibleEx,
                                     public IRawElementProviderSimple,
                                     public IRawElementProviderFragment,
                                     public IInvokeProvider,
-                                    public IValueProvider,
-                                    public Microsoft::WRL::FtmBase {
+                                    public IValueProvider {
 public:
     SettingsChildProvider(long childId, IAccessible* parent)
         : childId_(childId), parent_(parent) {}
@@ -1752,14 +2071,6 @@ public:
             *ppvObject = static_cast<IInvokeProvider*>(this);
         } else if (IsEqualIID(riid, IID_IValueProvider)) {
             *ppvObject = static_cast<IValueProvider*>(this);
-        } else if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
-            void* pv = nullptr;
-            if (FtmBase::CanCastTo(riid, &pv)) {
-                *ppvObject = pv;
-                AddRef();
-                return S_OK;
-            }
-            return E_NOINTERFACE;
         } else {
             return E_NOINTERFACE;
         }
@@ -1802,8 +2113,8 @@ public:
     HRESULT STDMETHODCALLTYPE get_accParent(IDispatch** ppdispParent) override {
         if (ppdispParent == nullptr) return E_INVALIDARG;
         *ppdispParent = nullptr;
-        if (parent_ == nullptr) return S_FALSE;
-        *ppdispParent = static_cast<IDispatch*>(parent_);
+        if (parent_.Get() == nullptr) return S_FALSE;
+        *ppdispParent = static_cast<IDispatch*>(parent_.Get());
         (*ppdispParent)->AddRef();
         return S_OK;
     }
@@ -1839,7 +2150,7 @@ public:
     HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR* pszHelpFile, VARIANT varChild,
                                                 long* pidTopic) override {
         if (varChild.vt != VT_I4 || varChild.lVal != CHILDID_SELF ||
-            parent_ == nullptr) {
+            parent_.Get() == nullptr) {
             return E_INVALIDARG;
         }
         return parent_->get_accHelpTopic(pszHelpFile, ChildIdVariant(), pidTopic);
@@ -1852,7 +2163,7 @@ public:
     HRESULT STDMETHODCALLTYPE get_accFocus(VARIANT* pvarChild) override {
         if (pvarChild == nullptr) return E_INVALIDARG;
         VariantInit(pvarChild);
-        if (parent_ == nullptr) return S_FALSE;
+        if (parent_.Get() == nullptr) return S_FALSE;
         VARIANT focus;
         VariantInit(&focus);
         if (FAILED(parent_->get_accFocus(&focus)) || focus.vt != VT_I4 ||
@@ -1873,12 +2184,12 @@ public:
         return Delegate(varChild, &IAccessible::get_accDefaultAction, pszDefaultAction);
     }
     HRESULT STDMETHODCALLTYPE accSelect(long flagsSelect, VARIANT) override {
-        if (parent_ == nullptr) return E_INVALIDARG;
+        if (parent_.Get() == nullptr) return E_INVALIDARG;
         return parent_->accSelect(flagsSelect, ChildIdVariant());
     }
     HRESULT STDMETHODCALLTYPE accLocation(long* pxLeft, long* pyTop, long* pcxWidth,
                                            long* pcyHeight, VARIANT) override {
-        if (parent_ == nullptr) return E_INVALIDARG;
+        if (parent_.Get() == nullptr) return E_INVALIDARG;
         return parent_->accLocation(pxLeft, pyTop, pcxWidth, pcyHeight,
                                     ChildIdVariant());
     }
@@ -1892,7 +2203,7 @@ public:
         VariantInit(pvarChild);
         pvarChild->vt = VT_I4;
         pvarChild->lVal = CHILDID_SELF;
-        if (parent_ == nullptr) return S_FALSE;
+        if (parent_.Get() == nullptr) return S_FALSE;
         VARIANT hit;
         VariantInit(&hit);
         if (FAILED(parent_->accHitTest(xLeft, yTop, &hit)) || hit.vt != VT_I4 ||
@@ -1903,7 +2214,7 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT) override {
-        if (parent_ == nullptr) return E_INVALIDARG;
+        if (parent_.Get() == nullptr) return E_INVALIDARG;
         return parent_->accDoDefaultAction(ChildIdVariant());
     }
     HRESULT STDMETHODCALLTYPE put_accName(VARIANT, BSTR) override { return E_NOTIMPL; }
@@ -1919,7 +2230,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetIAccessiblePair(IAccessible** ppAcc,
                                                   long* pidChild) override {
         if (ppAcc == nullptr || pidChild == nullptr) return E_INVALIDARG;
-        *ppAcc = parent_;
+        *ppAcc = parent_.Get();
         if (*ppAcc != nullptr) (*ppAcc)->AddRef();
         *pidChild = childId_;
         return *ppAcc != nullptr ? S_OK : S_FALSE;
@@ -2130,10 +2441,10 @@ private:
     template <typename Method, typename... Args>
     HRESULT Delegate(VARIANT varChild, Method method, Args... args) {
         if (varChild.vt != VT_I4 || varChild.lVal != CHILDID_SELF ||
-            parent_ == nullptr) {
+            parent_.Get() == nullptr) {
             return E_INVALIDARG;
         }
-        return (parent_->*method)(ChildIdVariant(), args...);
+        return (parent_.Get()->*method)(ChildIdVariant(), args...);
     }
 
     SettingsItem currentItem() const {
@@ -2157,14 +2468,20 @@ private:
     }
 
     long childId_ = 0;
-    IAccessible* parent_ = nullptr; // process-lifetime parent, not AddRef'd
+    // Oracle gate: STRONG reference. A client can keep a child proxy alive
+    // across Settings close; with a raw pointer the parent (released with the
+    // globals on close) could be freed under it. The ComPtr keeps the parent
+    // alive exactly as long as a child exists, while the globals themselves
+    // are still released when nothing can use them.
+    Microsoft::WRL::ComPtr<IAccessible> parent_;
     std::atomic<ULONG> refCount_{1};
 };
 
+// AJ12: apartment-bound like SettingsChildProvider (see above) - COM
+// marshals legacy MSAA calls to the UI thread as well.
 class SettingsAccessible final : public IAccessible,
                                  public IAccessibleEx,
-                                 public IServiceProvider,
-                                 public Microsoft::WRL::FtmBase {
+                                 public IServiceProvider {
 public:
     SettingsAccessible() = default;
 
@@ -2179,14 +2496,6 @@ public:
             *ppvObject = static_cast<IAccessibleEx*>(this);
         } else if (IsEqualIID(riid, IID_IServiceProvider)) {
             *ppvObject = static_cast<IServiceProvider*>(this);
-        } else if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
-            void* pv = nullptr;
-            if (FtmBase::CanCastTo(riid, &pv)) {
-                *ppvObject = pv;
-                AddRef();
-                return S_OK;
-            }
-            return E_NOINTERFACE;
         } else {
             return E_NOINTERFACE;
         }
@@ -2262,7 +2571,7 @@ public:
     HRESULT STDMETHODCALLTYPE get_accName(VARIANT varChild, BSTR* pszName) override {
         if (pszName == nullptr) return E_INVALIDARG;
         *pszName = nullptr;
-        if (isSelf(varChild)) return setSettingsBstr(pszName, L"tapir Settings");
+        if (isSelf(varChild)) return setSettingsBstr(pszName, settingsWindowName().c_str());
         SettingsItem* item = itemFor(varChild);
         if (item == nullptr) return E_INVALIDARG;
         return setSettingsBstr(pszName, item->name);
@@ -2593,10 +2902,10 @@ Microsoft::WRL::ComPtr<IAccessible> g_settingsAccessible;
 
 // AI2: the native UIA fragment root for the Settings HWND. Kept alongside the
 // MSAA object (legacy clients) and re-created when the Settings HWND is.
+// AJ12: apartment-bound like SettingsChildProvider (see above).
 class SettingsRootProvider final : public IRawElementProviderSimple,
                                    public IRawElementProviderFragment,
-                                   public IRawElementProviderFragmentRoot,
-                                   public Microsoft::WRL::FtmBase {
+                                   public IRawElementProviderFragmentRoot {
 public:
     explicit SettingsRootProvider(HWND hwnd) : hwnd_(hwnd) {}
 
@@ -2611,14 +2920,6 @@ public:
             *ppvObject = static_cast<IRawElementProviderFragment*>(this);
         } else if (IsEqualIID(riid, IID_IRawElementProviderFragmentRoot)) {
             *ppvObject = static_cast<IRawElementProviderFragmentRoot*>(this);
-        } else if (IsEqualIID(riid, IID_IMarshal) || IsEqualIID(riid, IID_IAgileObject)) {
-            void* pv = nullptr;
-            if (FtmBase::CanCastTo(riid, &pv)) {
-                *ppvObject = pv;
-                AddRef();
-                return S_OK;
-            }
-            return E_NOINTERFACE;
         } else {
             return E_NOINTERFACE;
         }
@@ -2655,7 +2956,7 @@ public:
         VariantInit(pRetVal);
         switch (propertyId) {
         case UIA_NamePropertyId:
-            return setSettingsBstrV(pRetVal, L"tapir Settings");
+            return setSettingsBstrV(pRetVal, settingsWindowName().c_str());
         case UIA_ControlTypePropertyId:
             pRetVal->vt = VT_I4;
             pRetVal->lVal = UIA_PaneControlTypeId;
@@ -2849,6 +3150,14 @@ LRESULT settingsRawObject(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 }
 
 
+// AJ12: release our references (clients may still hold their own) and clear
+// the cached HWND so the next open builds fresh providers.
+void releaseSettingsAccessibility() {
+    g_settingsRoot.Reset();
+    g_settingsRootHwnd = nullptr;
+    g_settingsAccessible.Reset();
+}
+
 LRESULT settingsAccessibleObject(WPARAM wParam) {
     if (!g_settingsAccessible) {
         g_settingsAccessible.Attach(new (std::nothrow) SettingsAccessible());
@@ -2887,10 +3196,12 @@ bool open(HWND parent, const Settings& current, const Counts& counts, DoneCallba
     state.url = manifest ? std::wstring(manifest->url) : std::wstring(kReleasesUrl);
 
     state.dpi = dpiForCursorMonitor();
+    // AJ4: the same Windows text-size factor the popup honours.
+    state.textScale = render::textScaleFactor();
 
     const float scale = static_cast<float>(state.dpi) / 96.0f;
-    int width = static_cast<int>(640.0f * scale);
-    int height = static_cast<int>(600.0f * scale);
+    int width = static_cast<int>(640.0f * scale * state.textScale);
+    int height = static_cast<int>(600.0f * scale * state.textScale);
     POINT point{};
     GetCursorPos(&point);
     const HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);

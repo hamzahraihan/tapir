@@ -312,7 +312,7 @@ int detailsDisplayIndex(const AppState& app) noexcept {
 }
 
 // AE2: the details pane's FULL entry text (the visual pane scrolls the
-// whole 1 MB-capped entry; AT previously got only the 4096-char row
+// whole 1 MB-capped entry; AT previously got only the 160-char row
 // subtitle). Resolved through the displayed entry so hover previews and
 // offscreen selections read the same text the pane paints.
 std::wstring detailsFullText(const AppState& app) {
@@ -328,7 +328,7 @@ std::wstring detailsFullText(const AppState& app) {
 
 // AE2/AE7: Root child slots in tree order — 1 Search, 2 Results/Menu
 // (when shown), then the details-pane node (when the pane shows), then
-// the status node (whenever the command bar draws). Ids are computed
+// the status node (only while a status sentence is live). Ids are computed
 // from the live state both by the node factory and by the status
 // raise funnel, so they never disagree.
 struct RootSlots {
@@ -355,7 +355,11 @@ RootSlots rootSlotsFor(const AppState& app) noexcept {
         slots.details = true;
         slots.detailsId = next++;
     }
-    if (barDrawn) {
+    // AJ12: the status slot exists only while a sentence is live - an
+    // unnamed empty Text node is tree noise, and a node that appears
+    // exactly when there is something to read is honest. The raise funnel
+    // resolves the slot from the same live state, so ids never disagree.
+    if (barDrawn && !app.statusText.empty()) {
         slots.status = true;
         slots.statusId = next++;
     }
@@ -790,7 +794,8 @@ bool highContrastActive() noexcept {
 
 // The painted empty-state label for the current state (also the Root
 // accessibility description while the list is empty).
-std::wstring_view currentEmptyLabel(const AppState& app) {    if (app.appsMode) {
+std::wstring_view currentEmptyLabel(const AppState& app) {
+    if (app.appsMode) {
         // AG6: the sentence follows index state, not just the query - a
         // never-ready build past the threshold admits failure instead of
         // loading forever, and a ready-but-empty index says so instead of
@@ -1386,9 +1391,18 @@ void draw(AppState& app) {
     view.search.selection = app.moreMenuOpen
         ? app.moreFilter.selection() : app.text.selection();
     // AF11(v): mirror the active-filter state in the search row glyph.
-    view.search.filtered = app.moreMenuOpen
-                               ? !app.moreFilter.value().empty()
-                               : !app.text.value().empty();
+    // AJ12: the empty state hides the command-bar funnel (no results are
+    // being filtered), so the search-row tint must agree instead of being
+    // the third, contradicting cue.
+    const bool emptyState =
+        !app.moreMenuOpen &&
+        popup::needsEmptyState(
+            popup::listVisible(app.settings.window.compact, app.appsMode,
+                               app.text.value()),
+            app.resultCount);
+    view.search.filtered =
+        app.moreMenuOpen ? !app.moreFilter.value().empty()
+                         : (!app.text.value().empty() && !emptyState);
     view.search.focused = app.focused;
     view.search.glyph = glyph;
     view.search.ghost = app.moreMenuOpen ? L""
@@ -1409,6 +1423,9 @@ void draw(AppState& app) {
         view.search.inactiveModeLabel = L"Clipboard";
         view.search.modeKey = L"Tab";
         view.search.activeModeIndex = app.appsMode ? 0 : 1;
+        // AJ11: the clear affordance exists exactly while there is a query
+        // to clear (the menu's filter field has its own Esc/Close path).
+        view.search.showClear = !app.text.value().empty();
     }
     const details_layout::Widths widths = popupWidths(app);
     view.search.widthDip = static_cast<float>(widths.listDip);
@@ -1434,9 +1451,18 @@ void draw(AppState& app) {
         const std::uint64_t clipboardRevision =
             app.clipboard != nullptr ? app.clipboard->revision() : 0;
         if (entry != app.detailsEntry || clipboardRevision != app.detailsEntryRevision) {
+            // AJ12: the revision guard keeps the pointer cache honest (storage
+            // can recycle an address), but a revision change alone must not
+            // reset the pane scroll: key the scroll to the text identity and
+            // keep it when the same entry is displayed through a new revision.
+            const std::uint64_t entryHash =
+                entry != nullptr ? util::textHash(entry->text) : 0;
+            if (entryHash != app.detailsScrollEntryHash) {
+                app.detailsScrollDip = 0;
+                app.detailsScrollEntryHash = entryHash;
+            }
             app.detailsEntry = entry;
             app.detailsEntryRevision = clipboardRevision;
-            app.detailsScrollDip = 0;
             // AG8c/verifier: count code points once per displayed entry
             // (entries are immutable while displayed), not on every draw.
             app.detailsCodePointCount =
@@ -2405,22 +2431,24 @@ bool writeConfigText(const std::wstring& path, const std::string& text) {
 
 AppState* g_settingsOwner = nullptr;
 
-void commitConfig(AppState& app, std::span<const config_writer::Value> values) {
-    if (app.demoMode) return;
+// AJ5: returns an empty string on success, else the user-facing reason the
+// Settings edits could not be applied (the dialog stays open and shows it).
+std::wstring commitConfig(AppState& app, std::span<const config_writer::Value> values) {
+    if (app.demoMode) return {};
     const std::wstring path = util::config::configPath();
     const std::string original = readConfigText(path);
     const std::string patched = config_writer::patch(original, values);
     const auto loaded = config::parse(patched);
     if (!loaded.valid) {
         diagnostics::append(util::config::logPath(), "refusing invalid config write");
-        return;
+        return L"Could not save: the edited settings would produce an invalid config.";
     }
     app.selfWritePending = true;
     app.configWatcher.acknowledge();
     if (!writeConfigText(path, patched)) {
         app.selfWritePending = false;
         diagnostics::append(util::config::logPath(), "config write failed");
-        return;
+        return L"Could not write config.toml - check the folder's permissions.";
     }
     if (loaded.settings.privacy.encryptHistory != app.settings.privacy.encryptHistory) {
         const bool backedUp = CopyFileW(util::config::historyPath().c_str(),
@@ -2433,19 +2461,20 @@ void commitConfig(AppState& app, std::span<const config_writer::Value> values) {
             app.selfWritePending = true;
             diagnostics::append(util::config::logPath(),
                                 "history encryption conversion failed; config reverted");
-            return;
+            return L"Could not convert history encryption; the config was reverted.";
         }
     }
     app.settings = loaded.settings;
     applySettings(app);
     tray::setAnimationsChecked(app.settings.general.animations);
+    return {};
 }
 
-void onSettingsDone(const settings::Result& result) {
+std::wstring onSettingsDone(const settings::Result& result) {
     AppState* app = g_settingsOwner;
-    if (app == nullptr) return;
-    if (!result.ok) return;
-    commitConfig(*app, result.values);
+    if (app == nullptr) return {};
+    if (!result.ok) return {};
+    return commitConfig(*app, result.values);
 }
 
 bool copyToClipboard(HWND hwnd, const std::wstring& text) {
@@ -2865,8 +2894,9 @@ std::wstring resultSubtitle(const AppState& app, std::size_t resultIndex) {
             app.clipboard->PreviewAt(app.results[resultIndex].index);
         if (entry->text != preview) {
             subtitle += L" \u00b7 ";
-            // Bounded append (4096 chars + ellipsis): an entry can be up to
-            // the 1 MB per-entry cap, far beyond an announcement.
+            // AJ6: a distilled excerpt (160 chars + ellipsis) - the details
+            // document node carries the full entry for AT, so the row
+            // announcement stays short.
             subtitle += popup::cappedFullText(entry->text);
         }
     }
@@ -3079,7 +3109,7 @@ public:
         } else if (IsEqualIID(riid, IID_IValueProvider) && kind_ == Node::Search) {
             *ppvObject = static_cast<IValueProvider*>(this);
         } else if (IsEqualIID(riid, IID_IInvokeProvider) &&
-                   (kind_ == Node::Row || kind_ == Node::MenuItem)) {
+                   (kind_ == Node::Row || menuItemActionable())) {
             *ppvObject = static_cast<IInvokeProvider*>(this);
         } else if (IsEqualIID(riid, IID_ISelectionItemProvider) && kind_ == Node::Row) {
             *ppvObject = static_cast<ISelectionItemProvider*>(this);
@@ -3186,7 +3216,7 @@ public:
         AccessibleNode* target = nodeFromVariant(varChild);
         if (target == nullptr) return E_INVALIDARG;
         // AE2: the Details document node exposes the pane's full text
-        // as its value (the row subtitle keeps its 4096-char cap).
+        // as its value (the row subtitle keeps its 160-char distilled excerpt).
         if (target->kind_ == Node::Details) {
             return setBstr(pszValue, detailsFullText(app_));
         }
@@ -3561,7 +3591,7 @@ public:
             }
             break;
         case UIA_InvokePatternId:
-            if (kind_ == Node::Row || kind_ == Node::MenuItem) {
+            if (kind_ == Node::Row || menuItemActionable()) {
                 return QueryInterface(IID_IInvokeProvider,
                                       reinterpret_cast<void**>(pRetVal));
             }
@@ -3955,6 +3985,9 @@ public:
             invokeRowFromAt(app_, index_);
             return S_OK;
         case Node::MenuItem:
+            // AJ12: help group captions are structure, not actions - no
+            // Invoke pattern, no default action (they never execute).
+            if (!menuItemActionable()) return UIA_E_NOTSUPPORTED;
             invokeMenuItem();
             return S_OK;
         default:
@@ -4418,7 +4451,7 @@ private:
     const wchar_t* defaultActionText() const noexcept {
         switch (kind_) {
         case Node::Row: return app_.appsMode ? L"Open" : L"Paste";
-        case Node::MenuItem: return L"Invoke";
+        case Node::MenuItem: return menuItemActionable() ? L"Invoke" : L"";
         default: return L"";
         }
     }
@@ -4429,11 +4462,20 @@ private:
             invokeRowFromAt(app_, index_);
             return S_OK;
         case Node::MenuItem:
+            if (!menuItemActionable()) return S_FALSE;
             invokeMenuItem();
             return S_OK;
         default:
             return S_FALSE;
         }
+    }
+
+    // AJ12: a menu row can be invoked only when it is a real action row -
+    // help group captions are skipped by every selection path and must not
+    // advertise Invoke either.
+    bool menuItemActionable() const noexcept {
+        return kind_ == Node::MenuItem && index_ < app_.moreCount &&
+               popup::menuRowSelectable(app_.moreItems[index_]);
     }
 
     long controlType() const noexcept {
@@ -4724,13 +4766,37 @@ private:
                 end_ = last;
                 break;
             }
-            case TextUnit_Line:
-            case TextUnit_Paragraph: {
+            case TextUnit_Line: {
                 std::size_t first = start_ == 0 ? 0
                                                : text.rfind(L'\n', start_ - 1);
                 first = first == std::wstring::npos ? 0 : first + 1;
                 std::size_t last = text.find(L'\n', end_);
                 if (last == std::wstring::npos) last = text.size();
+                start_ = first;
+                end_ = last;
+                break;
+            }
+            case TextUnit_Paragraph: {
+                // AJ12/D5: a paragraph is a run of lines up to a blank line
+                // (two consecutive line breaks), not one line. The old code
+                // aliased Paragraph to Line.
+                std::size_t first = 0;
+                for (std::size_t pos = 0; pos < start_;) {
+                    const std::size_t nl = text.find(L'\n', pos);
+                    if (nl == std::wstring::npos || nl >= start_) break;
+                    if (nl == pos) first = nl + 1; // blank line ends the block
+                    pos = nl + 1;
+                }
+                std::size_t last = text.size();
+                for (std::size_t pos = end_; pos < text.size();) {
+                    const std::size_t nl = text.find(L'\n', pos);
+                    if (nl == std::wstring::npos) break;
+                    if (nl == pos) {
+                        last = pos;
+                        break;
+                    }
+                    pos = nl + 1;
+                }
                 start_ = first;
                 end_ = last;
                 break;
@@ -6322,6 +6388,17 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
 // live sentence, or hides (query retained per mode). A recalled query
 // (re-shown selected after an Esc hide) is cleared by the next Esc - the
 // explicit second intent - and only a further Esc hides.
+// AH8/AJ11: the explicit clear step shared by the Esc ladder's second
+// intent and the search row's clear button - never hides the popup.
+void clearQuery(AppState& app) {
+    app.text.clear();
+    app.escRecallArmed = false;
+    app.escRecallQuery.clear();
+    clearStatus(app);
+    onContentChanged(app);
+    notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+}
+
 void handleEscape(AppState& app) {
     const bool recalled = popup::escRecallActive(
         app.escRecallArmed, app.text.value(), app.escRecallQuery);
@@ -6344,12 +6421,7 @@ void handleEscape(AppState& app) {
         onContentChanged(app);
         break;
     case popup::EscAction::ClearRecalledQuery:
-        app.text.clear();
-        app.escRecallArmed = false;
-        app.escRecallQuery.clear();
-        clearStatus(app);
-        onContentChanged(app);
-        notifyAccessibleEvent(app, EVENT_OBJECT_VALUECHANGE, kRootChildSearch);
+        clearQuery(app);
         break;
     case popup::EscAction::Hide:
         hide(app);
@@ -6510,12 +6582,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float yDip = static_cast<float>(pt.y) / scale;
             bool hand = false;
             if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
-                // AG8d + AI11: BOTH pills are switch affordances while the
-                // query does not own focus; the active one is a plain no-op
-                // (no hand) when the query already has it.
-                const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
-                hand = pillMode >= 0 &&
-                       ((pillMode == 0) != app->appsMode || GetFocus() != hwnd);
+                // AJ11: the clear-query button is a real click target.
+                hand = app->gfx->painter->clearButtonAt(xDip, yDip);
+                if (!hand) {
+                    // AG8d + AI11: BOTH pills are switch affordances while the
+                    // query does not own focus; the active one is a plain no-op
+                    // (no hand) when the query already has it.
+                    const int pillMode = app->gfx->painter->modePillAt(xDip, yDip);
+                    hand = pillMode >= 0 &&
+                           ((pillMode == 0) != app->appsMode || GetFocus() != hwnd);
+                }
             }
             if (!hand && app->gfx != nullptr && app->gfx->painter) {
                 hand = app->gfx->painter->capAt(xDip, yDip) >= 0;
@@ -6556,6 +6632,24 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (next != app->scrollOffset) {
                 app->scrollOffset = next;
                 notifyStructureChanged(*app);
+                onContentChanged(*app);
+            }
+            return 0;
+        }
+        if (app && app->detailsScrollDragActive) {
+            // AJ9: map the dragged thumb top back to a clamped scroll offset.
+            const float scale = static_cast<float>(app->dpi) / 96.0f;
+            const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
+            const float next = popup::detailsScrollForThumbTop(
+                app->detailsScrollDragStartThumbTopDip +
+                    (yDip - app->detailsScrollDragStartYDip),
+                app->detailsScrollDragTrackHeightDip,
+                app->detailsScrollDragThumbHeightDip,
+                app->detailsScrollDragMaxScrollDip);
+            const float clamped =
+                popup::clampedDetailsScrollDip(next, app->detailsScrollDragMaxScrollDip);
+            if (clamped != app->detailsScrollDip) {
+                app->detailsScrollDip = clamped;
                 onContentChanged(*app);
             }
             return 0;
@@ -6657,6 +6751,31 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     SetCapture(hwnd);
                     return 0;
                 }
+                // AJ9: the details-pane thumb gets the same drag contract as
+                // the list thumb (it looked draggable but only the wheel
+                // worked). Checked after the list thumb: they never overlap.
+                const render::ScrollThumbInfo detailsThumb = app->gfx->painter->detailsThumb();
+                if (detailsThumb.shown && xDip >= detailsThumb.leftDip - 6.0f &&
+                    xDip <= detailsThumb.leftDip + detailsThumb.widthDip + 6.0f &&
+                    yDip >= detailsThumb.topDip &&
+                    yDip <= detailsThumb.topDip + detailsThumb.heightDip) {
+                    app->detailsScrollDragActive = true;
+                    app->detailsScrollDragStartYDip = yDip;
+                    app->detailsScrollDragStartThumbTopDip =
+                        detailsThumb.topDip - detailsThumb.trackTopDip;
+                    app->detailsScrollDragTrackHeightDip = detailsThumb.trackHeightDip;
+                    app->detailsScrollDragThumbHeightDip = detailsThumb.heightDip;
+                    app->detailsScrollDragMaxScrollDip = detailsThumb.maxScrollDip;
+                    SetCapture(hwnd);
+                    return 0;
+                }
+            }
+            // AJ11: the clear button runs the ladder's clear step (the query
+            // empties, the popup stays up).
+            if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter &&
+                app->gfx->painter->clearButtonAt(xDip, yDip)) {
+                clearQuery(*app);
+                return 0;
             }
             // AG8d + AI11: the pills are the single mode-switch affordance -
             // clicking the inactive pill switches (mirrors Tab). The active
@@ -6801,6 +6920,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             ReleaseCapture();
             return 0;
         }
+        // AJ9: same end for the details-pane thumb drag.
+        if (app && app->detailsScrollDragActive) {
+            app->detailsScrollDragActive = false;
+            ReleaseCapture();
+            return 0;
+        }
         // AI5: a row click activates only on release over the same row and
         // within the system drag threshold (the press selected). A drag that
         // ends elsewhere is a scroll/selection gesture, not a paste.
@@ -6821,7 +6946,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_CAPTURECHANGED:
         // AH15: losing capture (another window, Alt+Tab, hide) ends the drag.
-        if (app) app->scrollDragActive = false;
+        if (app) {
+            app->scrollDragActive = false;
+            app->detailsScrollDragActive = false;
+        }
         return 0;
     case WM_MOUSEWHEEL:
         // AH8: the wheel is an interaction too - it drops the Esc recall
@@ -7341,12 +7469,55 @@ bool isShellWindow(HWND hwnd) noexcept {
     return false;
 }
 
+// AJ12: the last non-shell foreground is tracked CONTINUOUSLY (an
+// out-of-context WinEvent hook delivered on our own message loop, so no
+// polling), not only when a show happens to see a non-shell window. The
+// first tray-open after launch used to fall back to the taskbar because
+// nothing had recorded the app the user came from.
+namespace {
+AppState* g_foregroundOwner = nullptr;
+HWINEVENTHOOK g_foregroundHook = nullptr;
+
+void CALLBACK foregroundEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject,
+                                  LONG idChild, DWORD, DWORD) {
+    if (event != EVENT_SYSTEM_FOREGROUND || hwnd == nullptr) return;
+    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
+    AppState* app = g_foregroundOwner;
+    if (app == nullptr || hwnd == app->popup) return;
+    if (!isShellWindow(hwnd) && IsWindowVisible(hwnd) != FALSE) {
+        app->lastExternalForeground = hwnd;
+    }
+}
+} // namespace
+
+void installForegroundTracking(AppState& app) {
+    g_foregroundOwner = &app;
+    if (g_foregroundHook == nullptr) {
+        g_foregroundHook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+            foregroundEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    }
+    // Seed from whoever had focus before launch so the first show is right.
+    const HWND foreground = GetForegroundWindow();
+    if (foreground != nullptr && !isShellWindow(foreground)) {
+        app.lastExternalForeground = foreground;
+    }
+}
+
+void uninstallForegroundTracking() {
+    if (g_foregroundHook != nullptr) {
+        UnhookWinEvent(g_foregroundHook);
+        g_foregroundHook = nullptr;
+    }
+    g_foregroundOwner = nullptr;
+}
+
 void show(AppState& app) {
     if (app.popup == nullptr || app.visible) return;
     // AI11: when the popup opens from the tray icon the foreground window
     // is the taskbar (or its overflow), and "paste into the taskbar" is
-    // never what the user means. Remember the last non-shell foreground
-    // and use it as the paste target in that case.
+    // never what the user means. The tracked last non-shell foreground is
+    // the paste target in that case.
     const HWND foreground = GetForegroundWindow();
     if (foreground != nullptr && !isShellWindow(foreground)) {
         app.lastExternalForeground = foreground;
@@ -7464,8 +7635,9 @@ void hide(AppState& app) {
     if (app.firstRunHint) {
         app.firstRunTip = (app.firstRunTip + 1) % popup::kFirstRunTipCount;
     }
-    // AH15: a hide ends any thumb drag (capture loss also lands here).
+    // AH15/AJ9: a hide ends any thumb drag (capture loss also lands here).
     app.scrollDragActive = false;
+    app.detailsScrollDragActive = false;
     // AI5: a hide ends any half-finished row click press.
     app.clickDownRow = -1;
     clearStatus(app);

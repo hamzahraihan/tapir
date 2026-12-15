@@ -90,8 +90,8 @@ std::wstring_view pinMenuLabel(bool pinned) noexcept;
 // Menu PageUp/PageDown target: `current + delta` clamped into the item
 // range (0 when there are no items), mirroring list paging.
 int pageClampedIndex(int current, int delta, std::size_t count) noexcept;
-// AF11(viii): bounds text appended to a result ROW's accessibility
-// subtitle only: at most 4096 characters kept, plus a single ellipsis
+// AF11(viii)/AJ6: bounds text appended to a result ROW's accessibility
+// subtitle only: at most 160 characters kept, plus a single ellipsis
 // when longer, so a 1 MB entry cannot flood a row announcement. The
 // details pane's document node (AE2) carries the FULL uncapped entry
 // text separately — this cap does not apply there.
@@ -644,6 +644,12 @@ std::size_t selectionFollowingEntryKey(
 // Y5: stored details-pane scroll offset clamped to the measured maximum
 // (and to 0 below), so wheel-up responds immediately after overscroll.
 float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept;
+// AJ9: inverse of the details-pane thumb geometry for a drag - the scroll
+// offset (DIP) for a thumb top at `thumbTopDip` (track-relative), clamped to
+// [0, maxScrollDip]. 0 when the thumb fills the track or the inputs are
+// degenerate.
+float detailsScrollForThumbTop(float thumbTopDip, float trackHeightDip,
+                               float thumbHeightDip, float maxScrollDip) noexcept;
 // AB7: Ctrl+PageUp/PageDown pane scroll step (5 wheel notches of 48 DIP)
 // and the clamped keyboard scroll against the measured maximum (Y5).
 float detailsKeyboardScrollStepDip() noexcept;

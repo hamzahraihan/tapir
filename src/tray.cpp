@@ -166,7 +166,7 @@ bool showInfo(std::wstring_view title, std::wstring_view body) {
     data.uID = kTrayIconId;
     data.uFlags = NIF_INFO;
     data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-    data.uTimeout = 5000;
+    data.uTimeout = 10000;
     wcscpy_s(data.szInfoTitle, std::wstring(title).c_str());
     const size_t maxBody = (sizeof(data.szInfo) / sizeof(data.szInfo[0])) - 1;
     std::wstring text(body);

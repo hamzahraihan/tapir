@@ -64,10 +64,12 @@ stays absent and the next launch retries instead of silently consuming the hint.
 
 `--demo-mode=apps-expanded` forces the non-compact list so the capture harness
 can photograph the Recent/All apps sections. The existing `--demo-mode=clipboard`
-behaves as before. The curated demo app launch counts in `src/index.cpp` and the
-extra capture stills in `tools/capture.ps1` exist only for that harness. Demo
-mode also permits in-memory pinning of clipboard entries so a capture can show
-the pin marker; nothing is written to `history.dat`.
+behaves as before. `--demo-first-run` forces the first-run teaching state (the
+in-popup tip cycle) for a capture without reading or writing the real
+`first-run-hint.seen` marker. The curated demo app launch counts in
+`src/index.cpp` and the extra capture stills in `tools/capture.ps1` exist only
+for that harness. Demo mode also permits in-memory pinning of clipboard entries
+so a capture can show the pin marker; nothing is written to `history.dat`.
 
 ## Consequences
 

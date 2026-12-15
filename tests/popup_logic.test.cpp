@@ -230,13 +230,27 @@ TEST_CASE("pageClampedIndex pages like the list and clamps at both ends") {
 
 TEST_CASE("cappedFullText bounds the appended help text with an ellipsis") {
     CHECK_EQ(cappedFullText(L"short"), L"short");
-    const std::wstring atCap(4096, L'b');
+    // AJ6: the row subtitle is a distilled announcement, not a 4 KB dump;
+    // the details-pane document node carries the full text.
+    const std::wstring atCap(160, L'b');
     CHECK_EQ(cappedFullText(atCap), atCap);
     const std::wstring overCap(5000, L'a');
     const std::wstring capped = cappedFullText(overCap);
-    CHECK_EQ(capped.size(), 4096U + 1U);
+    CHECK_EQ(capped.size(), 160U + 1U);
     CHECK_EQ(capped.back(), L'\u2026');
-    CHECK_EQ(capped.substr(0, 4096), std::wstring(4096, L'a'));
+    CHECK_EQ(capped.substr(0, 160), std::wstring(160, L'a'));
+}
+
+TEST_CASE("AJ9 details thumb drag maps to a clamped scroll offset") {
+    // No thumb travel or nothing to scroll: the drag moves nothing.
+    CHECK_EQ(tapir::popup::detailsScrollForThumbTop(10.0f, 100.0f, 100.0f, 500.0f), 0.0f);
+    CHECK_EQ(tapir::popup::detailsScrollForThumbTop(10.0f, 100.0f, 20.0f, 0.0f), 0.0f);
+    // Track-relative thumb top maps linearly onto [0, maxScroll].
+    CHECK_EQ(tapir::popup::detailsScrollForThumbTop(0.0f, 100.0f, 20.0f, 400.0f), 0.0f);
+    CHECK_EQ(tapir::popup::detailsScrollForThumbTop(80.0f, 100.0f, 20.0f, 400.0f), 400.0f);
+    CHECK_EQ(tapir::popup::detailsScrollForThumbTop(40.0f, 100.0f, 20.0f, 400.0f), 200.0f);
+    // Overshoot clamps instead of scrolling past the measured maximum.
+    CHECK_EQ(tapir::popup::detailsScrollForThumbTop(400.0f, 100.0f, 20.0f, 400.0f), 400.0f);
 }
 
 TEST_CASE("selectionAnnounceable follows the scroll window, not page one") {
@@ -324,8 +338,10 @@ TEST_CASE("no selection withholds row-dependent actions but keeps context action
 
 TEST_CASE("AB1 help items list the core chords and modes") {
     const auto items = tapir::popup::helpItems();
-    // AG8e: 16 explanations grouped under 5 captions.
-    REQUIRE_EQ(items.size(), 22U);
+    // AG8e: explanations grouped under 5 captions. AJ3 adds the two rules
+    // the key list never explained (the Esc ladder, hover-vs-selection);
+    // AJ8 adds the edit-chords clarification.
+    REQUIRE_EQ(items.size(), 25U);
     CHECK(items[0].action == MoreAction::HelpHeader);
     CHECK_EQ(items[0].label, L"Modes");
     CHECK_EQ(items[1].label, L"Tab — switch Apps / Clipboard");
@@ -336,38 +352,46 @@ TEST_CASE("AB1 help items list the core chords and modes") {
     CHECK_EQ(items[5].label, L"Ctrl+K — actions menu");
     CHECK_EQ(items[6].label, L"F1 — this help list");
     CHECK_EQ(items[7].label, L"Esc — close menu / dismiss / clear / hide");
+    // AJ3: the ladder behind the Esc line, in press order.
+    CHECK_EQ(items[8].label,
+             L"Esc ladder — menu, then status, then hide; Esc again clears the kept query");
     // AC10: the previously omitted chords/mouse paths, one line each.
-    CHECK_EQ(items[8].label, L"PageUp/PageDown — move by page");
-    CHECK_EQ(items[9].label, L"Ctrl+PageUp/PageDown — scroll details pane");
-    CHECK_EQ(items[10].label, L"Ctrl+Shift+Delete — delete all unpinned");
-    CHECK_EQ(items[11].label, L"Right — accept ghost completion");
-    CHECK(items[12].action == MoreAction::HelpHeader);
-    CHECK_EQ(items[12].label, L"Editing");
-    CHECK_EQ(items[13].label, L"Del — delete entry or forward-delete text");
-    CHECK_EQ(items[14].label, L"Ctrl+Z — undo text / deletion");
-    CHECK_EQ(items[15].label, L"Ctrl+D (clipboard) — toggle details pane");
+    CHECK_EQ(items[9].label, L"PageUp/PageDown — move by page");
+    CHECK_EQ(items[10].label, L"Ctrl+PageUp/PageDown — scroll details pane");
+    CHECK_EQ(items[11].label, L"Ctrl+Shift+Delete — delete all unpinned");
+    CHECK_EQ(items[12].label, L"Right — accept ghost completion");
+    CHECK(items[13].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[13].label, L"Editing");
+    CHECK_EQ(items[14].label, L"Del — delete entry or forward-delete text");
+    CHECK_EQ(items[15].label, L"Ctrl+Z — undo text / deletion");
+    // AJ8: Ctrl+C/X/V act on the query, not the highlighted entry.
+    CHECK_EQ(items[16].label, L"Ctrl+C/X/V — edit the query, not the entry");
+    CHECK_EQ(items[17].label, L"Ctrl+D (clipboard) — toggle details pane");
     // AD11: caret-end Delete, qualified Ctrl+D (above), two-press Enter.
-    CHECK_EQ(items[16].label, L"Del at end — nothing after the cursor");
-    CHECK(items[17].action == MoreAction::HelpHeader);
-    CHECK_EQ(items[17].label, L"Mouse");
-    CHECK_EQ(items[18].label, L"Right-click row — actions menu");
-    CHECK_EQ(items[19].label, L"Click a cap — run its action");
-    CHECK(items[20].action == MoreAction::HelpHeader);
-    CHECK_EQ(items[20].label, L"Offscreen");
-    CHECK_EQ(items[21].label, L"Enter offscreen — scrolls first, press again");
+    CHECK_EQ(items[18].label, L"Del at end — nothing after the cursor");
+    CHECK(items[19].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[19].label, L"Mouse");
+    // AJ3: the one recitable rule behind the split targeting.
+    CHECK_EQ(items[20].label, L"Hover row — caps target it, keys stay on the selection");
+    CHECK_EQ(items[21].label, L"Right-click row — actions menu");
+    CHECK_EQ(items[22].label, L"Click a cap — run its action");
+    CHECK(items[23].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[23].label, L"Offscreen");
+    CHECK_EQ(items[24].label, L"Enter offscreen — scrolls first, press again");
     std::size_t explanations = 0;
     for (const auto& item : items) {
         if (item.action == MoreAction::HelpHeader) continue;
         CHECK(item.action == MoreAction::HelpText);
         ++explanations;
     }
-    CHECK_EQ(explanations, 17U);
-    MoreItem out[24]{};
-    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 22U);
+    CHECK_EQ(explanations, 20U);
+    MoreItem out[26]{};
+    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 25U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"tab", out), 1U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"ctrl+z", out), 1U);
-    // AD11: "page" also subsequence-matches "press again" in the new entry.
-    CHECK_EQ(tapir::popup::filterHelpItems(L"page", out), 3U);
+    // AD11: "page" also subsequence-matches "press again" in the offscreen
+    // entry, and AJ3's hover rule contains p-a-g-e across "caps target".
+    CHECK_EQ(tapir::popup::filterHelpItems(L"page", out), 4U);
     // AG8e: captions are structure, not matches - even a caption word
     // finds only explanation rows (none here).
     CHECK_EQ(tapir::popup::filterHelpItems(L"mouse", out), 0U);

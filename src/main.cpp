@@ -175,6 +175,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         app.firstRunHint = demoArgs.firstRun;
         tapir::window::show(app);
     } else {
+        // AJ12: track the last non-shell foreground from launch, so the
+        // first tray-open pastes toward the app the user came from instead
+        // of the taskbar.
+        tapir::window::installForegroundTracking(app);
         app.appIndex->Start(app.settings, app.popup, tapir::kIndexReadyMessage);
         app.startMenuWatcher = std::make_unique<tapir::util::StartMenuWatcher>();
         if (!app.startMenuWatcher->start(tapir::index::StartMenuDirectories())) {
@@ -275,6 +279,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
     }
 
+    tapir::window::uninstallForegroundTracking();
     if (!demoArgs.demo) tapir::hotkey::unregisterHotkey(app.popup, app.hotkeyId);
     tapir::window::destroy(app);
     if (mutex != nullptr) CloseHandle(mutex);

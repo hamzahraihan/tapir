@@ -78,24 +78,22 @@ TEST_CASE("the launch failure is its own sentence") {
     CHECK(text != pasteFailure(Failure::InvalidTarget));
 }
 
-TEST_CASE("a deleted entry is named by its preview on the first wrapped line, with the undo hint") {
-    // The preview budget is 6 chars (5 + ellipsis when truncated) so an
-    // ordinary delete sentence stays whole on line 1 of the wrapped
-    // bar at 680 DIP (AA1 wrap-on-yield takes precedence over a
-    // one-line bar).
+TEST_CASE("a deleted entry is named by its preview on its own status line, with the undo hint") {
+    // AJ12: the preview budget is 24 chars. AE6 gives the sentence its own
+    // line, which middle-shortens with the remedy tail kept, so the old
+    // 6-char cap (sized for a one-line bar) no longer buys anything - it
+    // only made the deleted entry unidentifiable.
     CHECK(deletedEntry(L"curl https://example.com") ==
-          L"Deleted \"curl \u2026\" (Ctrl+Z to undo)");
+          L"Deleted \"curl https://example.com\" (Ctrl+Z to undo)");
     CHECK(deletedEntry(L"short") == L"Deleted \"short\" (Ctrl+Z to undo)");
     CHECK(deletedEntry(L"") == L"Deleted clipboard item (Ctrl+Z to undo)");
 
     const std::wstring longPreview(100, L'a');
     const std::wstring text = deletedEntry(longPreview);
     const std::wstring suffix = L" (Ctrl+Z to undo)";
-    // The undo tail must survive bar ellipsization: the preview budget for
-    // undo-hinted sentences is shrunk (6 chars) so sentence + tail stays
-    // well inside the line even in the compound (triple) state.
-    CHECK(text.size() == std::wstring(L"Deleted \"").size() + 5 + 1 + 1 + suffix.size());
-    CHECK(text.size() <= 36);
+    // 23 chars kept + ellipsis; the undo tail is intact and there is no
+    // embedded newline.
+    CHECK(text.size() == std::wstring(L"Deleted \"").size() + 23 + 1 + 1 + suffix.size());
     CHECK(text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0);
     CHECK(text[text.size() - suffix.size() - 1] == L'"');
     CHECK(text[text.size() - suffix.size() - 2] == L'\u2026');

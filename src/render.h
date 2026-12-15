@@ -53,6 +53,9 @@ struct SearchRowView {
     // search-row glyph tints to the accent so the state is visible in
     // the search row itself, not only in the command-bar funnel.
     bool filtered = false;
+    // AJ11: draw the visible clear-query button (the Esc ladder's clear step
+    // as an explicit click target) while the query is non-empty.
+    bool showClear = false;
     wchar_t glyph = 0;
     float widthDip = 680.0f;
     float heightDip = 62.0f; // base; draw() always sets the scaled value
@@ -229,6 +232,9 @@ struct ScrollThumbInfo {
     float trackHeightDip = 0.0f;
     std::size_t totalRows = 0;
     std::size_t visibleRows = 0;
+    // AJ9: for non-row scrollables (the details pane) the measured maximum
+    // scroll in DIP; the drag maps the thumb top onto [0, maxScrollDip].
+    float maxScrollDip = 0.0f;
 };
 
 class Painter {
@@ -248,6 +254,9 @@ public:
     // Mode (0=Apps, 1=Clipboard) whose search-row pill contains the DIP
     // point, or -1. Rects are those of the most recent draw.
     int modePillAt(float xDip, float yDip) const;
+    // AJ11: whether the point is on the clear-query button of the most
+    // recent search-row draw (false when it was not drawn).
+    bool clearButtonAt(float xDip, float yDip) const;
     // AE4: caret index (code units, surrogate-snapped) for a click in
     // the search/query text area of the most recent draw, or -1 when
     // the point is outside the text box / search band. Uses the same
@@ -279,6 +288,9 @@ public:
     // AH15: list scroll thumb geometry from the most recent draw (empty
     // when hidden or rows fit); the drag hit-test uses it.
     ScrollThumbInfo scrollThumb() const;
+    // AJ9: details-pane scroll thumb geometry from the most recent draw
+    // (empty when hidden or the text fits); the drag hit-test uses it.
+    ScrollThumbInfo detailsThumb() const;
     // AI9: the painted caret box (DIP) from the most recent search-row
     // draw; the window anchors the IME composition/candidate windows here.
     // `valid` is false when no caret was painted (row hidden or too narrow).

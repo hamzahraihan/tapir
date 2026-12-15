@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace tapir::settings {
@@ -22,7 +23,10 @@ struct Counts {
     std::size_t clipboardEntries = 0;
 };
 
-using DoneCallback = void (*)(const Result& result);
+// AJ5: returns an empty string when the result was applied (the dialog then
+// closes), or a user-facing failure sentence when applying failed (the dialog
+// stays open and shows that sentence instead of silently losing the edits).
+using DoneCallback = std::wstring (*)(const Result& result);
 
 bool open(HWND parent, const Settings& current, const Counts& counts, DoneCallback done);
 void close();

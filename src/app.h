@@ -155,6 +155,14 @@ struct AppState {
     float scrollDragTrackHeightDip = 0.0f;
     std::size_t scrollDragTotalRows = 0;
     std::size_t scrollDragVisibleRows = 0;
+    // AJ9: details-pane scrollbar thumb drag state (same capture pattern as
+    // the list thumb; geometry from the last draw's detailsThumb()).
+    bool detailsScrollDragActive = false;
+    float detailsScrollDragStartYDip = 0.0f;
+    float detailsScrollDragStartThumbTopDip = 0.0f;
+    float detailsScrollDragTrackHeightDip = 0.0f;
+    float detailsScrollDragThumbHeightDip = 0.0f;
+    float detailsScrollDragMaxScrollDip = 0.0f;
     // AE5: an IME composition is in flight in the query/filter field
     // (WM_IME_STARTCOMPOSITION..ENDCOMPOSITION). While composing,
     // Enter confirms the composition instead of activating — the
@@ -173,6 +181,10 @@ struct AppState {
     // storage can recycle the same address for a different entry after
     // an erase, so the pointer alone is not a stable cache key.
     std::uint64_t detailsEntryRevision = 0;
+    // AJ12: identity of the entry the current details scroll belongs to
+    // (text hash). A clipboard revision change no longer resets the pane
+    // scroll unless the displayed text itself changed.
+    std::uint64_t detailsScrollEntryHash = 0;
     // AG8c/verifier: code-point count of detailsEntry->text, computed once
     // when the displayed entry changes (a 1 MB scan per draw otherwise).
     std::size_t detailsCodePointCount = 0;
