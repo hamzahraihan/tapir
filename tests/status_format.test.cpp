@@ -38,8 +38,18 @@ using tapir::status::pinUnavailableOnApps;
 using tapir::status::pinnedEntry;
 using tapir::status::restoredCleared;
 using tapir::status::restoredEntry;
+using tapir::status::scrolledToMenuItem;
 using tapir::status::shiftEnterUnavailableOnApps;
 using tapir::status::unpinnedEntry;
+
+TEST_CASE("AM14 menu scroll-first confirmation names the item and the next press") {
+    CHECK_EQ(scrolledToMenuItem(L"Copy only"),
+             L"Scrolled to \"Copy only\" \u2014 press Enter again");
+    CHECK_EQ(scrolledToMenuItem(L""), L"Scrolled to selection \u2014 press Enter again");
+    // Same 24-char naming budget as scrolledToEntry.
+    CHECK_EQ(scrolledToMenuItem(L"abcdefghijklmnopqrstuvwxyz"),
+             L"Scrolled to \"abcdefghijklmnopqrstuvw\u2026\" \u2014 press Enter again");
+}
 
 TEST_CASE("every paste failure maps to a visible sentence") {
     const std::vector<Failure> failures{

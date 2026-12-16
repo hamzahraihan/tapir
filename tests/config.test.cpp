@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 #include "config.h"
+#include "settings_keys.h"
 
 using tapir::config::ParseResult;
 using tapir::config::Severity;
@@ -13,6 +14,46 @@ using tapir::Rgb;
 using tapir::Settings;
 using tapir::WindowPosition;
 using tapir::defaultSettings;
+
+TEST_CASE("AM1 cycle vocabularies are valid for their own fields") {
+    using tapir::settings_keys::cycleVocabulary;
+    using tapir::settings_keys::FieldId;
+
+    const auto backdrop = cycleVocabulary(FieldId::ThemeBackdrop);
+    REQUIRE_EQ(backdrop.size(), 3U);
+    CHECK_EQ(std::wstring_view(backdrop[0]), L"acrylic");
+    CHECK_EQ(std::wstring_view(backdrop[1]), L"mica");
+    CHECK_EQ(std::wstring_view(backdrop[2]), L"none");
+
+    const auto monitor = cycleVocabulary(FieldId::WindowMonitor);
+    REQUIRE_EQ(monitor.size(), 11U);
+    CHECK_EQ(std::wstring_view(monitor[0]), L"cursor");
+    CHECK_EQ(std::wstring_view(monitor[1]), L"active");
+    CHECK_EQ(std::wstring_view(monitor[2]), L"primary");
+    for (int i = 1; i <= 8; ++i) {
+        CHECK_EQ(std::wstring_view(monitor[static_cast<std::size_t>(i + 2)]),
+                 std::to_wstring(i));
+    }
+
+    const auto position = cycleVocabulary(FieldId::WindowPosition);
+    REQUIRE_EQ(position.size(), 2U);
+    CHECK_EQ(std::wstring_view(position[0]), L"upper-center");
+    CHECK_EQ(std::wstring_view(position[1]), L"center");
+
+    const auto sources = cycleVocabulary(FieldId::IndexSources);
+    REQUIRE_EQ(sources.size(), 2U);
+    CHECK_EQ(std::wstring_view(sources[0]), L"appsfolder");
+    CHECK_EQ(std::wstring_view(sources[1]), L"startmenu");
+
+    const auto mode = cycleVocabulary(FieldId::ThemeMode);
+    REQUIRE_EQ(mode.size(), 2U);
+    CHECK_EQ(std::wstring_view(mode[0]), L"dark");
+    CHECK_EQ(std::wstring_view(mode[1]), L"light");
+
+    // Non-cycle fields and the dynamic preset list have no static vocabulary.
+    CHECK(cycleVocabulary(FieldId::ThemeFont).empty());
+    CHECK(cycleVocabulary(FieldId::ThemePreset).empty());
+}
 
 TEST_CASE("default settings match the spec schema") {
     const Settings s = defaultSettings();

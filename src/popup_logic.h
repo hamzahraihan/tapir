@@ -37,6 +37,14 @@ struct MoreItem {
   std::wstring_view label;
 };
 
+// AM3: production capacity of the More-menu item buffers
+// (AppState::moreItems, the painter's menu rows). Must fit the largest
+// list ever filtered into them: the unfiltered help list (27 items:
+// 22 explanations + 5 group captions, helpItems()). At 24 the last
+// three help rows (Settings route, Offscreen caption, Enter-offscreen
+// line) were silently dropped by filterHelpItems' output cap.
+inline constexpr std::size_t kMaxMoreActions = 32;
+
 // Apps launched through an AppsFolder AUMID (packaged and UWP apps) have no
 // file path and cannot be elevated by ShellExecuteEx, so their menu collapses
 // to Open: an action that can only fail is not offered. Clipboard mode ignores

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -103,6 +105,40 @@ inline constexpr std::size_t kKeyCount = sizeof(kKeys) / sizeof(kKeys[0]);
     name.push_back('.');
     name.append(key->key);
     return name;
+}
+
+// AM1: the static cycle vocabularies, keyed by field (never by position):
+// every value here must be valid for its own field's TOML key - the
+// backdrop vocabulary for theme.backdrop, the monitor vocabulary for
+// window.monitor (words plus indices 1..8). ThemePreset has no static
+// vocabulary (the builtin preset names are dynamic; the Settings UI
+// fills those from themes::builtinPresetNames()).
+[[nodiscard]] inline std::span<const wchar_t* const> cycleVocabulary(
+    FieldId field) noexcept {
+    static constexpr std::array<const wchar_t*, 3> kBackdrop{
+        L"acrylic", L"mica", L"none"};
+    static constexpr std::array<const wchar_t*, 11> kMonitor{
+        L"cursor", L"active", L"primary", L"1", L"2", L"3",
+        L"4",      L"5",      L"6",       L"7", L"8"};
+    static constexpr std::array<const wchar_t*, 2> kPosition{
+        L"upper-center", L"center"};
+    static constexpr std::array<const wchar_t*, 2> kSources{
+        L"appsfolder", L"startmenu"};
+    static constexpr std::array<const wchar_t*, 2> kMode{L"dark", L"light"};
+    switch (field) {
+    case FieldId::ThemeBackdrop:
+        return kBackdrop;
+    case FieldId::WindowMonitor:
+        return kMonitor;
+    case FieldId::WindowPosition:
+        return kPosition;
+    case FieldId::IndexSources:
+        return kSources;
+    case FieldId::ThemeMode:
+        return kMode;
+    default:
+        return {};
+    }
 }
 
 } // namespace tapir::settings_keys

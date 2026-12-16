@@ -405,6 +405,17 @@ TEST_CASE("AB1 help items list the core chords and modes") {
     CHECK_EQ(tapir::popup::filterHelpItems(L"mouse", out), 0U);
 }
 
+TEST_CASE("AM3 production more-items buffer fits the full unfiltered help list") {
+    // The production buffer is popup::kMaxMoreActions (AppState::moreItems);
+    // at 24 the unfiltered help silently dropped its last three rows.
+    std::array<tapir::popup::MoreItem, tapir::popup::kMaxMoreActions> out{};
+    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 27U);
+    CHECK_EQ(out[24].label, L"Settings — actions menu entry or tray icon");
+    CHECK(out[25].action == tapir::popup::MoreAction::HelpHeader);
+    CHECK_EQ(out[25].label, L"Offscreen");
+    CHECK_EQ(out[26].label, L"Enter offscreen — scrolls first, press again");
+}
+
 TEST_CASE("AG8e menu stepping skips group captions") {
     using tapir::popup::menuRowSelectable;
     using tapir::popup::menuStepIndex;

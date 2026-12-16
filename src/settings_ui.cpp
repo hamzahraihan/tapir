@@ -279,28 +279,20 @@ std::string arrayLiteral(const std::vector<std::wstring>& items) {
 }
 
 void cycleOptions(int field, std::vector<std::wstring>& out) {
-    switch (field) {
-    case 4:
-        out = {L"cursor", L"active", L"primary"};
-        for (int i = 1; i <= 8; ++i) out.push_back(std::to_wstring(i));
-        break;
-    case 14:
-        out = {L"upper-center", L"center"};
-        break;
-    case 22:
-        out = {L"appsfolder", L"startmenu"};
-        break;
-    case 24:
+    // AM1: keyed by FieldId, never by position - the old switch on raw
+    // indices shipped the monitor vocabulary for the Backdrop field (4)
+    // and the backdrop vocabulary for Monitor (13, via default). The
+    // static vocabularies live in settings_keys::cycleVocabulary; only
+    // the preset list is dynamic.
+    if (field < 0 || field >= kFieldCount) return;
+    const auto fieldId = kFields[field].key;
+    for (const wchar_t* value : tapir::settings_keys::cycleVocabulary(fieldId)) {
+        out.emplace_back(value);
+    }
+    if (fieldId == tapir::settings_keys::FieldId::ThemePreset) {
         for (std::wstring_view name : tapir::themes::builtinPresetNames()) {
             out.emplace_back(name);
         }
-        break;
-    case 25:
-        out = {L"dark", L"light"};
-        break;
-    default:
-        out = {L"acrylic", L"mica", L"none"};
-        break;
     }
 }
 
@@ -521,7 +513,7 @@ struct Layout {
     float titleBandHeight = 38.0f;
     float footerBandHeight = 52.0f;
     float buttonHeight = 32.0f;
-    float helpBandHeight = 18.0f;
+    float helpBandHeight = 36.0f; // AM22: two small-tier lines (was one, clipped)
 };
 
 Layout layout(State& state) {
@@ -542,11 +534,12 @@ Layout layout(State& state) {
     }
     result.contentX = 16.0f + result.sidebarWidth + 20.0f;
     // AL2: footer/help/title bands and buttons scale with the text
-    // factor (52/18/38 DIP and the 32 DIP buttons at factor 1.0).
+    // factor (52/36/38 DIP and the 32 DIP buttons at factor 1.0; the
+    // help band is two small-tier lines since AM22).
     result.footerBandHeight = 52.0f * result.scale;
     result.footerY = result.height - result.footerBandHeight;
     result.buttonHeight = std::max(32.0f, 30.0f * result.scale);
-    result.helpBandHeight = 18.0f * result.scale;
+    result.helpBandHeight = 36.0f * result.scale; // AM22: two-line help band
     result.titleBandHeight = 38.0f * result.scale;
     result.contentWidth = std::max(10.0f, result.width - result.contentX - 24.0f);
     result.contentHeight = std::max(10.0f, result.footerY - 16.0f - result.contentY);
@@ -656,7 +649,10 @@ D2D1_RECT_F rowRect(const Layout& layout, int row) {
 }
 
 D2D1_RECT_F resetButtonRect(const Layout& layout, int row) {
-    const float y = layout.contentY + 44.0f - layout.scrollY + row * layout.rowPitch;
+    // AM2: same basis as rowRect - in the stacked layout the control (and
+    // its Reset button) sits below the label band.
+    const float y = layout.contentY + 44.0f + layout.labelBandHeight -
+                    layout.scrollY + row * layout.rowPitch;
     return D2D1::RectF(layout.controlX + layout.controlWidth - kResetButtonWidth, y + 3.0f,
                        layout.controlX + layout.controlWidth, y + layout.rowHeight - 3.0f);
 }
@@ -1206,7 +1202,8 @@ void cycleField(State& state, int field, int step) {
     }
     index = (index + static_cast<std::size_t>(step) + options.size()) % options.size();
     state.values[field] = options[index];
-    if (field == 24 || field == 25) {
+    if (kFields[field].key == tapir::settings_keys::FieldId::ThemePreset ||
+        kFields[field].key == tapir::settings_keys::FieldId::ThemeMode) {
         const ThemeMode mode = state.values[25] == L"light" ? ThemeMode::Light : ThemeMode::Dark;
         const auto palette = tapir::themes::builtinPalette(state.values[24], mode);
         if (palette) {
@@ -1248,6 +1245,20 @@ void resetAllFields(State& state) {
     }
     state.error.clear();
     InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
+// AM15: Restore all defaults used to execute instantly from the button,
+// Ctrl+Shift+R and AT Invoke alike. Confirm first, mirroring the
+// dirty-Cancel prompt (cancel(), MB_DEFBUTTON2 = default No); saying No
+// leaves every value untouched. Nothing reaches config.toml until OK
+// either way, so Cancel/Esc after a confirmed restore still discards.
+void confirmResetAll(State& state) {
+    const std::wstring title = settingsWindowName();
+    const int answer = MessageBoxW(
+        state.hwnd,
+        L"Restore all defaults? Every value in this window will be reset.",
+        title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    if (answer == IDYES) resetAllFields(state);
 }
 
 void accept(State& state) {
@@ -1375,7 +1386,7 @@ void onKeyDown(State& state, WPARAM key) {
     if (ctrl && key == 'R') {
         // Ctrl+R reverts the focused field; Ctrl+Shift+R restores every field.
         if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
-            resetAllFields(state);
+            confirmResetAll(state);
         } else if (state.focus >= 0 && state.focus < kFieldCount) {
             resetField(state, state.focus);
         }
@@ -1436,6 +1447,13 @@ void onKeyDown(State& state, WPARAM key) {
             state.tab = (state.tab + kTabCount - 1) % kTabCount;
             state.scrollY = 0.0f;
             InvalidateRect(state.hwnd, nullptr, FALSE);
+        } else if (isEditable(state, state.focus)) {
+            // AM5: editable fields move the caret (focus lands caret-at-end,
+            // so without this Left was dead); cycle fields still cycle.
+            if (state.caret > 0) {
+                --state.caret;
+                InvalidateRect(state.hwnd, nullptr, FALSE);
+            }
         } else if (state.focus >= 0 && kFields[state.focus].kind == Kind::Cycle) {
             cycleField(state, state.focus, -1);
         }
@@ -1445,6 +1463,12 @@ void onKeyDown(State& state, WPARAM key) {
             state.tab = (state.tab + 1) % kTabCount;
             state.scrollY = 0.0f;
             InvalidateRect(state.hwnd, nullptr, FALSE);
+        } else if (isEditable(state, state.focus)) {
+            // AM5: caret movement in editable fields (see VK_LEFT).
+            if (state.caret < state.edit.size()) {
+                ++state.caret;
+                InvalidateRect(state.hwnd, nullptr, FALSE);
+            }
         } else if (state.focus >= 0 && kFields[state.focus].kind == Kind::Cycle) {
             cycleField(state, state.focus, 1);
         }
@@ -1672,7 +1696,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
         }
         if (restoreAllAtPoint(x, y, lay)) {
-            resetAllFields(*state);
+            confirmResetAll(*state);
             return 0;
         }
         const int tab = tabAtPoint(x, y, lay);
@@ -1708,7 +1732,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (kFields[field].kind == Kind::Bool) {
                 state->values[field] = state->values[field] == L"true" ? L"false" : L"true";
             } else if (kFields[field].kind == Kind::Cycle) {
-                cycleField(*state, field, 1);
+                // AM16: the painted "< >" hint is clickable - its left
+                // half cycles back, the rest of the field forward (the
+                // old forward-only click hid the backwards direction).
+                const float frameRight = rowRect(lay, 0).right;
+                const float hintLeft = frameRight - 34.0f * lay.scale;
+                const int step =
+                    (x >= hintLeft && x < hintLeft + 17.0f * lay.scale) ? -1 : 1;
+                cycleField(*state, field, step);
             } else if (kFields[field].kind == Kind::Hotkey) {
                 state->recording = true;
                 state->error.clear();
@@ -2004,14 +2035,18 @@ std::vector<SettingsItem> settingsItems(State& state) {
         item.name = state.updateStatusText;
         add(std::move(item));
     }
-    if (state.error.empty()) {
+    // AM20: three stable slots (counts, files, error) in every state -
+    // an error replaces the counts/files TEXT (the paint does the same),
+    // never the slot count, so OK/Cancel child ids do not renumber when
+    // an error appears or clears. This one builder feeds both the MSAA
+    // simple children and the UIA fragments, so both stay stable.
+    {
         SettingsItem counts;
-        counts.name = state.statusCounts;
+        counts.name = state.error.empty() ? state.statusCounts : std::wstring{};
         add(std::move(counts));
         SettingsItem files;
-        files.name = state.statusFiles;
+        files.name = state.error.empty() ? state.statusFiles : std::wstring{};
         add(std::move(files));
-    } else {
         SettingsItem error;
         error.name = state.error;
         add(std::move(error));
@@ -2102,7 +2137,7 @@ void performSettingsAction(State& state, const SettingsItem& item) {
         resetField(state, item.field);
         break;
     case SettingsAction::ResetAll:
-        resetAllFields(state);
+        confirmResetAll(state);
         break;
     case SettingsAction::OpenReleases:
         ShellExecuteW(nullptr, L"open", state.url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);

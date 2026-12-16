@@ -134,6 +134,28 @@ std::wstring scrolledToEntry(std::wstring_view name, bool appsMode, bool copyOnl
     return text;
 }
 
+std::wstring scrolledToMenuItem(std::wstring_view label) {
+    // Same 24-char naming budget as scrolledToEntry.
+    constexpr std::size_t kMaxNameChars = 24;
+    std::wstring text = L"Scrolled to ";
+    if (label.empty()) {
+        text += L"selection";
+    } else {
+        std::wstring_view shown = label;
+        bool truncated = false;
+        if (label.size() > kMaxNameChars) {
+            shown = label.substr(0, kMaxNameChars - 1);
+            truncated = true;
+        }
+        text.push_back(L'"');
+        text.append(shown);
+        if (truncated) text.push_back(L'\u2026');
+        text.push_back(L'"');
+    }
+    text += L" \u2014 press Enter again";
+    return text;
+}
+
 std::wstring restoredEntry(std::wstring_view preview) {
     if (preview.empty()) return L"Restored clipboard item";
     return L"Restored " + quotedPreview(preview);

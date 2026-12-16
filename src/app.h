@@ -32,12 +32,9 @@ struct Entry;
 } // namespace clipboard
 
 inline constexpr std::size_t kMaxResults = 256;
-// AB1/AC10/AD11: covers the clipboard list + Help (7) and the grouped
-// help list (AG8e: 17 explanations + 5 captions = 22; the original 8
-// chords plus paging, pane scroll, clear-all, ghost accept, right-click
-// menu, clickable caps, caret-end Delete and two-press offscreen Enter).
-// AD10's menu viewport makes every row reachable.
-inline constexpr std::size_t kMaxMoreActions = 24;
+// AM3: the More-menu buffer capacity lives with the menu lists it must
+// fit (popup::kMaxMoreActions, sized for the 27-item unfiltered help
+// list); AD10's menu viewport makes every row reachable.
 inline constexpr unsigned int kIndexReadyMessage = WM_APP + 1;
 inline constexpr unsigned int kSettingsChangedMessage = WM_APP + 2;
 inline constexpr unsigned int kStartMenuChangedMessage = WM_APP + 7;
@@ -243,7 +240,7 @@ struct AppState {
     // AD3: bumped by setStatus/clearStatus so dispatchEditing can tell a
     // handler-set sentence (even an identical rebuild) from a stale one.
     std::uint64_t statusRevision = 0;
-    std::array<popup::MoreItem, kMaxMoreActions> moreItems{};
+    std::array<popup::MoreItem, popup::kMaxMoreActions> moreItems{};
     // Live label for the clear-all menu item ("Delete all unpinned (n)"),
     // owned here because MoreItem labels are views.
     std::wstring moreClearLabel;

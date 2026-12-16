@@ -763,7 +763,7 @@ int maxHeightDip(const AppState& app) noexcept {
     const int menuHeight = popup::clampToWorkAreaDip(
         static_cast<int>(
             searchHeight + popup::menuTopGapDip(scale) + popup::sectionHeaderHeightDip(scale) +
-            static_cast<float>(kMaxMoreActions) * popup::menuRowHeightDip(scale) +
+            static_cast<float>(popup::kMaxMoreActions) * popup::menuRowHeightDip(scale) +
             popup::menuCardPaddingDip(scale) + commandBarHeight * 2.0f),
         monitorWorkHeightDip(app));
     return std::max(listHeight, menuHeight);
@@ -909,32 +909,54 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // executes the highlighted action) and Esc Close takes the Actions slot.
     // While the menu is open Enter executes the highlighted action, so the
     // primary label names it (and hides entirely when no action matches).
-    build.view.primaryKey =
-        showEmptyState ? L"Esc"
-                            : ((app.moreMenuOpen && app.moreCount == 0) ? L"" : L"Enter");
-    // AI6: the Esc cap names the next action of the shared ladder (Close
-    // menu / Dismiss / Clear query / Hide) instead of a generic Close.
+    // AM12: the recalled-query state (Esc-recalled query selected on
+    // show, ladder's next press = Clear query / Dismiss) carries the Esc
+    // primary cap even with results on screen - previously only the
+    // empty state named it, so the drawn bar promised Enter/Paste for a
+    // press sequence whose Esc actually clears the query. The cap click
+    // below runs the same ladder (activateCap case 1; the WM_LBUTTONDOWN
+    // recall-drop exempts this hit so the branch stays reachable).
     const bool escRecalled = popup::escRecallActive(
         app.escRecallArmed, app.text.value(), app.escRecallQuery);
+    const bool escPrimary = showEmptyState || (escRecalled && !app.moreMenuOpen);
+    build.view.primaryKey =
+        escPrimary ? L"Esc"
+                   : ((app.moreMenuOpen && app.moreCount == 0) ? L"" : L"Enter");
+    // AI6: the Esc cap names the next action of the shared ladder (Close
+    // menu / Dismiss / Clear query / Hide) instead of a generic Close.
+    // (escRecalled is computed above: the primary key needs it too.)
     // AC2: in the help state the highlighted entry is an explanation,
     // not an action — activation only closes the menu, so the primary
     // cap says so (`Enter Close`, primary/Enter kind) instead of
     // impersonating the highlighted text as if Enter would perform it.
+    // AM14: in the menu the primary cap names the highlighted action -
+    // unless it is scrolled offscreen, where the first Enter/click only
+    // scrolls (AE10), so the cap says so like the list's scroll cue.
+    const bool menuSelectionOffscreen =
+        app.moreMenuOpen && app.moreCount > 0 &&
+        app.moreSelected < app.moreCount &&
+        !popup::menuSelectionInViewport(
+            app.moreSelected, app.moreScrollOffset,
+            menuVisibleCountFor(app, app.moreCount));
     build.view.primaryLabel =
-        showEmptyState
+        escPrimary
             ? popup::escCapLabel(app.moreMenuOpen, !app.statusText.empty(),
                                  escRecalled)
             : (app.moreMenuOpen
-                   ? (app.moreMenuHelp && app.moreCount > 0
-                          ? std::wstring_view(L" Close")
-                          : (app.moreCount > 0 && app.moreSelected < app.moreCount
-                                 ? std::wstring_view(app.moreItems[app.moreSelected].label)
-                                 : std::wstring_view{}))
+                   ? (menuSelectionOffscreen
+                          ? std::wstring_view(L" Scroll to entry")
+                          : (app.moreMenuHelp && app.moreCount > 0
+                                 ? std::wstring_view(L" Close")
+                                 : (app.moreCount > 0 && app.moreSelected < app.moreCount
+                                        ? std::wstring_view(app.moreItems[app.moreSelected].label)
+                                        : std::wstring_view{})))
                    : popup::primaryCapLabel(selectionOffscreen, app.appsMode));
     // AL3: entry-acting primary label carries the drawn `(hovered)` suffix
     // while it acts on the hovered row (actingHovered is false in the
     // menu/empty branches above, whose labels are not entry actions).
-    if (actingHovered) {
+    // AM12: an Esc primary never carries it either - Esc acts on the
+    // query/status, not on the hovered entry.
+    if (actingHovered && !escPrimary) {
         build.hoveredPrimaryLabel =
             popup::hoveredCapLabel(build.view.primaryLabel, true);
         build.view.primaryLabel = build.hoveredPrimaryLabel;
@@ -1542,7 +1564,7 @@ void draw(AppState& app) {
     view.listVisible = !app.moreMenuOpen && popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
 
-    std::array<render::MenuRowView, kMaxMoreActions> menuRows{};
+    std::array<render::MenuRowView, popup::kMaxMoreActions> menuRows{};
     std::wstring menuItemLabel;
     if (app.moreMenuOpen) {
         for (std::size_t i = 0; i < app.moreCount && i < menuRows.size(); ++i) {
@@ -5805,6 +5827,12 @@ bool handleMoreMenu(HWND hwnd, AppState& app, WPARAM key) {
                 app.moreScrollOffset = popup::ensureSelectionVisible(
                     app.moreSelected, app.moreScrollOffset, visible,
                     app.moreCount);
+                // AM14: confirm like the list path (AB5) - the first
+                // Enter only scrolled; naming the item + the next press.
+                if (app.moreSelected < app.moreCount) {
+                    setStatus(app, status::scrolledToMenuItem(
+                                       app.moreItems[app.moreSelected].label));
+                }
                 return true;
             }
             executeMoreAction(hwnd, app, app.moreItems[app.moreSelected].action);
@@ -6267,8 +6295,28 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
     case 1:
         if (app.moreMenuOpen) {
             if (app.moreCount > 0 && app.moreSelected < app.moreCount) {
-                executeMoreAction(hwnd, app, app.moreItems[app.moreSelected].action);
+                // AM14: mirror the keyboard menu Enter (AE10): an
+                // offscreen highlight scrolls into view first (with the
+                // confirmation sentence), the second press executes.
+                const std::size_t visible =
+                    menuVisibleCountFor(app, app.moreCount);
+                if (!popup::menuSelectionInViewport(app.moreSelected,
+                                                     app.moreScrollOffset, visible)) {
+                    app.moreScrollOffset = popup::ensureSelectionVisible(
+                        app.moreSelected, app.moreScrollOffset, visible,
+                        app.moreCount);
+                    setStatus(app, status::scrolledToMenuItem(
+                                       app.moreItems[app.moreSelected].label));
+                    onContentChanged(app);
+                } else {
+                    executeMoreAction(hwnd, app, app.moreItems[app.moreSelected].action);
+                }
             }
+        } else if (popup::escRecallActive(app.escRecallArmed, app.text.value(),
+                                          app.escRecallQuery)) {
+            // AM12: the Esc primary cap (recalled-query state) runs the
+            // same ladder as the Esc key, exactly as its label says.
+            handleEscape(app);
         } else if (popup::needsEmptyState(
                        popup::listVisible(app.settings.window.compact, app.appsMode,
                                           app.text.value()),
@@ -6789,6 +6837,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_LBUTTONDOWN: {
         if (app) {
             // AH8: a click is a first intent - it drops the Esc recall.
+            // AM12 repair: capture the recalled state BEFORE the drop -
+            // a click on the primary cap drawn `Esc Clear query` (the
+            // recalled-query state) must reach activateCap's ladder
+            // branch with the recall intact, or the generic drop would
+            // make that branch unreachable by mouse and the click would
+            // paste/open instead. Every other click still drops it.
+            const bool escRecalledBeforeClick = popup::escRecallActive(
+                app->escRecallArmed, app->text.value(), app->escRecallQuery);
             app->escRecallArmed = false;
             const float scale = static_cast<float>(app->dpi) / 96.0f;
             const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
@@ -6866,6 +6922,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (app->gfx != nullptr && app->gfx->painter) {
                 const int cap = app->gfx->painter->capAt(xDip, yDip);
                 if (cap >= 0) {
+                    // AM12 repair: only the primary cap in the recalled
+                    // state (menu closed - the menu branch pre-empts in
+                    // activateCap) gets its recall back, so its ladder
+                    // branch runs exactly as drawn; all other caps and
+                    // clicks keep the AH8 drop above.
+                    if (cap == 1 && escRecalledBeforeClick &&
+                        !app->moreMenuOpen) {
+                        app->escRecallArmed = true;
+                    }
                     activateCap(hwnd, *app, cap);
                     return 0;
                 }
@@ -7637,9 +7702,17 @@ void show(AppState& app) {
         // surface for a window that stayed hidden (the same notice the
         // tray refresh confirmation uses); the verified-focus invariant
         // above is unchanged.
-        tray::showInfo(std::wstring(kAppName),
-                       L"tapir could not take focus, so the popup stayed "
-                       L"hidden. Press the hotkey again.");
+        // AM21a: with no tray icon the balloon itself no-ops (showInfo
+        // returns false) - the log line above already ran; add a
+        // distinct one so the absent-tray case is diagnosable. The
+        // popup still must not show keyless either way.
+        if (!tray::showInfo(std::wstring(kAppName),
+                            L"tapir could not take focus, so the popup stayed "
+                            L"hidden. Press the hotkey again.")) {
+            diagnostics::append(util::config::logPath(),
+                                "tapir: focus-claim balloon not shown "
+                                "(tray icon absent)\n");
+        }
         stopShowTimer(app);
         app.showAnimation.snap();
         ShowWindow(app.popup, SW_HIDE);
@@ -7696,8 +7769,15 @@ void hide(AppState& app) {
     app.escRecallQuery.clear();
     // AI10: each cold open shows the next first-run tip (when teaching is
     // still active), so a user who only opens the popup still learns it.
+    // AM11: stop after one full cycle - rotating away forever leaves a
+    // first-run user with no stable placeholder; after the last tip the
+    // default hint (coldOpenPlaceholder) stays instead.
     if (app.firstRunHint) {
-        app.firstRunTip = (app.firstRunTip + 1) % popup::kFirstRunTipCount;
+        if (app.firstRunTip + 1 >= popup::kFirstRunTipCount) {
+            app.firstRunHint = false;
+        } else {
+            ++app.firstRunTip;
+        }
     }
     // AH15/AJ9: a hide ends any thumb drag (capture loss also lands here).
     app.scrollDragActive = false;

@@ -44,6 +44,12 @@ std::wstring clearedUnpinned(std::size_t removed, bool textUndoNext = false);
 // (Shift+Enter / Copy cap, which routes through the same scroll-first
 // funnel) names its own verb — `copy` — instead of `paste`.
 std::wstring scrolledToEntry(std::wstring_view name, bool appsMode, bool copyOnly = false);
+// AM14: the More-menu twin of scrolledToEntry - the first Enter on an
+// offscreen menu highlight only scrolls it into view (AE10), and this
+// sentence confirms it, naming the item like the list path does. The
+// verb stays generic ("press Enter again") because the highlighted
+// row's own action (run it / close the help list) is what runs next.
+std::wstring scrolledToMenuItem(std::wstring_view label);
 
 // The matching undo confirmations (`Restored …`), same truncation and
 // counting as the deletion forms, without the hint. Empty when nothing was

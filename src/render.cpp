@@ -823,6 +823,17 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
 
     float x = width - 16.0f * scale - slotW;
+    // AM21b: the pill origin normally sits 4*scale inside the query
+    // text box's right padding (16 vs the box's 12 margin), so a query
+    // filling its box could lose its last glyphs under the pill fill
+    // (pills paint after the text). Start at the text box end instead -
+    // guarded so the pill group never overruns the 12*scale right
+    // margin in the starved clamp above, where the origin already sits
+    // far right of the box at every reachable width (320 DIP floor).
+    const float textBoxEnd = textX + textW;
+    if (x < textBoxEnd && textBoxEnd + slotW <= width - 12.0f * scale) {
+        x = textBoxEnd;
+    }
     const float pillTop = (height - pillH * scale) * 0.5f;
     // Remember the mode pills' rects for click-to-switch hit-testing. Only
     // the Apps/Clipboard pill pair is clickable; the menu's Actions pill
@@ -1286,6 +1297,17 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                 D2D1::RectF(x + 8.0f * scale, rowY + 6.0f * scale,
                             x + 11.0f * scale, rowY + rowHeight - 8.0f * scale),
                 p.highContrast ? p.selectionForeground.Get() : p.accent.Get());
+        } else if (selected && menu.help) {
+            // AM10: the keyboard position in help read from label weight
+            // alone (foreground vs muted) - too faint a cue. A subdued
+            // muted tick at the bar position (no fill, no accent) marks
+            // the row without the actionable chrome AF8 removed: help
+            // rows stay non-actionable (Enter/Esc closes, said in the
+            // band), the tick only says "you are here".
+            p.target->FillRectangle(
+                D2D1::RectF(x + 8.0f * scale, rowY + 6.0f * scale,
+                            x + 11.0f * scale, rowY + rowHeight - 8.0f * scale),
+                p.muted.Get());
         }
         const std::wstring_view label =
             empty ? L"No actions" : menu.rows[firstRow + i].label;
@@ -2284,9 +2306,44 @@ void Painter::draw(const PaletteView& view) {
             // whisper, and CENTERED (emptyLabelFormat, per ui-spec §4.1:
             // "centered muted label"), not with the left-aligned status
             // notice format the label was accidentally drawn with.
-            drawSegmentCustom(p, p.emptyLabelFormat.Get(), p.muted.Get(), view.emptyLabel,
-                               0.0f, y + rowHeight * 0.5f - emptyLabelH * 0.5f * scale,
-                               listWidth, emptyLabelH * scale);
+            // AM22: NO_WRAP + centered clips a long remedy label at both
+            // ends on a narrow list (320 DIP). Fit it tail-aware like
+            // the status line (W1): the remedy after the em dash stays
+            // whole, the head ellipsizes at a word boundary.
+            const float emptyAvail = std::max(0.0f, listWidth - 32.0f * scale);
+            const float emptyBoxH = emptyLabelH * scale;
+            std::wstring emptyShown(view.emptyLabel);
+            if (emptyAvail > 0.0f &&
+                textWidthCustom(p, p.emptyLabelFormat.Get(), view.emptyLabel,
+                                10000.0f, emptyBoxH) > emptyAvail) {
+                const std::wstring_view tail =
+                    popup::statusRemedyTail(view.emptyLabel);
+                bool fitted = false;
+                if (!tail.empty()) {
+                    const float tailW = textWidthCustom(
+                        p, p.emptyLabelFormat.Get(), tail, 10000.0f, emptyBoxH);
+                    const float headBudget = emptyAvail - tailW;
+                    const float ellipsisW = textWidthCustom(
+                        p, p.emptyLabelFormat.Get(), L"\u2026", 10000.0f, emptyBoxH);
+                    if (headBudget >= ellipsisW) {
+                        const std::wstring_view head = view.emptyLabel.substr(
+                            0, view.emptyLabel.size() - tail.size());
+                        emptyShown = fitToWidth(p, p.emptyLabelFormat.Get(), head,
+                                                headBudget, emptyBoxH, true);
+                        emptyShown.append(tail);
+                        fitted = true;
+                    }
+                }
+                if (!fitted) {
+                    emptyShown = fitToWidth(p, p.emptyLabelFormat.Get(),
+                                            view.emptyLabel, emptyAvail,
+                                            emptyBoxH, true);
+                }
+            }
+            drawSegmentCustom(p, p.emptyLabelFormat.Get(), p.muted.Get(), emptyShown,
+                               16.0f * scale,
+                               y + rowHeight * 0.5f - emptyLabelH * 0.5f * scale,
+                               emptyAvail, emptyBoxH);
             y += rowHeight;
         } else {
             std::size_t nextSection = 0;
