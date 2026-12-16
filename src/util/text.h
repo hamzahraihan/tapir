@@ -15,7 +15,10 @@ namespace tapir::util {
 // the text length and layout width, and accept the astronomically small
 // collision risk of a stale cache hit (documented at each use).
 inline std::uint64_t textHash(std::wstring_view value) noexcept {
-    std::uint64_t hash = 1469598103934665603ull;
+    // AL14: canonical FNV-1a 64-bit offset basis (the previous constant
+    // dropped the final digit — verification only, hashing unchanged in
+    // shape; cached layouts simply re-key once).
+    std::uint64_t hash = 14695981039346656037ull;
     for (const wchar_t ch : value) {
         hash ^= static_cast<std::uint64_t>(static_cast<std::uint16_t>(ch));
         hash *= 1099511628211ull;

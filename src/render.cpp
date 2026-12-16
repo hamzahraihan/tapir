@@ -179,6 +179,12 @@ struct Painter::Impl {
     std::array<int, 11> drawnCapLine{}; // kinds 1..10 (AF8 adds Help)
     bool barDrawnValid = false;
     int drawnBarWrapped = -1;
+    // AL11: the most recent draw's draw-time secondary-right drop (the
+    // AJ12 primary-preservation branch) recorded explicitly, so the
+    // spoken hints can refuse every secondary right cap from the latest
+    // measured draw instead of re-promising one from the estimate or a
+    // previous frame at a static extreme width.
+    bool secondaryRightDropped = false;
     // AH15: the list scroll thumb geometry of the most recent draw.
     ScrollThumbInfo scrollThumb;
     // AJ9: the details-pane scroll thumb geometry of the most recent draw.
@@ -379,7 +385,10 @@ bool createFormats(Impl& p) {
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.titleStrongFormat) ||
         !makeFormat(textFamily, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.tileLetterFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.subtitleFormat) ||
-        !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.emptyLabelFormat) ||
+        // AL10: the empty-state label draws at the 12pt notice tier (AJ12)
+        // in this CENTERED format (its alignment is set below); it is the
+        // only centered text in the popup.
+        !makeFormat(textFamily, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, p.emptyLabelFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.labelFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.keyFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.sectionFormat) ||
@@ -403,7 +412,7 @@ bool createFormats(Impl& p) {
     p.tileLetterFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     configureFormat(p.subtitleFormat.Get());
     configureFormat(p.emptyLabelFormat.Get());
-    // The one centered label: subtitle size/weight, centered on its row.
+    // The one centered label: notice-tier size, centered on its row (AL10).
     p.emptyLabelFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     configureFormat(p.labelFormat.Get());
     configureFormat(p.keyFormat.Get());
@@ -617,9 +626,17 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     if (starved()) { showTabChip = false; recomputeSearchSlots(); }
     if (starved()) { showClear = false; recomputeSearchSlots(); }
     if (starved() && modePair) { showPairInactive = false; recomputeSearchSlots(); }
-    if (starved() && modePair) { showPairActive = false; recomputeSearchSlots(); }
     if (starved()) { showInactivePill = false; recomputeSearchSlots(); }
-    if (starved()) { showActivePill = false; recomputeSearchSlots(); }
+    // AL9: the ACTIVE pill (the pair's active slot in modePair, the single
+    // active pill otherwise) is the last mode affordance and never yields:
+    // at extreme sizes (320 DIP at 1.5x text) at least the current mode
+    // stays visible instead of the chain surrendering every affordance
+    // down to the bare search glyph. If even that starves the text box
+    // below zero, the clamp under the early return keeps a caret sliver
+    // painted beside the pill rather than a blank row.
+    if (textW <= 0.0f) {
+        textW = std::min(24.0f * scale, std::max(0.0f, width - textX));
+    }
     // Y7.8: clear last draw's pill rects BEFORE the early return below,
     // so a too-narrow frame cannot leave stale pills clickable.
     p.modePillCount = 0;
@@ -813,6 +830,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     p.modePillCount = 0;
     p.modePillTopDip = pillTop / scale;
     p.modePillHeightDip = pillH;
+    // AL5: whether any pill actually painted — the Tab chip's 8 DIP gap
+    // is reserved in slotW only beside pills (recomputeSearchSlots), so
+    // the painter must advance by it only in that case.
+    bool drewPill = false;
     if (modePair) {
         // AD11: fixed slots — Apps always left, Clipboard always right;
         // the active slot restyles in place on a mode switch. Hit rects
@@ -851,6 +872,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                         pillH * 0.5f * scale, pillH * 0.5f * scale),
                     p.muted.Get(), scale);
             }
+            drewPill = true;
             x += wdt;
         }
     } else {
@@ -863,6 +885,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush, active,
                               x + 8.0f * scale, pillTop, activeW - 16.0f * scale,
                               pillH * scale, false);
+            drewPill = true;
             x += activeW;
         }
         if (showInactivePill) {
@@ -876,17 +899,22 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                     D2D1::RectF(x, pillTop, x + inactiveW, pillTop + pillH * scale),
                     pillH * 0.5f * scale, pillH * 0.5f * scale),
                 p.muted.Get(), scale);
+            drewPill = true;
             x += inactiveW;
         }
     }
     if (showTabChip) {
-        x += 8.0f * scale;
+        // AL5: advance past the Tab chip's own width as well as its gap,
+        // or the clear box (and its hit rect) paints over the Tab hint.
+        // The 8 DIP gap mirrors slotW's pills-only reservation.
+        if (drewPill) x += 8.0f * scale;
         // AI11: the Tab chip is a passive KEYBOARD hint, not a clickable cap
         // (AG8d) - draw it as plain muted text instead of a keycap box that
         // looks like every clickable cap beside it. The width reservation is
         // unchanged, so the AH12 yield order is untouched.
         drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), modeKey, x,
                     (height - capH * scale) * 0.5f, keyW, capH * scale);
+        x += keyW;
     }
     if (showClear) {
         // AJ11: explicit clear affordance. A square outline with the
@@ -1016,9 +1044,13 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         const float pillBottom =
             std::min(y + height + slide, area.bottom);
         if (pillBottom > pillTop) {
-            // AI1: the selection owns the KEYS. Its pill runs the full row
-            // height and is wider than the hover pill, so the key target
-            // reads as the primary state and the hover outline as inspect.
+            // AI1/AJ1: the selection owns the KEYS — full-height left
+            // pill over the selection fill. The hover pill is its exact
+            // mirror (same 4 DIP width and height, right edge; AL3: the
+            // old "wider than the hover pill" claim predated AJ1 and was
+            // false), so the pair reads as one cue with two ends; AL3's
+            // drawn `(hovered)` suffix on the caps is the textual proof
+            // the chrome alone could not give.
             fillRounded(p, D2D1::RectF(14.0f * scale, pillTop, 18.0f * scale, pillBottom),
                         2.0f * scale, pillBrush);
         }
@@ -1305,13 +1337,16 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
     const float contentBottom = y + height - pad - footerH;
     if (contentW <= 0.0f || contentBottom <= y + pad) return;
 
+    // AL13: label and scrolling text clip separately (one shared clip
+    // let scrolled lines paint over the label, resting mid-glyph).
+    const float labelH = scaledTextBoxDip(20.0f, p.textScale) * scale;
     p.target->PushAxisAlignedClip(D2D1::RectF(contentX, y + pad,
-                                               contentX + contentW, contentBottom),
+                                               contentX + contentW, y + pad + labelH),
                                    D2D1_ANTIALIAS_MODE_ALIASED);
 
-    const float labelH = scaledTextBoxDip(20.0f, p.textScale) * scale;
     drawSegment(p, tapir::util::TextFormatId::subtitle, p.muted.Get(), view.label,
                  contentX, y + pad, contentW, labelH);
+    p.target->PopAxisAlignedClip();
 
     const float textY = y + pad + labelH + 8.0f * scale;
     const float textH = contentBottom - textY;
@@ -1373,18 +1408,32 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                     // clamp derives, so the stored offset can be clamped.
                     p.detailsMaxScrollDip =
                         scale > 0.0f ? maxScrollPx / scale : 0.0f;
+                    // AL13: rest on whole lines (flush at the maximum),
+                    // never clipped mid-glyph at the text top.
+                    if (scale > 0.0f && metrics.lineCount > 0) {
+                        const float lineHeightDip =
+                            (metrics.height /
+                             static_cast<float>(metrics.lineCount)) /
+                            scale;
+                        scroll = popup::snappedDetailsScrollDip(
+                                     scroll / scale, lineHeightDip,
+                                     maxScrollPx / scale) *
+                                 scale;
+                    }
                 }
+                p.target->PushAxisAlignedClip(
+                    D2D1::RectF(contentX, textY, contentX + contentW, contentBottom),
+                    D2D1_ANTIALIAS_MODE_ALIASED);
                 p.target->DrawTextLayout(D2D1::Point2F(contentX, textY - scroll),
                                           cached->layout.Get(), p.foreground.Get(),
                                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                p.target->PopAxisAlignedClip();
             }
         } else {
             drawSegment(p, tapir::util::TextFormatId::details, p.muted.Get(), view.emptyLabel,
                          contentX, textY, contentW, textH, false);
         }
     }
-
-    p.target->PopAxisAlignedClip();
 
     if (hasFooter) {
         // Stacked footer (Y7.7: no thirds row — see footerStacked above).
@@ -1509,6 +1558,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     p.target->FillRectangle(D2D1::RectF(0.0f, y, width, y + scale), p.surface.Get());
     p.capCount = 0;
     p.drawnCapLine.fill(0);
+    p.secondaryRightDropped = false;
     p.barDrawnValid = true;
     const float capH = popup::keycapHeightDip(p.textScale);
     // AE6 stable cap homes: caps lines sit at the TOP of the bar in
@@ -1758,14 +1808,16 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         // AJ12: the primary is never hidden. When the wrapped right segment
         // cannot hold even its keycap beside the secondary caps, this draw
         // gives the secondary caps up instead of squeezing the primary to
-        // nothing (X5's drawnCapLine feedback drops their spoken hints on
-        // the next frame, ≤1 frame lag). The left segment has already
+        // nothing (AL11: recorded in secondaryRightDropped so the spoken
+        // hints refuse them from this latest measured draw, never lagging
+        // on a previous frame's promise). The left segment has already
         // yielded everything it can by the time the decision ellipsizes.
         const float minPrimaryPx =
             popup::ellipsizedPrimaryMinWidthDip(rightCaps[primaryIdx].key,
                                                 p.textScale) * scale;
         if (primaryAvailPx < minPrimaryPx && anyOther) {
             dropSecondaryRight = true;
+            p.secondaryRightDropped = true;
             primaryAvailPx = width - barMargin - 12.0f * scale - leftLine1End;
         }
     }
@@ -2073,6 +2125,11 @@ int Painter::drawnBarWrapped() const {
     return impl_->drawnBarWrapped;
 }
 
+bool Painter::secondaryRightDropped() const {
+    if (!impl_ || !impl_->barDrawnValid) return false;
+    return impl_->secondaryRightDropped;
+}
+
 float Painter::detailsMaxScrollDip() const {
     return impl_ != nullptr ? impl_->detailsMaxScrollDip : 0.0f;
 }
@@ -2123,6 +2180,7 @@ void Painter::draw(const PaletteView& view) {
     p.drawnCapLine.fill(0);
     p.barDrawnValid = false;
     p.drawnBarWrapped = -1;
+    p.secondaryRightDropped = false;
     p.scrollThumb = ScrollThumbInfo{};
     p.detailsThumb = ScrollThumbInfo{};
     // If the text-size factor moved without an applySettings recreation
@@ -2220,10 +2278,13 @@ void Painter::draw(const PaletteView& view) {
             // zeroes sectionCount in this state (headerCount is 0), so
             // there is never a header to draw here (X10 dead draw).
             const float emptyLabelH = popup::emptyLabelHeightDip(textFactor);
-            // AJ12: the recovery hint was the smallest text on screen (11pt)
-            // while it is the only guidance in this state - draw it at the
-            // notice tier (12pt) so it reads as information, not a whisper.
-            drawSegmentCustom(p, p.statusNoticeFormat.Get(), p.muted.Get(), view.emptyLabel,
+            // AJ12/AL10: the recovery hint was the smallest text on screen
+            // (11pt) while it is the only guidance in this state - draw it
+            // at the notice tier (12pt) so it reads as information, not a
+            // whisper, and CENTERED (emptyLabelFormat, per ui-spec §4.1:
+            // "centered muted label"), not with the left-aligned status
+            // notice format the label was accidentally drawn with.
+            drawSegmentCustom(p, p.emptyLabelFormat.Get(), p.muted.Get(), view.emptyLabel,
                                0.0f, y + rowHeight * 0.5f - emptyLabelH * 0.5f * scale,
                                listWidth, emptyLabelH * scale);
             y += rowHeight;

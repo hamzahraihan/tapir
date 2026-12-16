@@ -316,24 +316,28 @@ TEST_CASE("scaled row heights match the bases at factor 1 and round up sensibly"
 TEST_CASE("no selection withholds row-dependent actions but keeps context actions") {
     // AB1: Help is a context action, offered even with no selection.
     const auto appsItems = moreActions(true, false, false);
-    REQUIRE_EQ(appsItems.size(), 1U);
-    CHECK(appsItems[0].action == MoreAction::Help);
+    REQUIRE_EQ(appsItems.size(), 2U);
+    CHECK(appsItems[0].action == MoreAction::Settings);
+    CHECK(appsItems[1].action == MoreAction::Help);
     const auto packagedItems = moreActions(true, true, false);
-    REQUIRE_EQ(packagedItems.size(), 1U);
-    CHECK(packagedItems[0].action == MoreAction::Help);
+    REQUIRE_EQ(packagedItems.size(), 2U);
+    CHECK(packagedItems[0].action == MoreAction::Settings);
+    CHECK(packagedItems[1].action == MoreAction::Help);
 
     const auto clipboardItems = moreActions(false, false, false);
-    REQUIRE_EQ(clipboardItems.size(), 3U);
+    REQUIRE_EQ(clipboardItems.size(), 4U);
     CHECK(clipboardItems[0].action == MoreAction::ClearAllUnpinned);
     CHECK(clipboardItems[1].action == MoreAction::ToggleDetails);
-    CHECK(clipboardItems[2].action == MoreAction::Help);
+    CHECK(clipboardItems[2].action == MoreAction::Settings);
+    CHECK(clipboardItems[3].action == MoreAction::Help);
 
     MoreItem out[8]{};
-    CHECK_EQ(filterMoreActions(false, false, false, L"", out), 3U);
+    CHECK_EQ(filterMoreActions(false, false, false, L"", out), 4U);
     CHECK_EQ(filterMoreActions(false, false, false, L"paste", out), 0U);
     CHECK_EQ(filterMoreActions(false, false, false, L"details", out), 1U);
-    CHECK_EQ(filterMoreActions(true, false, false, L"", out), 1U);
+    CHECK_EQ(filterMoreActions(true, false, false, L"", out), 2U);
     CHECK_EQ(filterMoreActions(true, false, false, L"help", out), 1U);
+    CHECK_EQ(filterMoreActions(true, false, false, L"settings", out), 1U);
 }
 
 TEST_CASE("AB1 help items list the core chords and modes") {
@@ -341,7 +345,7 @@ TEST_CASE("AB1 help items list the core chords and modes") {
     // AG8e: explanations grouped under 5 captions. AJ3 adds the two rules
     // the key list never explained (the Esc ladder, hover-vs-selection);
     // AJ8 adds the edit-chords clarification.
-    REQUIRE_EQ(items.size(), 25U);
+    REQUIRE_EQ(items.size(), 27U);
     CHECK(items[0].action == MoreAction::HelpHeader);
     CHECK_EQ(items[0].label, L"Modes");
     CHECK_EQ(items[1].label, L"Tab — switch Apps / Clipboard");
@@ -375,18 +379,22 @@ TEST_CASE("AB1 help items list the core chords and modes") {
     CHECK_EQ(items[20].label, L"Hover row — caps target it, keys stay on the selection");
     CHECK_EQ(items[21].label, L"Right-click row — actions menu");
     CHECK_EQ(items[22].label, L"Click a cap — run its action");
-    CHECK(items[23].action == MoreAction::HelpHeader);
-    CHECK_EQ(items[23].label, L"Offscreen");
-    CHECK_EQ(items[24].label, L"Enter offscreen — scrolls first, press again");
+    // AL6/AL8: the menu-only actions and the Settings route, named for
+    // mouse users (the caps for Copy only/Details stay distilled, AI7).
+    CHECK_EQ(items[23].label, L"Right-click row — Copy only / Toggle details");
+    CHECK_EQ(items[24].label, L"Settings — actions menu entry or tray icon");
+    CHECK(items[25].action == MoreAction::HelpHeader);
+    CHECK_EQ(items[25].label, L"Offscreen");
+    CHECK_EQ(items[26].label, L"Enter offscreen — scrolls first, press again");
     std::size_t explanations = 0;
     for (const auto& item : items) {
         if (item.action == MoreAction::HelpHeader) continue;
         CHECK(item.action == MoreAction::HelpText);
         ++explanations;
     }
-    CHECK_EQ(explanations, 20U);
-    MoreItem out[26]{};
-    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 25U);
+    CHECK_EQ(explanations, 22U);
+    MoreItem out[28]{};
+    CHECK_EQ(tapir::popup::filterHelpItems(L"", out), 27U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"tab", out), 1U);
     CHECK_EQ(tapir::popup::filterHelpItems(L"ctrl+z", out), 1U);
     // AD11: "page" also subsequence-matches "press again" in the offscreen
@@ -730,7 +738,7 @@ TEST_CASE("forSelectedItemLabel trims and falls back on whitespace-only names") 
 
 TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
     const auto items = moreActions(true, false, true);
-    REQUIRE_EQ(items.size(), 5U);
+    REQUIRE_EQ(items.size(), 6U);
     CHECK(items[0].action == MoreAction::Open);
     CHECK_EQ(items[0].label, L"Open");
     CHECK(items[1].action == MoreAction::RunAsAdmin);
@@ -739,22 +747,26 @@ TEST_CASE("moreActions in apps mode exposes the four path actions in order") {
     CHECK_EQ(items[2].label, L"Open file location");
     CHECK(items[3].action == MoreAction::CopyPath);
     CHECK_EQ(items[3].label, L"Copy path");
-    CHECK(items[4].action == MoreAction::Help);
-    CHECK_EQ(items[4].label, L"Help");
+    // AL8: Settings sits before Help (Help stays last, AB1).
+    CHECK(items[4].action == MoreAction::Settings);
+    CHECK_EQ(items[4].label, L"Settings");
+    CHECK(items[5].action == MoreAction::Help);
+    CHECK_EQ(items[5].label, L"Help");
 }
 
 TEST_CASE("a packaged app offers only Open, because it has no path and cannot be elevated") {
     const auto items = moreActions(true, true, true);
-    REQUIRE_EQ(items.size(), 2U);
+    REQUIRE_EQ(items.size(), 3U);
     CHECK(items[0].action == MoreAction::Open);
     CHECK_EQ(items[0].label, L"Open");
-    CHECK(items[1].action == MoreAction::Help);
+    CHECK(items[1].action == MoreAction::Settings);
+    CHECK(items[2].action == MoreAction::Help);
 }
 
-TEST_CASE("moreActions in clipboard mode exposes exactly the six fixed actions in order") {
+TEST_CASE("moreActions in clipboard mode exposes exactly the eight fixed actions in order") {
     for (const bool packagedApp : {false, true}) {
         const auto items = moreActions(false, packagedApp, true);
-        REQUIRE_EQ(items.size(), 7U);
+        REQUIRE_EQ(items.size(), 8U);
         CHECK(items[0].action == MoreAction::Paste);
         CHECK_EQ(items[0].label, L"Paste");
         CHECK(items[1].action == MoreAction::CopyOnly);
@@ -767,32 +779,36 @@ TEST_CASE("moreActions in clipboard mode exposes exactly the six fixed actions i
         CHECK_EQ(items[4].label, L"Delete all unpinned");
         CHECK(items[5].action == MoreAction::ToggleDetails);
         CHECK_EQ(items[5].label, L"Toggle details");
-        CHECK(items[6].action == MoreAction::Help);
-        CHECK_EQ(items[6].label, L"Help");
+        CHECK(items[6].action == MoreAction::Settings);
+        CHECK_EQ(items[6].label, L"Settings");
+        CHECK(items[7].action == MoreAction::Help);
+        CHECK_EQ(items[7].label, L"Help");
     }
 }
 
 TEST_CASE("empty query keeps every action in both modes") {
     MoreItem appsOut[8]{};
     const auto appsCount = filterMoreActions(true, false, true, L"", appsOut);
-    REQUIRE_EQ(appsCount, 5U);
+    REQUIRE_EQ(appsCount, 6U);
     CHECK_EQ(appsOut[0].label, L"Open");
     CHECK_EQ(appsOut[3].label, L"Copy path");
-    CHECK_EQ(appsOut[4].label, L"Help");
+    CHECK_EQ(appsOut[4].label, L"Settings");
+    CHECK_EQ(appsOut[5].label, L"Help");
 
     MoreItem clipboardOut[8]{};
     const auto clipboardCount = filterMoreActions(false, false, true, L"", clipboardOut);
-    REQUIRE_EQ(clipboardCount, 7U);
+    REQUIRE_EQ(clipboardCount, 8U);
     CHECK_EQ(clipboardOut[0].label, L"Paste");
     CHECK_EQ(clipboardOut[3].label, L"Delete");
     CHECK_EQ(clipboardOut[4].label, L"Delete all unpinned");
     CHECK_EQ(clipboardOut[5].label, L"Toggle details");
-    CHECK_EQ(clipboardOut[6].label, L"Help");
+    CHECK_EQ(clipboardOut[6].label, L"Settings");
+    CHECK_EQ(clipboardOut[7].label, L"Help");
 }
 
 TEST_CASE("a packaged app filters to Open and a path-only query matches nothing") {
     MoreItem out[8]{};
-    CHECK_EQ(filterMoreActions(true, true, true, L"", out), 2U);
+    CHECK_EQ(filterMoreActions(true, true, true, L"", out), 3U);
     CHECK_EQ(out[0].action, MoreAction::Open);
 
     CHECK_EQ(filterMoreActions(true, true, true, L"ra", out), 0U);
@@ -1515,6 +1531,32 @@ TEST_CASE("Y4 AT point bands: pane, right bound, empty state, search") {
     AtPointBands nosel = pane;
     nosel.hasSelection = false;
     CHECK(tapir::popup::atPointTarget(nosel) == AtPointTarget::Other);
+}
+
+TEST_CASE("AL3 drawn cap labels carry the (hovered) suffix only on the hovered target") {
+    CHECK_EQ(tapir::popup::hoveredCapLabel(L" Paste", true), L" Paste (hovered)");
+    CHECK_EQ(tapir::popup::hoveredCapLabel(L" Paste", false), L" Paste");
+    CHECK_EQ(tapir::popup::hoveredCapLabel(L"", true), L"");
+    CHECK(tapir::popup::deleteCapIsEntryLabel(L" Delete"));
+    CHECK(tapir::popup::deleteCapIsEntryLabel(L" Delete (hovered)"));
+    CHECK_FALSE(tapir::popup::deleteCapIsEntryLabel(L" Delete text"));
+    CHECK_FALSE(tapir::popup::deleteCapIsEntryLabel(L" Delete text (hovered)"));
+    CHECK_FALSE(tapir::popup::deleteCapIsEntryLabel(L""));
+}
+
+TEST_CASE("AL13 details scroll snaps to whole lines, flush at the maximum") {
+    CHECK_EQ(tapir::popup::snappedDetailsScrollDip(25.0f, 10.0f, 100.0f),
+             doctest::Approx(20.0f));
+    CHECK_EQ(tapir::popup::snappedDetailsScrollDip(93.0f, 10.0f, 95.0f),
+             doctest::Approx(90.0f));
+    CHECK_EQ(tapir::popup::snappedDetailsScrollDip(95.0f, 10.0f, 95.0f),
+             doctest::Approx(95.0f));
+    CHECK_EQ(tapir::popup::snappedDetailsScrollDip(120.0f, 10.0f, 95.0f),
+             doctest::Approx(95.0f));
+    CHECK_EQ(tapir::popup::snappedDetailsScrollDip(-5.0f, 10.0f, 95.0f),
+             doctest::Approx(0.0f));
+    CHECK_EQ(tapir::popup::snappedDetailsScrollDip(25.0f, 0.0f, 100.0f),
+             doctest::Approx(25.0f));
 }
 
 TEST_CASE("Y5 details scroll clamp bounds the stored offset") {

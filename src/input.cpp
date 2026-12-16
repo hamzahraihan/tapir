@@ -32,6 +32,21 @@ std::size_t nextCodePointBoundary(std::wstring_view text, std::size_t pos) noexc
     return p;
 }
 
+// AL14: next '\n' at or after `pos`, plus whether the line starting at
+// `pos` is blank (its content before the break, excluding a CR, is
+// empty). CRLF blank lines are "\r\n", so the LF-only `nl == pos` check
+// missed them and swallowed the next block.
+std::size_t lineBreakAt(std::wstring_view text, std::size_t pos) noexcept {
+    return text.find(L'\n', pos);
+}
+
+bool lineIsBlank(std::wstring_view text, std::size_t lineStart,
+                 std::size_t breakAt) noexcept {
+    std::size_t contentEnd = breakAt;
+    if (contentEnd > lineStart && text[contentEnd - 1] == L'\r') --contentEnd;
+    return contentEnd == lineStart;
+}
+
 bool isSeparator(wchar_t c) noexcept {
     if (c <= 0x20) return true;
     return (c >= L'!' && c <= L'/') ||
@@ -59,6 +74,64 @@ std::size_t codePointCount(std::wstring_view text) noexcept {
         if (isHighSurrogate(text[i - 1]) && isLowSurrogate(text[i])) --count;
     }
     return count;
+}
+
+std::size_t paragraphBoundaryStart(std::wstring_view text,
+                                   std::size_t offset) noexcept {
+    if (offset > text.size()) offset = text.size();
+    std::size_t first = 0;
+    for (std::size_t pos = 0; pos < offset;) {
+        const std::size_t nl = lineBreakAt(text, pos);
+        if (nl == std::wstring_view::npos || nl >= offset) break;
+        if (lineIsBlank(text, pos, nl)) first = nl + 1; // blank line ends the block
+        pos = nl + 1;
+    }
+    return first;
+}
+
+std::size_t paragraphBoundaryEnd(std::wstring_view text,
+                                 std::size_t offset) noexcept {
+    if (offset > text.size()) offset = text.size();
+    std::size_t last = text.size();
+    for (std::size_t pos = offset; pos < text.size();) {
+        const std::size_t nl = lineBreakAt(text, pos);
+        if (nl == std::wstring_view::npos) break;
+        if (lineIsBlank(text, pos, nl)) {
+            last = pos;
+            break;
+        }
+        pos = nl + 1;
+    }
+    return last;
+}
+
+std::size_t paragraphStepForward(std::wstring_view text, std::size_t pos) noexcept {
+    if (pos > text.size()) pos = text.size();
+    const std::size_t nl = lineBreakAt(text, pos);
+    if (nl == std::wstring_view::npos) return text.size();
+    std::size_t next = nl + 1;
+    // Skip following blank lines (LF "\n" or CRLF "\r\n").
+    while (next < text.size()) {
+        if (text[next] == L'\n') {
+            ++next;
+        } else if (text[next] == L'\r' && next + 1 < text.size() &&
+                   text[next + 1] == L'\n') {
+            next += 2;
+        } else {
+            break;
+        }
+    }
+    return next;
+}
+
+std::size_t paragraphStepBackward(std::wstring_view text, std::size_t pos) noexcept {
+    if (pos > text.size()) pos = text.size();
+    if (pos == 0) return 0;
+    std::size_t end = pos;
+    while (end > 0 && (text[end - 1] == L'\n' || text[end - 1] == L'\r')) --end;
+    if (end == 0) return 0;
+    const std::size_t nl = text.rfind(L'\n', end - 1);
+    return nl == std::wstring_view::npos ? 0 : nl + 1;
 }
 
 std::wstring_view TextBuffer::value() const noexcept { return text_; }

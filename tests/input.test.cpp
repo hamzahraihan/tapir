@@ -407,6 +407,27 @@ TEST_CASE("AF11(vi) assignPushingUndo keeps one revert step; identical pushes no
     CHECK_FALSE(b.hasUndo());
 }
 
+TEST_CASE("AL14 paragraph boundaries treat CRLF blank lines like LF") {
+    using tapir::input::paragraphBoundaryEnd;
+    using tapir::input::paragraphBoundaryStart;
+    using tapir::input::paragraphStepBackward;
+    using tapir::input::paragraphStepForward;
+    // Two paragraphs separated by one blank line, LF then CRLF forms.
+    CHECK(paragraphBoundaryEnd(L"one\n\ntwo", 1) == 4U);
+    CHECK(paragraphBoundaryEnd(L"one\r\n\r\ntwo", 1) == 5U);
+    CHECK(paragraphBoundaryStart(L"one\n\ntwo", 6) == 5U);
+    CHECK(paragraphBoundaryStart(L"one\r\n\r\ntwo", 8) == 7U);
+    CHECK(paragraphStepForward(L"one\n\ntwo", 0) == 5U);
+    CHECK(paragraphStepForward(L"one\r\n\r\ntwo", 0) == 7U);
+    CHECK(paragraphStepBackward(L"one\n\ntwo", 5) == 0U);
+    CHECK(paragraphStepBackward(L"one\r\n\r\ntwo", 7) == 0U);
+    // A multi-line paragraph is one block up to the blank line.
+    CHECK(paragraphBoundaryEnd(L"a\nb\n\nc", 0) == 4U);
+    CHECK(paragraphBoundaryEnd(L"a\r\nb\r\n\r\nc", 0) == 6U);
+    CHECK(paragraphBoundaryStart(L"a\nb\n\nc", 2) == 0U);
+    CHECK(paragraphBoundaryStart(L"a\r\nb\r\n\r\nc", 3) == 0U);
+}
+
 TEST_CASE("extend flag controls anchor on movement") {
     TextBuffer b;
     b.assign(L"abc");

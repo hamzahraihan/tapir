@@ -20,12 +20,14 @@ std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
       {MoreAction::RunAsAdmin, L"Run as administrator"},
       {MoreAction::OpenFileLocation, L"Open file location"},
       {MoreAction::CopyPath, L"Copy path"},
+      {MoreAction::Settings, L"Settings"},
       {MoreAction::Help, L"Help"},
   };
   // Packaged apps are started from their AUMID; there is no executable to
   // elevate and no path to reveal or copy.
   static constexpr MoreItem kPackagedApps[]{
       {MoreAction::Open, L"Open"},
+      {MoreAction::Settings, L"Settings"},
       {MoreAction::Help, L"Help"},
   };
   static constexpr MoreItem kClipboard[]{
@@ -35,17 +37,20 @@ std::span<const MoreItem> moreActions(bool appsMode, bool packagedApp,
       {MoreAction::DeleteItem, L"Delete"},
       {MoreAction::ClearAllUnpinned, L"Delete all unpinned"},
       {MoreAction::ToggleDetails, L"Toggle details"},
+      {MoreAction::Settings, L"Settings"},
       {MoreAction::Help, L"Help"},
   };
   // Context actions act on the history/pane, not on a selected row, so
-  // they remain with no selection; every apps action except Help is
-  // row-dependent.
+  // they remain with no selection; every apps action except Settings and
+  // Help is row-dependent (AL8: Settings is a context action too).
   static constexpr MoreItem kClipboardContext[]{
       {MoreAction::ClearAllUnpinned, L"Delete all unpinned"},
       {MoreAction::ToggleDetails, L"Toggle details"},
+      {MoreAction::Settings, L"Settings"},
       {MoreAction::Help, L"Help"},
   };
   static constexpr MoreItem kAppsContext[]{
+      {MoreAction::Settings, L"Settings"},
       {MoreAction::Help, L"Help"},
   };
   if (!appsMode) {
@@ -91,6 +96,11 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpText, L"Hover row — caps target it, keys stay on the selection"},
       {MoreAction::HelpText, L"Right-click row — actions menu"},
       {MoreAction::HelpText, L"Click a cap — run its action"},
+      // AL6: Copy only / Toggle details have no caps (AI7 distill) — the
+      // right-click actions menu is their mouse path; name it here.
+      {MoreAction::HelpText, L"Right-click row — Copy only / Toggle details"},
+      // AL8: Settings without the tray — the actions menu entry (Ctrl+K).
+      {MoreAction::HelpText, L"Settings — actions menu entry or tray icon"},
       {MoreAction::HelpHeader, L"Offscreen"},
       // AD11: two-press offscreen Enter.
       {MoreAction::HelpText, L"Enter offscreen — scrolls first, press again"},
@@ -1205,6 +1215,28 @@ std::size_t selectionFollowingEntryKey(
 
 float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept {
   return std::clamp(wantedDip, 0.0f, std::max(0.0f, maxDip));
+}
+
+float snappedDetailsScrollDip(float scrollDip, float lineHeightDip,
+                              float maxDip) noexcept {
+  const float clamped = clampedDetailsScrollDip(scrollDip, maxDip);
+  if (!(lineHeightDip > 0.0f) || !(maxDip > 0.0f) || clamped >= maxDip) {
+    return clamped;
+  }
+  const float lines = clamped / lineHeightDip;
+  return std::floor(lines) * lineHeightDip;
+}
+
+std::wstring hoveredCapLabel(std::wstring_view label, bool actingOnHovered) {
+  std::wstring out(label);
+  if (actingOnHovered && !label.empty()) out += L" (hovered)";
+  return out;
+}
+
+bool deleteCapIsEntryLabel(std::wstring_view label) noexcept {
+  constexpr std::wstring_view kEntry = L" Delete";
+  constexpr std::wstring_view kEntryHovered = L" Delete (hovered)";
+  return label == kEntry || label == kEntryHovered;
 }
 
 float detailsScrollForThumbTop(float thumbTopDip, float trackHeightDip,

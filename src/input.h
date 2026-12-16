@@ -20,6 +20,18 @@ std::size_t snapCodePointBoundary(std::wstring_view text,
 // emoji is one character, not two UTF-16 units).
 std::size_t codePointCount(std::wstring_view text) noexcept;
 
+// AL14: paragraph navigation over LF and CRLF text alike (a paragraph is
+// a run of lines up to a blank line). `paragraphBoundaryStart/End` give
+// the [start, end) block containing `offset` (end is the blank line's
+// start, so the block keeps its last line's own line break);
+// `paragraphStepForward/Backward` move one paragraph from `pos` (to the
+// next paragraph's first line / the previous paragraph's start),
+// mirroring the UIA TextPattern unit semantics the window consumes.
+std::size_t paragraphBoundaryStart(std::wstring_view text, std::size_t offset) noexcept;
+std::size_t paragraphBoundaryEnd(std::wstring_view text, std::size_t offset) noexcept;
+std::size_t paragraphStepForward(std::wstring_view text, std::size_t pos) noexcept;
+std::size_t paragraphStepBackward(std::wstring_view text, std::size_t pos) noexcept;
+
 class TextBuffer {
 public:
     std::wstring_view value() const noexcept;

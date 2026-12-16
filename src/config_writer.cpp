@@ -297,6 +297,21 @@ std::string patch(std::string_view original, std::span<const Value> values) {
     return result;
 }
 
+// AL14: backdrop opacity as a sane decimal ("0.95", never "0.950000"):
+// four fractional places (the setting's meaningful precision), trailing
+// zeros and a bare dot trimmed. The parser reads the result back exactly
+// for every value it can represent at that precision.
+std::wstring opacityText(double value) {
+    wchar_t buffer[32]{};
+    std::swprintf(buffer, std::size(buffer), L"%.4f", value);
+    std::wstring out(buffer);
+    if (out.find(L'.') != std::wstring::npos) {
+        while (!out.empty() && out.back() == L'0') out.pop_back();
+        if (!out.empty() && out.back() == L'.') out.pop_back();
+    }
+    return out.empty() ? std::wstring(L"0") : out;
+}
+
 std::wstring colorText(Rgb color) {
     wchar_t buffer[8]{};
     std::swprintf(buffer, std::size(buffer), L"#%02x%02x%02x", color.r, color.g, color.b);
@@ -320,7 +335,7 @@ std::wstring settingsText(const Settings& settings, std::string_view key) {
                    ? L"acrylic"
                    : (settings.theme.backdrop == Backdrop::Mica ? L"mica" : L"none");
     case FieldId::ThemeBackdropOpacity:
-        return std::to_wstring(settings.theme.backdropOpacity);
+        return opacityText(settings.theme.backdropOpacity);
     case FieldId::ThemeFont: return settings.theme.font;
     case FieldId::ThemeBackground: return colorText(settings.theme.background);
     case FieldId::ThemeForeground: return colorText(settings.theme.foreground);

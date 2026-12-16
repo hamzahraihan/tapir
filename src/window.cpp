@@ -555,6 +555,12 @@ struct CommandBarBuild {
     // Owned label for the clear-all confirm cap (kind 8, W3); the view
     // carries a view into it, like offscreenLabel.
     std::wstring confirmLabel;
+    // AL3: owned suffixed labels for the entry-acting caps while they act
+    // on the hovered row (" Paste (hovered)" etc.); the view carries a
+    // view into each, exactly like confirmLabel/offscreenLabel.
+    std::wstring hoveredPrimaryLabel;
+    std::wstring hoveredDeleteLabel;
+    std::wstring hoveredPinLabel;
     bool wrapped = false;
     // Z2: identity of this exact bar (caps/status/width) for matching a
     // painter-measured wrap verdict back to a later build.
@@ -880,13 +886,14 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         selectionOffscreen
             ? std::wstring(popup::primaryCapLabel(true, app.appsMode))
             : std::wstring{};
-    // AH5: the split target is carried by the row chrome (the hovered row's
-    // outline + right pill mark the cap target, the selection fill + left
-    // pill mark the key target), not by a `(hovered)` suffix on up to five
-    // caps. The suffixes forced a wrap and a window reposition on every
-    // pointer move; they are gone from the drawn labels. Spoken hints still
-    // append the marker for AT (barHintText), and the Z2 signature carries
-    // the acting-hovered flag below.
+    // AL3 (user decision, superseding AH5): the split is KEPT (caps target
+    // the hovered entry, keys the selection) and the drawn entry-acting
+    // cap labels carry the `(hovered)` suffix again, so sighted users see
+    // the proof the row chrome only implied. The wrap cost is accepted:
+    // the suffix is part of the label text from here on, so the estimator
+    // and the painter measure it, the Z2 signature covers it through the
+    // labels (plus the flag below), and the spoken hints mirror the drawn
+    // labels verbatim (X5).
     const bool actingHovered =
         popup::actingOnHoveredRow(app.hoveredRow, app.scrollOffset,
                                   app.selected, app.moreMenuOpen,
@@ -924,6 +931,14 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
                                  ? std::wstring_view(app.moreItems[app.moreSelected].label)
                                  : std::wstring_view{}))
                    : popup::primaryCapLabel(selectionOffscreen, app.appsMode));
+    // AL3: entry-acting primary label carries the drawn `(hovered)` suffix
+    // while it acts on the hovered row (actingHovered is false in the
+    // menu/empty branches above, whose labels are not entry actions).
+    if (actingHovered) {
+        build.hoveredPrimaryLabel =
+            popup::hoveredCapLabel(build.view.primaryLabel, true);
+        build.view.primaryLabel = build.hoveredPrimaryLabel;
+    }
     // Z8.7: the Ctrl+K cap shows even in the empty state (the chord opens
     // the — possibly one-row "No actions" — menu there too; hiding the
     // cap while the chord works was a dead end).
@@ -959,6 +974,12 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         app.text.caret(), app.text.hasSelection());
     build.view.deleteKey = deleteLabel.empty() ? L"" : L"Del";
     build.view.deleteLabel = deleteLabel;
+    // AL3: only the ENTRY delete acts on the hovered row; " Delete text"
+    // edits the query and never carries the suffix.
+    if (actingHovered && popup::deleteCapIsEntryLabel(deleteLabel)) {
+        build.hoveredDeleteLabel = popup::hoveredCapLabel(deleteLabel, true);
+        build.view.deleteLabel = build.hoveredDeleteLabel;
+    }
     build.view.deleteDimmed = popup::deleteCapDimmed(
         app.appsMode, app.moreMenuOpen, showEmptyState, app.text.value(),
         app.text.caret(), app.text.hasSelection());
@@ -966,6 +987,12 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     build.view.pinLabel = (app.appsMode || showEmptyState || app.moreMenuOpen)
                                  ? L""
                                  : popup::pinCapLabel(targetPinned(app));
+    // AL3: the Pin cap is entry-acting — drawn suffix while hover-bound.
+    if (actingHovered && !build.view.pinLabel.empty()) {
+        build.hoveredPinLabel =
+            popup::hoveredCapLabel(build.view.pinLabel, true);
+        build.view.pinLabel = build.hoveredPinLabel;
+    }
     // Shift+Enter copies without pasting in Clipboard mode; in Apps it has
     // no action (only the explanatory sentence), so no cap there. The undo
     // cap tracks its snapshot — including the empty state right after a
@@ -1142,9 +1169,10 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             // text, inert drawing + non-actionable spoken hint).
             appendPart(build.view.deleteDimmed ? std::wstring_view(L"dimmed")
                                                : std::wstring_view{});
-            // AH5/Z2: the split target is no longer a drawn label suffix,
-            // so its flag is signature input directly (a hover move that
-            // re-binds the caps is a new bar identity).
+            // AL3/Z2: the drawn labels carry the `(hovered)` suffix, so it
+            // enters the signature through them; the flag stays as direct
+            // input too (a hover move that re-binds the caps is a new bar
+            // identity even where a label happens to be unchanged).
             appendPart(actingHovered ? std::wstring_view(L"hovered")
                                      : std::wstring_view{});
             appendPart(build.offscreenLabel);
@@ -1239,15 +1267,10 @@ std::wstring barHintText(const AppState& app) {
     const CommandBarBuild build = buildCommandBar(app, showEmpty);
     const render::CommandBarView& bar = build.view;
     std::wstring out;
-    // AH2/AH5: the drawn caps carry no `(hovered)` suffix (it forced wraps
-    // and window repositions on pointer moves), but the spoken hints still
-    // say when an entry-acting cap targets the hovered row instead of the
-    // selection - AT users do not see the row chrome.
-    const bool actingHovered = popup::actingOnHoveredRow(
-        app.hoveredRow, app.scrollOffset, app.selected, app.moreMenuOpen,
-        fittingRowCount(app));
-    const auto add = [&](std::wstring_view key, std::wstring_view label,
-                         bool entryActing = false) {
+    // AL3/X5: the drawn entry-acting labels carry the `(hovered)` suffix
+    // themselves, so the spoken fold mirrors them verbatim — no separate
+    // spoken-only append (AH5's split is superseded by user decision).
+    const auto add = [&](std::wstring_view key, std::wstring_view label) {
         if (key.empty()) return;
         if (!out.empty()) out += L" ";
         out += key;
@@ -1257,7 +1280,6 @@ std::wstring barHintText(const AppState& app) {
             out += L" ";
             out += verb;
         }
-        if (entryActing && actingHovered) out += L" (hovered)";
         out += L".";
     };
     // Field order 0..5 = Del, Pin, Undo, Complete, Confirm, Details
@@ -1276,6 +1298,13 @@ std::wstring barHintText(const AppState& app) {
     };
     const auto rightShown = [&](std::size_t field) {
         constexpr int kKinds[4] = {1, 6, 2, 10};
+        // AL11: the painter's latest measured draw dropped every
+        // secondary right cap (AJ12 primary preservation) — never speak
+        // one from the estimate or a previous frame, at any width.
+        if (field != 0 && app.gfx != nullptr && app.gfx->painter.has_value() &&
+            app.gfx->painter->secondaryRightDropped()) {
+            return false;
+        }
         const int drawn = drawnLine(kKinds[field]);
         if (drawn >= 0) return drawn > 0;
         return !build.decisionValid || build.rightShownByField[field];
@@ -1289,14 +1318,14 @@ std::wstring barHintText(const AppState& app) {
                 if (!out.empty()) out += L" ";
                 out += L"Del Delete text (nothing after cursor).";
             } else {
-                add(bar.deleteKey, bar.deleteLabel, bar.deleteLabel == L" Delete");
+                add(bar.deleteKey, bar.deleteLabel);
             }
             break;
-        case 1: add(bar.pinKey, bar.pinLabel, true); break;
+        case 1: add(bar.pinKey, bar.pinLabel); break;
         case 2: add(bar.undoKey, bar.undoLabel); break;
         case 3: add(bar.completeKey, bar.completeLabel); break;
         case 4: add(bar.confirmKey, bar.confirmLabel); break;
-        default: add(bar.detailsKey, bar.detailsLabel, true); break;
+        default: add(bar.detailsKey, bar.detailsLabel); break;
         }
     };
     const auto addLeftLine = [&](int line) {
@@ -1305,8 +1334,8 @@ std::wstring barHintText(const AppState& app) {
         }
     };
     addLeftLine(1);
-    if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel, true);
-    if (rightShown(1)) add(bar.shiftEnterKey, bar.shiftEnterLabel, true);
+    if (rightShown(0)) add(bar.primaryKey, bar.primaryLabel);
+    if (rightShown(1)) add(bar.shiftEnterKey, bar.shiftEnterLabel);
     if (bar.showMore && rightShown(2)) add(bar.moreKey, bar.moreLabel);
     if (rightShown(3)) add(bar.helpKey, bar.helpLabel);
     // AC6: line-2 caps speak in the drawn (yield-rank) order; any field
@@ -2456,12 +2485,24 @@ std::wstring commitConfig(AppState& app, std::span<const config_writer::Value> v
         const bool converted = backedUp &&
             history_store::Save(loaded.settings.privacy.encryptHistory, history_store::Load());
         if (!converted) {
-            writeConfigText(path, original);
-            app.configWatcher.acknowledge();
-            app.selfWritePending = true;
-            diagnostics::append(util::config::logPath(),
-                                "history encryption conversion failed; config reverted");
-            return L"Could not convert history encryption; the config was reverted.";
+            // AL14/B-R5: the revert write's result is honored — never
+            // assert "reverted" for a write that may have failed.
+            if (writeConfigText(path, original)) {
+                app.configWatcher.acknowledge();
+                app.selfWritePending = true;
+                diagnostics::append(util::config::logPath(),
+                                    "history encryption conversion failed; config reverted");
+                return L"Could not convert history encryption; the config was reverted.";
+            }
+            // The revert itself failed: the file still holds the patched
+            // setting. Say so plainly (and leave selfWritePending false so
+            // the watcher reloads what is actually on disk).
+            app.selfWritePending = false;
+            diagnostics::append(
+                util::config::logPath(),
+                "history encryption conversion failed; config revert ALSO failed\n");
+            return L"Could not convert history encryption, and the config "
+                   L"could not be reverted either - check config.toml.";
         }
     }
     app.settings = loaded.settings;
@@ -4779,26 +4820,10 @@ private:
             case TextUnit_Paragraph: {
                 // AJ12/D5: a paragraph is a run of lines up to a blank line
                 // (two consecutive line breaks), not one line. The old code
-                // aliased Paragraph to Line.
-                std::size_t first = 0;
-                for (std::size_t pos = 0; pos < start_;) {
-                    const std::size_t nl = text.find(L'\n', pos);
-                    if (nl == std::wstring::npos || nl >= start_) break;
-                    if (nl == pos) first = nl + 1; // blank line ends the block
-                    pos = nl + 1;
-                }
-                std::size_t last = text.size();
-                for (std::size_t pos = end_; pos < text.size();) {
-                    const std::size_t nl = text.find(L'\n', pos);
-                    if (nl == std::wstring::npos) break;
-                    if (nl == pos) {
-                        last = pos;
-                        break;
-                    }
-                    pos = nl + 1;
-                }
-                start_ = first;
-                end_ = last;
+                // aliased Paragraph to Line. AL14: the pure helpers in
+                // input.h treat CRLF blank lines like LF ones.
+                start_ = input::paragraphBoundaryStart(text, start_);
+                end_ = input::paragraphBoundaryEnd(text, end_);
                 break;
             }
             case TextUnit_Document:
@@ -5049,11 +5074,8 @@ private:
                 // D5: a paragraph is a run of text separated by blank lines,
                 // not one visual line - skip the line's newline and any
                 // following empty lines so the next paragraph starts here.
-                const std::size_t newline = text.find(L'\n', pos);
-                if (newline == std::wstring::npos) return text.size();
-                std::size_t next = newline + 1;
-                while (next < text.size() && text[next] == L'\n') ++next;
-                return next;
+                // AL14: CRLF-aware via input.h.
+                return input::paragraphStepForward(text, pos);
             }
             case TextUnit_Document:
                 return text.size();
@@ -5081,13 +5103,8 @@ private:
             }
             case TextUnit_Paragraph: {
                 // D5: mirror StepForward's paragraph rule - walk back over the
-                // empty lines that separate paragraphs.
-                if (pos == 0) return 0;
-                std::size_t end = pos;
-                while (end > 0 && text[end - 1] == L'\n') --end;
-                if (end == 0) return 0;
-                const std::size_t newline = text.rfind(L'\n', end - 1);
-                return newline == std::wstring::npos ? 0 : newline + 1;
+                // empty lines that separate paragraphs. AL14: CRLF-aware.
+                return input::paragraphStepBackward(text, pos);
             }
             case TextUnit_Document:
                 return 0;
@@ -5236,6 +5253,26 @@ void notifySelectionEvent(AppState& app, Node kind, std::size_t index) noexcept 
     UiaRaiseAutomationEvent(
         static_cast<IRawElementProviderSimple*>(provider),
         UIA_SelectionItem_ElementSelectedEventId);
+    // AL4 (safe code-hardening, focus policy unchanged): also raise the
+    // SelectionItem IsSelected property change (false -> true here; the
+    // previously selected row's poll already reads false live, and
+    // ElementSelected above signals the move). UIA clients that track
+    // selection by property instead of focus get a truthful event
+    // without rows becoming focusable (pass-23 policy kept). Live
+    // NVDA/Narrator announcement remains a user-run probe (ui-spec 4.5).
+    VARIANT oldValue{};
+    VariantInit(&oldValue);
+    oldValue.vt = VT_BOOL;
+    oldValue.boolVal = VARIANT_FALSE;
+    VARIANT newValue{};
+    VariantInit(&newValue);
+    newValue.vt = VT_BOOL;
+    newValue.boolVal = VARIANT_TRUE;
+    UiaRaiseAutomationPropertyChangedEvent(
+        static_cast<IRawElementProviderSimple*>(provider),
+        UIA_SelectionItemIsSelectedPropertyId, oldValue, newValue);
+    VariantClear(&oldValue);
+    VariantClear(&newValue);
 }
 
 void notifyMenuOpened(AppState& app) noexcept {
@@ -5509,6 +5546,23 @@ void closeMoreMenu(AppState& app, bool notifyFocus = true,
     if (!suppressStatusClear) clearStatus(app);
 }
 
+// AL8: the ONE Settings-open path, shared by the tray command and the
+// actions menu's Settings entry (counts captured exactly as the tray
+// command always did).
+void openSettingsWindow(AppState& app) {
+    g_settingsOwner = &app;
+    settings::Counts counts;
+    if (app.appIndex != nullptr) {
+        if (const auto snapshot = app.appIndex->Current()) {
+            counts.indexedApps = snapshot->apps.size();
+        }
+    }
+    if (app.clipboard != nullptr) {
+        counts.clipboardEntries = app.clipboard->Count();
+    }
+    settings::open(app.popup, app.settings, counts, &onSettingsDone);
+}
+
 void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
     closeMoreMenu(app, /*notifyFocus=*/true, /*suppressStatusClear=*/true);
     // AB1: Help reopens the menu as the chord-explanation list (safe in
@@ -5537,6 +5591,14 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
     if (action == popup::MoreAction::ToggleDetails) {
         toggleDetails(app, keyActionTargetIndex(app));
         onContentChanged(app);
+        return;
+    }
+    // AL8: Settings is a context action (like ToggleDetails) — the
+    // keyboard-reachable route to the same window the tray command opens.
+    // The popup hides first, as every launching action does.
+    if (action == popup::MoreAction::Settings) {
+        hide(app);
+        openSettingsWindow(app);
         return;
     }
     const index::App* selected = app.appsMode ? app::appAtResult(app, app.selected) : nullptr;
@@ -5610,7 +5672,8 @@ void executeMoreAction(HWND hwnd, AppState& app, popup::MoreAction action) {
         break;
     case popup::MoreAction::Help:
     case popup::MoreAction::HelpText:
-        break; // handled above (reopen help / close), unreachable here
+    case popup::MoreAction::Settings:
+        break; // handled above (reopen help / close / open settings)
     }
 }
 
@@ -6677,10 +6740,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const int row = rowAtPoint(*app, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             // AC8/AD1: hover moves the highlight/fill and the
             // details-pane preview, NEVER the selection — but since AD1
-            // it BINDS Del/Pin/caps/Enter to the hovered row while the
-            // mouse is over it (mouse-leave restores keyboard targeting).
-            // AE4: clicking a row binds first, activates on the second
-            // click (WM_LBUTTONDOWN). Keyboard navigation clears hover (T8).
+            // it BINDS Del/Pin/caps to the hovered row while the mouse is
+            // over it (mouse-leave restores keyboard targeting); Enter is
+            // a KEY and stays on the selection (AH2 split, AL3).
+            // AH4 (superseding AE4's bind-first model): clicking a row
+            // selects AND activates on the matching button-up (see the
+            // WM_LBUTTONDOWN/UP handlers). Keyboard navigation clears
+            // hover (T8).
             // Hover changes never raise selection events (AC9a).
             // (rowAtPoint −1 here means the pointer is outside the rows or
             // the list is hidden; the menu-open case returned above.)
@@ -7102,17 +7168,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 break;
             }
             case tray::Command::Settings: {
-                g_settingsOwner = app;
-                settings::Counts counts;
-                if (app->appIndex != nullptr) {
-                    if (const auto snapshot = app->appIndex->Current()) {
-                        counts.indexedApps = snapshot->apps.size();
-                    }
-                }
-                if (app->clipboard != nullptr) {
-                    counts.clipboardEntries = app->clipboard->Count();
-                }
-                settings::open(app->popup, app->settings, counts, &onSettingsDone);
+                openSettingsWindow(*app);
                 break;
             }
             case tray::Command::RefreshIndex:
@@ -7576,6 +7632,14 @@ void show(AppState& app) {
         // AI11: a visible but keyless popup would cover the screen while
         // typing goes to the window behind it. Retract it; the hotkey
         // press simply did not open (the next press retries the claim).
+        // AL1: a retract must explain itself — the log line alone left
+        // the hotkey looking dead. The tray balloon is the visible
+        // surface for a window that stayed hidden (the same notice the
+        // tray refresh confirmation uses); the verified-focus invariant
+        // above is unchanged.
+        tray::showInfo(std::wstring(kAppName),
+                       L"tapir could not take focus, so the popup stayed "
+                       L"hidden. Press the hotkey again.");
         stopShowTimer(app);
         app.showAnimation.snap();
         ShowWindow(app.popup, SW_HIDE);

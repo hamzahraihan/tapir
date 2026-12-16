@@ -333,6 +333,16 @@ void syncDraftThemeFromValues(State& state) {
     parseInto(state.values[10], state.draft.theme.muted);
     parseInto(state.values[11], state.draft.theme.surface);
     parseInto(state.values[12], state.draft.theme.selection);
+    // AL14/AJ4 caveat: backdrop opacity (values[5]) joins the draft too,
+    // so the live palette grounds use the EDITED opacity, not the
+    // open-time one. Unparseable intermediate text keeps the last value.
+    try {
+        const double opacity = std::stod(state.values[5]);
+        if (opacity >= 0.0 && opacity <= 1.0) {
+            state.draft.theme.backdropOpacity = static_cast<float>(opacity);
+        }
+    } catch (...) {
+    }
 }
 
 std::wstring themeSignature(const State& state) {
@@ -341,6 +351,10 @@ std::wstring themeSignature(const State& state) {
         signature += state.values[index];
         signature += L'|';
     }
+    // AL14: opacity edits alone must also rebuild the brushes (the draft
+    // sync above already follows the edited value).
+    signature += state.values[5];
+    signature += L'|';
     signature += render::highContrastActive() ? L"hc" : L"theme";
     return signature;
 }
@@ -497,6 +511,17 @@ struct Layout {
     float scale = 1.0f;
     float rowHeight = kRowHeight;
     float rowPitch = kRowHeight + kRowGap;
+    // AL2: responsive metrics. `stacked` puts each field label on its own
+    // line above a full-width control (the minimum-size/large-text layout;
+    // the floor itself is unchanged). The band heights scale with the
+    // text factor so footer/help/title text is never boxed smaller than
+    // its font.
+    bool stacked = false;
+    float labelBandHeight = 0.0f; // stacked only: label line + gap
+    float titleBandHeight = 38.0f;
+    float footerBandHeight = 52.0f;
+    float buttonHeight = 32.0f;
+    float helpBandHeight = 18.0f;
 };
 
 Layout layout(State& state) {
@@ -509,13 +534,45 @@ Layout layout(State& state) {
     result.scale = std::max(1.0f, state.textScale);
     result.rowHeight = kRowHeight * result.scale;
     result.rowPitch = (kRowHeight + kRowGap) * result.scale;
+    // AL2: the sidebar yields width at narrow sizes (tabs keep a legible
+    // share) instead of starving the content column at the floor.
+    if (result.width > 0.0f) {
+        result.sidebarWidth =
+            std::clamp(result.width * 0.27f, 108.0f, 168.0f);
+    }
     result.contentX = 16.0f + result.sidebarWidth + 20.0f;
-    result.footerY = result.height - 52.0f;
+    // AL2: footer/help/title bands and buttons scale with the text
+    // factor (52/18/38 DIP and the 32 DIP buttons at factor 1.0).
+    result.footerBandHeight = 52.0f * result.scale;
+    result.footerY = result.height - result.footerBandHeight;
+    result.buttonHeight = std::max(32.0f, 30.0f * result.scale);
+    result.helpBandHeight = 18.0f * result.scale;
+    result.titleBandHeight = 38.0f * result.scale;
     result.contentWidth = std::max(10.0f, result.width - result.contentX - 24.0f);
     result.contentHeight = std::max(10.0f, result.footerY - 16.0f - result.contentY);
     result.labelX = result.contentX + 20.0f;
-    result.controlX = result.contentX + 176.0f * result.scale;
-    result.controlWidth = std::max(60.0f, result.width - result.controlX - 28.0f);
+    // AL2: two-column geometry with a responsive label column; when the
+    // control column would fall below a legible width (the 560 DIP floor
+    // at 1.0x, the 606 DIP floor at 1.5x), rows STACK: label line above a
+    // full-width control, pitch grown to fit both. The window floor is
+    // unchanged — the layout adapts inside it.
+    const float labelColumn =
+        std::clamp(result.contentWidth * 0.36f, 84.0f * result.scale,
+                   176.0f * result.scale);
+    const float twoColumnControlWidth =
+        std::max(60.0f, result.width - (result.contentX + labelColumn) - 28.0f);
+    result.stacked = twoColumnControlWidth < 260.0f * result.scale;
+    if (result.stacked) {
+        result.labelBandHeight = 20.0f * result.scale;
+        result.rowPitch = result.labelBandHeight + result.rowHeight +
+                          kRowGap * result.scale;
+        result.controlX = result.labelX;
+        result.controlWidth =
+            std::max(60.0f, result.width - result.controlX - 28.0f);
+    } else {
+        result.controlX = result.contentX + labelColumn;
+        result.controlWidth = twoColumnControlWidth;
+    }
     // The five tabs share the sidebar's remaining height at large factors
     // instead of running past the footer.
     result.tabHeight = std::min(
@@ -523,14 +580,21 @@ Layout layout(State& state) {
         std::max(24.0f, (result.footerY - result.tabY - 16.0f) / kTabCount));
     // The tab title band above the rows is drawn UNCLIPPED, so the scrollable
     // viewport starts below it - a scrolled row can never paint over it.
-    result.viewportTop = result.contentY + 38.0f;
-    result.viewportBottom = std::max(result.viewportTop, result.footerY - 22.0f);
+    result.viewportTop = result.contentY + result.titleBandHeight;
+    result.viewportBottom = std::max(
+        result.viewportTop,
+        result.footerY - result.helpBandHeight - 4.0f * result.scale);
     // Clamp here so every caller (draw, hit-testing, focus) sees the same
     // offset: after a resize that shrinks the extent there is no stale frame.
-    const float viewportHeight = result.viewportBottom - result.viewportTop;
+    // AL2/B: the extent is measured from contentY while the viewport
+    // starts a title band lower — the maximum is therefore extent minus
+    // the viewport-bottom offset from contentY (the old viewportHeight
+    // basis overscrolled by exactly that band, 38 DIP at factor 1.0).
     const float extent = 44.0f + static_cast<float>(rowCount(state.tab)) * result.rowPitch +
                          8.0f + 80.0f * result.scale + 8.0f;
-    state.scrollY = std::clamp(state.scrollY, 0.0f, std::max(0.0f, extent - viewportHeight));
+    const float maxScroll =
+        std::max(0.0f, extent - (result.viewportBottom - result.contentY));
+    state.scrollY = std::clamp(state.scrollY, 0.0f, maxScroll);
     result.scrollY = state.scrollY;
     return result;
 }
@@ -543,8 +607,10 @@ float contentExtentDip(const Layout& layout, int tab) {
 }
 
 float maxScrollDip(const Layout& layout, int tab) {
-    const float viewportHeight = std::max(0.0f, layout.viewportBottom - layout.viewportTop);
-    return std::max(0.0f, contentExtentDip(layout, tab) - viewportHeight);
+    // AL2/B: same contentY basis as layout()'s clamp (see there) — the
+    // viewport-bottom offset from contentY, not the bare viewport height.
+    const float viewportBottomFromContentY = layout.viewportBottom - layout.contentY;
+    return std::max(0.0f, contentExtentDip(layout, tab) - viewportBottomFromContentY);
 }
 
 void clampScroll(State& state, const Layout& layout) {
@@ -560,7 +626,8 @@ void ensureFocusVisible(State& state, const Layout& layout) {
     for (int i = 0; i < state.focus; ++i) {
         if (kFields[i].tab == state.tab) ++row;
     }
-    const float top = layout.contentY + 44.0f + static_cast<float>(row) * layout.rowPitch;
+    const float top = layout.contentY + 44.0f + layout.labelBandHeight +
+                      static_cast<float>(row) * layout.rowPitch;
     const float bottom = top + layout.rowHeight;
     if (top < layout.viewportTop + state.scrollY) {
         state.scrollY = top - layout.viewportTop;
@@ -579,7 +646,9 @@ int rowCount(int tab) {
 }
 
 D2D1_RECT_F rowRect(const Layout& layout, int row) {
-    const float y = layout.contentY + 44.0f - layout.scrollY + row * layout.rowPitch;
+    // AL2: in the stacked layout the control sits below its label band.
+    const float y = layout.contentY + 44.0f + layout.labelBandHeight -
+                    layout.scrollY + row * layout.rowPitch;
     return D2D1::RectF(layout.controlX, y,
                        layout.controlX + layout.controlWidth - kResetButtonWidth -
                            kResetButtonGap,
@@ -617,7 +686,9 @@ int fieldAtPoint(State& state, float x, float y, const Layout& layout) {
     int row = 0;
     for (int i = 0; i < kFieldCount; ++i) {
         if (kFields[i].tab != state.tab) continue;
-        const D2D1_RECT_F rect = rowRect(layout, row++);
+        D2D1_RECT_F rect = rowRect(layout, row++);
+        // AL2: the stacked label band belongs to its field for clicking.
+        if (layout.stacked) rect.top -= layout.labelBandHeight;
         if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return i;
     }
     return -1;
@@ -669,6 +740,13 @@ float measuredTextWidth(State& state, IDWriteTextFormat* format, std::wstring_vi
     DWRITE_TEXT_METRICS metrics{};
     if (FAILED(layout->GetMetrics(&metrics))) return 0.0f;
     return metrics.widthIncludingTrailingWhitespace;
+}
+
+// AL2: the Record button's width scales with the text (its label is
+// small-tier text), wider while recording ("Recording"). One helper so
+// the painted button and the click hit-test can never disagree.
+float hotkeyButtonWidthDip(float scale, bool recording) {
+    return std::max(76.0f, 62.0f * scale) * (recording ? 1.18f : 1.0f);
 }
 
 void draw(State& state) {
@@ -738,7 +816,8 @@ void draw(State& state) {
 
     drawText(state.target.Get(), state.labelFormat.Get(), kTabs[state.tab],
              D2D1::RectF(lay.contentX + 20.0f, lay.contentY + 2.0f,
-                         lay.contentX + lay.contentWidth - 16.0f, lay.contentY + 34.0f),
+                         lay.contentX + lay.contentWidth - 16.0f,
+                         lay.contentY + lay.titleBandHeight - 4.0f),
              textBrush.Get());
 
     // AJ2: every row and the releases block scroll inside this clip, so a
@@ -756,8 +835,15 @@ void draw(State& state) {
         // Post-clamp layout: rows and reset buttons agree with the clip and
         // the hit-test layout even in the frame after a clamping resize.
         const D2D1_RECT_F rect = rowRect(clipped, rowIndex);
-        const D2D1_RECT_F labelRect = D2D1::RectF(lay.labelX, rect.top,
-                                                  lay.controlX - 10.0f, rect.bottom);
+        // AL2: stacked rows draw the label on its own line above the
+        // control, full width; two-column rows keep the label column.
+        const D2D1_RECT_F labelRect =
+            clipped.stacked
+                ? D2D1::RectF(lay.labelX,
+                              rect.top - clipped.labelBandHeight, rect.right,
+                              rect.top - 2.0f * clipped.scale)
+                : D2D1::RectF(lay.labelX, rect.top, lay.controlX - 10.0f,
+                              rect.bottom);
         drawText(state.target.Get(), state.labelFormat.Get(), kFields[i].label, labelRect,
                  mutedBrush.Get());
         const bool focused = state.focus == i;
@@ -787,17 +873,21 @@ void draw(State& state) {
                                           borderBrush, 1.0f);
             // AJ12: every cycle field takes Left/Right, so every one shows
             // the same hint (only Monitor used to).
+            // AL2: the hint reservation scales with the text, so the
+            // value never truncates underneath it at large factors.
+            const float hintW = 34.0f * lay.scale;
             D2D1_RECT_F textRect = frame;
-            textRect.right -= 28.0f;
+            textRect.right -= hintW + 2.0f * lay.scale;
             drawText(state.target.Get(), state.valueFormat.Get(), state.values[i], textRect,
                      textBrush.Get());
             drawText(state.target.Get(), state.smallFormat.Get(), L"< >",
-                     D2D1::RectF(frame.right - 32.0f, frame.top, frame.right, frame.bottom),
+                     D2D1::RectF(frame.right - hintW, frame.top, frame.right, frame.bottom),
                      mutedBrush.Get());
             break;
         }
         case Kind::Hotkey: {
-            const float buttonWidth = 76.0f;
+            const float buttonWidth =
+                hotkeyButtonWidthDip(lay.scale, state.recording);
             const D2D1_RECT_F field = D2D1::RectF(frame.left, frame.top,
                                                   frame.right - buttonWidth - 8.0f, frame.bottom);
             state.target->FillRoundedRectangle(D2D1::RoundedRect(field, 5.0f, 5.0f),
@@ -911,21 +1001,25 @@ void draw(State& state) {
             ? state.hover
             : ((state.focus >= 0 && state.focus < kFieldCount) ? state.focus : -1);
     if (helpField >= 0 && !kFields[helpField].help.empty()) {
+        // AL2: the help band scales with the small-tier font.
         drawText(state.target.Get(), state.smallFormat.Get(), kFields[helpField].help,
-                 D2D1::RectF(lay.contentX, lay.footerY - 18.0f, lay.width - 24.0f,
-                             lay.footerY - 2.0f),
+                 D2D1::RectF(lay.contentX, lay.footerY - lay.helpBandHeight,
+                             lay.width - 24.0f,
+                             lay.footerY - 2.0f * lay.scale),
                  mutedBrush.Get());
     }
 
     const D2D1_RECT_F footerStatus = D2D1::RectF(
         lay.contentX, lay.footerY + 4.0f, lay.width - 196.0f, lay.height - 6.0f);
     if (state.error.empty()) {
+        // AL2: each footer line box scales with the small-tier font.
         drawText(state.target.Get(), state.smallFormat.Get(), state.statusCounts,
                  D2D1::RectF(footerStatus.left, footerStatus.top, footerStatus.right,
-                             footerStatus.top + 18.0f),
+                             footerStatus.top + 18.0f * lay.scale),
                  textBrush.Get());
         drawText(state.target.Get(), state.smallFormat.Get(), state.statusFiles,
-                 D2D1::RectF(footerStatus.left, footerStatus.top + 18.0f,
+                 D2D1::RectF(footerStatus.left,
+                             footerStatus.top + 18.0f * lay.scale,
                              footerStatus.right, footerStatus.bottom),
                  mutedBrush.Get());
     } else {
@@ -937,9 +1031,11 @@ void draw(State& state) {
                  state.failureBrush != nullptr ? state.failureBrush.Get() : accentBrush.Get());
     }
     const D2D1_RECT_F cancel = D2D1::RectF(lay.width - 176.0f, lay.footerY,
-                                           lay.width - 96.0f, lay.footerY + 32.0f);
+                                           lay.width - 96.0f,
+                                           lay.footerY + lay.buttonHeight);
     const D2D1_RECT_F ok = D2D1::RectF(lay.width - 88.0f, lay.footerY,
-                                       lay.width - 16.0f, lay.footerY + 32.0f);
+                                       lay.width - 16.0f,
+                                       lay.footerY + lay.buttonHeight);
     state.target->FillRoundedRectangle(D2D1::RoundedRect(cancel, 5.0f, 5.0f), surfaceBrush.Get());
     state.target->FillRoundedRectangle(D2D1::RoundedRect(ok, 5.0f, 5.0f), accentBrush.Get());
     drawText(state.target.Get(), state.valueFormat.Get(), L"Cancel", cancel, textBrush.Get());
@@ -1431,6 +1527,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float scale = dpi != 0 ? static_cast<float>(dpi) / 96.0f : 1.0f;
             // The floor must also fit the scaled label column, so it grows
             // with the Windows text-size factor like the layout does.
+            // AL2: the floor itself is unchanged by the responsive layout —
+            // at the floor the rows stack (label above control) instead of
+            // the window growing further.
             const float textScale = render::textScaleFactor();
             const float minWidthDip = std::max(560.0f, 342.0f + 176.0f * textScale);
             int minWidth = static_cast<int>(minWidthDip * scale);
@@ -1518,10 +1617,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         // high-contrast state on its own through the brush signature).
         const float scale = render::textScaleFactor();
         if (scale != state->textScale) {
-            state->textScale = scale;
+            // AL14/AJ4 caveat: assign the new scale only AFTER the formats
+            // built at it succeed — otherwise layout metrics would use the
+            // new scale against the old (smaller) live formats and clip.
             // createFormats is transactional: on failure the old formats
             // stay live, and the failure is surfaced instead of ignored.
+            const float previousScale = state->textScale;
+            state->textScale = scale;
             if (!createFormats(*state)) {
+                state->textScale = previousScale;
                 state->error = L"Could not apply the new text size; keeping the last one.";
             }
             clampScroll(*state, layout(*state));
@@ -1557,7 +1661,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             ShellExecuteW(nullptr, L"open", state->url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             return 0;
         }
-        if (y >= lay.footerY && y <= lay.footerY + 32.0f) {
+        if (y >= lay.footerY && y <= lay.footerY + lay.buttonHeight) {
             if (x >= lay.width - 88.0f && x <= lay.width - 16.0f) {
                 accept(*state);
                 return 0;
@@ -1590,7 +1694,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         const int field = fieldAtPoint(*state, x, y, lay);
         if (field >= 0) {
             if (state->focus == field && kFields[field].kind == Kind::Hotkey) {
-                const float buttonLeft = rowRect(lay, 0).right - 76.0f;
+                const float buttonLeft =
+                    rowRect(lay, 0).right -
+                    hotkeyButtonWidthDip(lay.scale, state->recording);
                 if (x >= buttonLeft) {
                     state->recording = !state->recording;
                     state->error.clear();
@@ -1861,7 +1967,11 @@ std::vector<SettingsItem> settingsItems(State& state) {
             item.field = i;
             item.defaultAction = L"Press";
             if (laid) {
-                item.rect = D2D1::RectF(rect.right - 76.0f, rect.top + 3.0f, rect.right,
+                item.rect = D2D1::RectF(
+                    rect.right -
+                        hotkeyButtonWidthDip(
+                            std::max(1.0f, state.textScale), state.recording),
+                    rect.top + 3.0f, rect.right,
                                         rect.bottom - 3.0f);
                 item.hasRect = true;
             }
@@ -1917,7 +2027,7 @@ std::vector<SettingsItem> settingsItems(State& state) {
         if (state.focus == kFocusOk) item.state |= STATE_SYSTEM_FOCUSED;
         if (laid) {
             item.rect = D2D1::RectF(lay.width - 88.0f, lay.footerY,
-                                    lay.width - 16.0f, lay.footerY + 32.0f);
+                                    lay.width - 16.0f, lay.footerY + lay.buttonHeight);
             item.hasRect = true;
         }
         add(std::move(item));
@@ -1933,7 +2043,7 @@ std::vector<SettingsItem> settingsItems(State& state) {
         if (state.focus == kFocusCancel) item.state |= STATE_SYSTEM_FOCUSED;
         if (laid) {
             item.rect = D2D1::RectF(lay.width - 176.0f, lay.footerY,
-                                    lay.width - 96.0f, lay.footerY + 32.0f);
+                                    lay.width - 96.0f, lay.footerY + lay.buttonHeight);
             item.hasRect = true;
         }
         add(std::move(item));
@@ -1963,6 +2073,8 @@ void performSettingsAction(State& state, const SettingsItem& item) {
     switch (item.action) {
     case SettingsAction::SelectTab:
         state.tab = item.tab;
+        // AL2/B: AT tab-select resets the scroll like mouse/keyboard do.
+        state.scrollY = 0.0f;
         setFocus(state, kFocusTabs);
         break;
     case SettingsAction::FocusField:

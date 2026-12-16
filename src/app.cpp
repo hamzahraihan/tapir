@@ -40,6 +40,24 @@ void app::refreshResults(AppState& app) {
         // re-rank must not let it leak into a later clipboard rank.
         app.captureFollowPending = false;
         app.captureFollowKey.clear();
+        // AL7: a background index rebuild publishing a fresh snapshot must
+        // not silently reset the selection when the query did not change.
+        // Capture the selected entry's stable target BEFORE the swap below
+        // (after it, result indices would address the NEW snapshot), plus
+        // the reading scroll offset (AA5a-style preservation).
+        const bool hadSelection = app.resultCount > 0 &&
+                                  app.selected < app.resultCount &&
+                                  app.selected < app.results.size();
+        std::wstring previousTarget;
+        if (hadSelection) {
+            if (const index::App* selected = appAtResult(app, app.selected)) {
+                previousTarget = selected->target;
+            }
+        }
+        const std::size_t previousScrollOffset = app.scrollOffset;
+        const bool followByTarget = hadSelection && !previousTarget.empty() &&
+                                    app.rankedAppsMode &&
+                                    app.rankedQuery == app.text.value();
         if (app.appIndex != nullptr) {
             auto fresh = app.appIndex->Current();
             if (fresh != nullptr && fresh != app.snapshot) app.snapshot = std::move(fresh);
@@ -65,7 +83,37 @@ void app::refreshResults(AppState& app) {
         app.resultCount = fuzzy::Rank(
             std::span<const fuzzy::Entry>(entries.data(), entries.size()),
             app.rankedFoldedQuery, app.results);
-        clampSelection(app);
+        if (followByTarget && app.resultCount > 0) {
+            // AL7: follow the same entry by its launch target to its new
+            // position (the selectionFollowingEntryKey key rule, Z6), and
+            // keep the reading viewport clamped to the new range — a
+            // rebuild with unchanged content is then invisible instead of
+            // a silent selection reset. Query edits keep the reset-to-top
+            // (best match) behavior above.
+            std::array<std::wstring_view, kMaxResults> resultTargets{};
+            const std::size_t rows =
+                std::min(app.resultCount, resultTargets.size());
+            for (std::size_t i = 0; i < rows; ++i) {
+                const std::size_t entryIndex = app.results[i].index;
+                resultTargets[i] =
+                    entryIndex < app.snapshot->apps.size()
+                        ? std::wstring_view(app.snapshot->apps[entryIndex].target)
+                        : std::wstring_view{};
+            }
+            app.selected = popup::selectionFollowingEntryKey(
+                std::span<const std::wstring_view>(resultTargets.data(), rows),
+                true, previousTarget);
+            const std::size_t visible = visibleCount(app);
+            const std::size_t maxOffset =
+                app.resultCount > visible ? app.resultCount - visible : 0;
+            app.scrollOffset =
+                previousScrollOffset < maxOffset ? previousScrollOffset : maxOffset;
+            if (app.selected >= app.resultCount) {
+                app.selected = app.resultCount - 1;
+            }
+        } else {
+            clampSelection(app);
+        }
         return;
     }
 

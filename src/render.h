@@ -280,6 +280,12 @@ public:
     // one line, -1 no bar frame drawn yet. The window feeds a verdict
     // that disagrees with the height verdict back into its height once.
     int drawnBarWrapped() const;
+    // AL11: whether the most recent bar draw dropped every secondary
+    // right cap to preserve the primary's keycap (AJ12 branch). The
+    // spoken hints consult it so they never promise a cap the latest
+    // measured draw did not paint, even at a static extreme width where
+    // no further frame is guaranteed.
+    bool secondaryRightDropped() const;
     // Y5: measured maximum details-pane scroll offset (DIP) from the most
     // recent draw (0 when the pane was hidden or its text fits). The
     // window clamps the stored wheel offset to it so wheel-up responds

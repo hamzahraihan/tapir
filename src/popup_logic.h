@@ -19,6 +19,9 @@ enum class MoreAction {
   Open, RunAsAdmin, OpenFileLocation, CopyPath,
   Paste, CopyOnly, TogglePin, DeleteItem,
   ClearAllUnpinned, ToggleDetails,
+  // AL8: opens the Settings window (the tray Settings command's surface,
+  // reachable from the popup keyboard-only via Ctrl+K).
+  Settings,
   // AB1: opens the help list (the menu surface itself, entries = chord
   // explanations); HelpText rows are those explanations (non-actionable:
   // Enter/click just closes the menu).
@@ -329,9 +332,18 @@ bool deleteCapDimmed(bool appsMode, bool menuOpen, bool emptyState,
 bool actingOnHoveredRow(int hoveredRow, std::size_t scrollOffset,
                         std::size_t selected, bool menuOpen,
                         std::size_t visibleRows) noexcept;
-// AF1: cap label with the explicit acting-on-hovered marker appended
-// (" Paste (hovered)"); unchanged when not acting on hovered or empty.
-// Flows builder -> painter -> spoken hints -> Z2 signature.
+// AL3 (user decision, superseding AH5's drawn-suffix removal): cap label
+// with the explicit acting-on-hovered marker appended (" Paste
+// (hovered)"); unchanged when not acting on hovered or empty. The suffix
+// is part of the DRAWN label (caps keep the AH2 split: caps target the
+// hovered entry, keys the selection), so it flows builder -> painter ->
+// spoken hints, and the Z2 signature covers it through the label text
+// itself (the acting-hovered flag stays signature input too).
+std::wstring hoveredCapLabel(std::wstring_view label, bool actingOnHovered);
+// AL3: whether a (possibly suffixed) Del cap label names the ENTRY action
+// (" Delete" / " Delete (hovered)") rather than forward text deletion
+// (" Delete text", with or without the suffix shape).
+bool deleteCapIsEntryLabel(std::wstring_view label) noexcept;
 // AF11(iii): a present-but-empty clipboard text would destroy the
 // field's selected text if replaced in — blocked as a no-op with a
 // plain notice instead (a collapsed caret replace("") is already a
@@ -644,6 +656,12 @@ std::size_t selectionFollowingEntryKey(
 // Y5: stored details-pane scroll offset clamped to the measured maximum
 // (and to 0 below), so wheel-up responds immediately after overscroll.
 float clampedDetailsScrollDip(float wantedDip, float maxDip) noexcept;
+// AL13: the DISPLAYED details scroll snapped down to a whole line (the
+// pane never rests mid-glyph), except flush at the maximum so the last
+// line can sit at the bottom edge. Degenerate line height/maximum
+// degrade to the plain clamp.
+float snappedDetailsScrollDip(float scrollDip, float lineHeightDip,
+                              float maxDip) noexcept;
 // AJ9: inverse of the details-pane thumb geometry for a drag - the scroll
 // offset (DIP) for a thumb top at `thumbTopDip` (track-relative), clamped to
 // [0, maxScrollDip]. 0 when the thumb fills the track or the inputs are
