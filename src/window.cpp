@@ -517,21 +517,24 @@ std::size_t sectionFirstRows(const SectionPlan& plan,
     return count;
 }
 
-int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) {
-    if (reserveMaximum) return 2;
+int sectionHeaderCountForRows(const AppState& app, std::size_t drawnRows) {
     // Scroll-aware reserve (W4+Z8.6): headers of sections intersecting
     // the drawn window count (including the first visible row's section
     // when scrolled mid-section), matching the renderer; the empty
     // state shows none.
-    if (app.resultCount == 0) return 0;
+    if (app.resultCount == 0 || drawnRows == 0) return 0;
     const SectionPlan plan = planSections(app);
     std::array<std::size_t, 2> firstRows{};
     const std::size_t count = sectionFirstRows(plan, firstRows);
-    const std::size_t drawn =
-        std::min(app::visibleRowCount(app), static_cast<std::size_t>(kMaxResults));
     return static_cast<int>(popup::visibleSectionHeaderCount(
         std::span<const std::size_t>(firstRows.data(), count),
-        app.scrollOffset, drawn));
+        app.scrollOffset,
+        std::min(drawnRows, static_cast<std::size_t>(kMaxResults))));
+}
+
+int sectionHeaderCount(const AppState& app, bool reserveMaximum = false) {
+    if (reserveMaximum) return 2;
+    return sectionHeaderCountForRows(app, app::visibleRowCount(app));
 }
 
 // True while the open menu acts on a selected row it can name. The menu is
@@ -748,8 +751,13 @@ int desiredHeightDip(const AppState& app) noexcept {
     const int rows = static_cast<int>(fittingRowCount(app));
     const int shown = rows > 0 ? rows : 1;
     // The empty state shows no section header (mirrors the sectionCount
-    // suppression in draw()).
-    const int headerCount = rows > 0 ? sectionHeaderCount(app) : 0;
+    // suppression in draw()). AP4: the header count comes from the SAME
+    // fitted row count the painter draws (view.rowCount = fittingRowCount),
+    // not the unshrunk visibleRowCount - a header boundary past the last
+    // painted row used to reserve height here and leave a blank strip
+    // below the command bar.
+    const int headerCount =
+        rows > 0 ? sectionHeaderCountForRows(app, static_cast<std::size_t>(rows)) : 0;
     return popup::clampToWorkAreaDip(
         static_cast<int>(searchHeight +
                          static_cast<float>(headerCount) * headerBand +
@@ -6786,10 +6794,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             // AH15: dragging the thumb maps its top back to a scroll offset.
             const float scale = static_cast<float>(app->dpi) / 96.0f;
             const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
-            const std::size_t next = popup::scrollOffsetForThumbTop(
+            const std::size_t next = popup::scrollOffsetForThumbLinear(
                 app->scrollDragTotalRows, app->scrollDragVisibleRows,
                 app->scrollDragStartThumbTopDip + (yDip - app->scrollDragStartYDip),
-                app->scrollDragTrackHeightDip);
+                app->scrollDragRowsPerDip, app->scrollDragRowBias);
             if (next != app->scrollOffset) {
                 app->scrollOffset = next;
                 notifyStructureChanged(*app);
@@ -6909,15 +6917,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     yDip >= thumb.topDip && yDip <= thumb.topDip + thumb.heightDip) {
                     app->scrollDragActive = true;
                     app->scrollDragStartYDip = yDip;
-                    // AH15: scrollOffsetForThumbTop is the inverse of
-                    // listScrollThumb, whose offsets are TRACK-relative -
-                    // while ScrollThumbInfo::topDip is absolute within the
-                    // popup (needed by the hit test above). Store the
-                    // track-relative top or the first move jumps by the
-                    // search row's height.
+                    // AH15: the drag inverse is track-relative - while
+                    // ScrollThumbInfo::topDip is absolute within the popup
+                    // (needed by the hit test above). Store the track-
+                    // relative top or the first move jumps by the search
+                    // row's height. AP6: the content mapping is affine, so
+                    // its coefficients carry the header bands too.
                     app->scrollDragStartThumbTopDip =
                         thumb.topDip - thumb.trackTopDip;
-                    app->scrollDragTrackHeightDip = thumb.trackHeightDip;
+                    app->scrollDragRowsPerDip = thumb.dragRowsPerDip;
+                    app->scrollDragRowBias = thumb.dragRowBias;
                     app->scrollDragTotalRows = thumb.totalRows;
                     app->scrollDragVisibleRows = thumb.visibleRows;
                     SetCapture(hwnd);

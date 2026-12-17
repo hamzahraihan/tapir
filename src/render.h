@@ -232,6 +232,10 @@ struct ScrollThumbInfo {
     float trackHeightDip = 0.0f;
     std::size_t totalRows = 0;
     std::size_t visibleRows = 0;
+    // AP6: affine coefficients of the content-aware list mapping (header
+    // bands counted as content, not rows) for the drag inverse.
+    float dragRowsPerDip = 0.0f;
+    float dragRowBias = 0.0f;
     // AJ9: for non-row scrollables (the details pane) the measured maximum
     // scroll in DIP; the drag maps the thumb top onto [0, maxScrollDip].
     float maxScrollDip = 0.0f;
@@ -255,7 +259,8 @@ public:
     // point, or -1. Rects are those of the most recent draw.
     int modePillAt(float xDip, float yDip) const;
     // AJ11: whether the point is on the clear-query button of the most
-    // recent search-row draw (false when it was not drawn).
+    // recent search-row draw (false when it was not drawn). AP11: the
+    // tested area is at least a 32 DIP square around the drawn box.
     bool clearButtonAt(float xDip, float yDip) const;
     // AE4: caret index (code units, surrogate-snapped) for a click in
     // the search/query text area of the most recent draw, or -1 when

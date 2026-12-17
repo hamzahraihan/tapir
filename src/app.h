@@ -149,7 +149,11 @@ struct AppState {
     bool scrollDragActive = false;
     float scrollDragStartYDip = 0.0f;
     float scrollDragStartThumbTopDip = 0.0f;
-    float scrollDragTrackHeightDip = 0.0f;
+    // AP6: affine content-mapping coefficients of the thumb the drag started
+    // on (header bands count as content, not rows), replacing the row-only
+    // track fraction the inverse used before.
+    float scrollDragRowsPerDip = 0.0f;
+    float scrollDragRowBias = 0.0f;
     std::size_t scrollDragTotalRows = 0;
     std::size_t scrollDragVisibleRows = 0;
     // AJ9: details-pane scrollbar thumb drag state (same capture pattern as

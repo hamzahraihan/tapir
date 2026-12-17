@@ -240,12 +240,14 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         // fill over the background (selected-row title/subtitle, search
         // selection highlight) and the 0.05 hover fill (hovered row) —
         // mirror those blends too (`selectionAlpha`/`hoverAlpha` in
-        // render.cpp). Per token across the builtin presets: the
-        // foreground returns verbatim for all ten (it already clears every
-        // span); muted is corrected in 4/10 presets and accent in 5/10 —
-        // each token only as far as clearing its spans demands, so a
-        // configured color that already reads is never touched. (Only
-        // catppuccin-dark and kanagawa-dark come back fully verbatim.)
+        // render.cpp); the selected query text draws over the stronger
+        // 0.35 wash (AP1, foreground-only, added below). Per token across
+        // the builtin presets: the foreground returns verbatim for all ten
+        // (it already clears every span); muted is corrected in 4/10
+        // presets and accent in 5/10 — each token only as far as clearing
+        // its spans demands, so a configured color that already reads is
+        // never touched. (Only catppuccin-dark and kanagawa-dark come back
+        // fully verbatim.)
         // Z3: below 1.0 effective opacity the tint composites over an
         // unknown backdrop; correct against worst-case grounds too (each
         // base surface blended over pure black / pure white at the
@@ -274,17 +276,23 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         appendExtremes(mutedSurfaces.data(), mutedCount, 5);
         // Foreground additionally draws as menu-row labels over the
         // selection fill composited on the menu card's surface
-        // (`blend(selection, surface, 0.10)` in render.cpp) — that span is
-        // foreground-only: muted never sits there, and accent there is a
-        // 3-DIP graphic bar, not text. All ten builtin preset foregrounds
-        // already clear it (worst 5.00:1) and stay verbatim.
-        std::array<Rgb, 18> foregroundSurfaces{palette.background, palette.surface,
+        // (`blend(selection, surface, 0.10)` in render.cpp) and as the
+        // selected query text over the 0.35-alpha text-selection wash
+        // (`textSelection`, AP1) on the background. The wash span is
+        // foreground-only: muted never sits there (the placeholder and pill
+        // labels are muted but are never selected), and the wash is never
+        // drawn over `surface`, so modeling that ground would correct the
+        // default foreground for a blend it never touches. All ten builtin
+        // preset foregrounds already clear the menu ground (worst 5.00:1)
+        // and the wash (worst 5.02:1) and stay verbatim.
+        std::array<Rgb, 21> foregroundSurfaces{palette.background, palette.surface,
                                                blend(palette.surface, palette.background, 0.55),
                                                blend(palette.selection, palette.background, 0.10),
                                                blend(palette.selection, palette.background, 0.05),
-                                               blend(palette.selection, palette.surface, 0.10)};
-        std::size_t foregroundCount = 6;
-        appendExtremes(foregroundSurfaces.data(), foregroundCount, 6);
+                                               blend(palette.selection, palette.surface, 0.10),
+                                               blend(palette.selection, palette.background, 0.35)};
+        std::size_t foregroundCount = 7;
+        appendExtremes(foregroundSurfaces.data(), foregroundCount, 7);
         // Foreground is corrected first: muted and accent then walk toward
         // a foreground that itself reads everywhere they render, and
         // selection/status text (both the foreground token) inherit the

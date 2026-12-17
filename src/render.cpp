@@ -108,9 +108,16 @@ struct Painter::Impl {
     PaletteColors colors;
     bool highContrast = false;
     ComPtr<IDWriteFactory> write;
-    // AO5: one ellipsis trimming sign for every trimmed layout, so a
-    // truncated title/status/details line shows `…` instead of a bare cut.
-    ComPtr<IDWriteInlineObject> trimmingSign;
+    // AO5/AP5: one ellipsis trimming sign PER text format, so a truncated
+    // 11pt label or 12pt status line ellipsizes at its own size instead of
+    // at the 19pt search size the single shared sign was created from.
+    // Filled lazily; cleared whenever createFormats rebuilds the formats.
+    struct TrimSign {
+        IDWriteTextFormat* format = nullptr;
+        ComPtr<IDWriteInlineObject> sign;
+    };
+    std::array<TrimSign, 24> trimSigns{};
+    std::size_t trimSignCount = 0;
     ComPtr<ID2D1SolidColorBrush> background;
     ComPtr<ID2D1SolidColorBrush> backgroundTint;
     ComPtr<ID2D1SolidColorBrush> foreground;
@@ -188,6 +195,9 @@ struct Painter::Impl {
     std::size_t caretFirstVisible = 0;
     float caretTextXDip = 0.0f;
     float caretTextWDip = 0.0f;
+    // AP13: width of the leading ellipsis drawn when the query scrolled
+    // horizontally; the click mapping starts after it.
+    float caretLeadDip = 0.0f;
     float caretSearchHeightDip = 0.0f;
     bool caretGeomValid = false;
     // AI9: the painted caret box (DIP) from the most recent search-row
@@ -215,6 +225,12 @@ struct Painter::Impl {
     bool secondaryRightDropped = false;
     // AH15: the list scroll thumb geometry of the most recent draw.
     ScrollThumbInfo scrollThumb;
+    // AP12: the sliding selection pill of the most recent draw, in list
+    // coordinates (DIP): recorded per selected row, painted after all rows
+    // so the slide across the row gap is never clipped to nothing.
+    bool slidePillValid = false;
+    float slidePillTopDip = 0.0f;
+    float slidePillBottomDip = 0.0f;
     // AJ9: the details-pane scroll thumb geometry of the most recent draw.
     ScrollThumbInfo detailsThumb;
     struct CapHit {
@@ -267,6 +283,23 @@ IDWriteTextFormat* formatFor(Impl& p, tapir::util::TextFormatId id) noexcept {
     return nullptr;
 }
 
+// AP5: the ellipsis trimming sign for `format`, created once per format -
+// the sign's glyph is sized by the format it is made from, so a 19pt sign
+// under an 11pt label was oversized.
+IDWriteInlineObject* trimmingSignFor(Impl& p, IDWriteTextFormat* format) noexcept {
+    if (format == nullptr) return nullptr;
+    for (std::size_t i = 0; i < p.trimSignCount; ++i) {
+        if (p.trimSigns[i].format == format) return p.trimSigns[i].sign.Get();
+    }
+    if (p.trimSignCount >= p.trimSigns.size()) return nullptr;
+    ComPtr<IDWriteInlineObject> sign;
+    if (FAILED(p.write->CreateEllipsisTrimmingSign(format, &sign))) return nullptr;
+    Impl::TrimSign& slot = p.trimSigns[p.trimSignCount++];
+    slot.format = format;
+    slot.sign = std::move(sign);
+    return slot.sign.Get();
+}
+
 const CachedLayout* layoutFor(Impl& p, tapir::util::TextFormatId id,
                               std::wstring_view text, float maxWidth, float height,
                               bool trim, bool cacheable = true) {
@@ -289,7 +322,7 @@ const CachedLayout* layoutFor(Impl& p, tapir::util::TextFormatId id,
     if (trim) {
         DWRITE_TRIMMING trimming{};
         trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
-        if (FAILED(layout->SetTrimming(&trimming, p.trimmingSign.Get()))) return nullptr;
+        if (FAILED(layout->SetTrimming(&trimming, trimmingSignFor(p, format)))) return nullptr;
     }
     if (FAILED(layout->SetMaxWidth(maxWidth))) return nullptr;
 
@@ -326,7 +359,7 @@ const CachedLayout* customLayout(Impl& p, IDWriteTextFormat* format,
         trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
         trimming.delimiter = delimiter;
         trimming.delimiterCount = 1;
-        if (FAILED(layout->SetTrimming(&trimming, p.trimmingSign.Get()))) return nullptr;
+        if (FAILED(layout->SetTrimming(&trimming, trimmingSignFor(p, format)))) return nullptr;
     }
     if (FAILED(layout->SetMaxWidth(maxWidth))) return nullptr;
 
@@ -455,9 +488,11 @@ bool createFormats(Impl& p) {
     configureFormat(p.statusNoticeFormat.Get());
     configureWrappedFormat(p.detailsFormat.Get());
     configureWrappedFormat(p.detailsMonoFormat.Get());
-    // AO5: one ellipsis sign shared by every trimmed layout (null on
-    // failure keeps the old bare-cut behavior).
-    p.write->CreateEllipsisTrimmingSign(p.textFormat.Get(), &p.trimmingSign);
+    // AP5: the formats above are new objects - drop the trimming signs
+    // cached for the previous ones (each is recreated on first use, at its
+    // own format's size).
+    p.trimSigns = {};
+    p.trimSignCount = 0;
     return true;
 }
 
@@ -497,6 +532,17 @@ float textWidthCustom(Impl& p, IDWriteTextFormat* format, std::wstring_view text
 
 void fillRounded(Impl& p, const D2D1_RECT_F& rect, float radius, ID2D1Brush* brush) {
     p.target->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush);
+}
+
+// AP8: the one selection-accent pill shape - 4 DIP wide, full band height,
+// 2 DIP radius - shared by the result list's key pill and the More menu's
+// action bar (the menu's old 3 DIP bar with 6/8 DIP insets was a different
+// shape from the list's). The help list's position tick reuses it muted.
+void fillAccentPill(Impl& p, float left, float top, float bottom, float scale,
+                    ID2D1Brush* brush) {
+    if (bottom <= top) return;
+    fillRounded(p, D2D1::RectF(left, top, left + 4.0f * scale, bottom), 2.0f * scale,
+                brush);
 }
 
 float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
@@ -572,7 +618,11 @@ void drawPinGlyph(Impl& p, float x, float y, float width, float height,
 void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const float width = view.widthDip * scale;
     const float height = view.heightDip * scale;
-    const float glyphX = 16.0f * scale;
+    // AP10: the 16 DIP glyph inset scales with the text factor like the glyph
+    // box and the text column (16 + 20 + 16 = the 52 DIP column base), so at
+    // 2.0x the glyph sits 32 DIP in with a 16 DIP gap to the text, not a
+    // fixed 16 DIP inset with a 48 DIP gap.
+    const float glyphX = 16.0f * p.textScale * scale;
     // Glyph box scales with the text tier (W10); the text column below is
     // 16 + box + 16 DIP, so a 40 DIP box at factor 2.0 (ends at 56 DIP)
     // never crowds the text.
@@ -668,7 +718,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     };
     recomputeSearchSlots();
     const auto starved = [&]() {
-        return textW < kMinSearchTextDip * scale;
+        // AP9: the 48 DIP floor is text, so it scales with the text factor
+        // like every other search-row measure - at 2.0x the query keeps
+        // room for ~4 characters before the inactive pill yields.
+        return textW < kMinSearchTextDip * p.textScale * scale;
     };
     if (starved()) { showTabChip = false; recomputeSearchSlots(); }
     if (starved()) { showClear = false; recomputeSearchSlots(); }
@@ -765,19 +818,55 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         firstVisible = popup::snapToCodePointBoundary(shownText, lo);
     }
     const std::wstring_view visibleText = shownText.substr(firstVisible);
+    // AP13: once the caret window scrolls the query, mark the hidden prefix
+    // with a leading ellipsis at the text box's left edge (the right edge
+    // trims through the layout) so the line does not read as starting
+    // mid-word. It takes its measured width from the text box, and relX /
+    // the click-to-caret mapping start after it.
+    const float leadEllipsisW =
+        firstVisible > 0
+            ? measurePrefix(p, tapir::util::TextFormatId::text, L"\u2026", textW,
+                            height, 1)
+            : 0.0f;
+    const float leadW = leadEllipsisW < textW ? leadEllipsisW : 0.0f;
+    const float baseX = textX + leadW;
     const auto relX = [&](std::size_t idx) {
         idx = popup::snapToCodePointBoundary(shownText, idx);
-        if (idx <= firstVisible) return textX;
+        if (idx <= firstVisible) return baseX;
         // Fast path (text fits): the cached prefix measure, as before.
         if (firstVisible == 0) {
             return textX + measurePrefix(p, tapir::util::TextFormatId::text, shownText,
                                          textW, height, idx);
         }
-        return textX + std::min(
+        return baseX + std::min(
                            searchWidthOf(shownText.substr(firstVisible,
                                                           idx - firstVisible)),
-                           textW);
+                           textW - leadW);
     };
+
+    // AP2: the caret, the selection wash and the IME underline span the text
+    // LINE, not the whole row - the row height scales with the text factor
+    // while the line box stays centered inside it (paragraph alignment
+    // CENTER). Read the line metrics from the layout that is drawn anyway;
+    // the pre-AP2 fixed insets are the fallback when no metrics arrive.
+    float lineHeight = std::max(0.0f, height - 24.0f * scale);
+    {
+        const CachedLayout* lineProbe =
+            shownText.empty()
+                ? layoutFor(p, tapir::util::TextFormatId::placeholder,
+                            view.placeholder, textW, height, true)
+                : layoutFor(p, tapir::util::TextFormatId::text, visibleText, textW,
+                            height, true);
+        DWRITE_LINE_METRICS lineMetrics{};
+        UINT32 lineCount = 0;
+        if (lineProbe != nullptr && lineProbe->layout != nullptr &&
+            SUCCEEDED(lineProbe->layout->GetLineMetrics(&lineMetrics, 1, &lineCount)) &&
+            lineCount > 0 && lineMetrics.height > 0.0f) {
+            lineHeight = std::min(lineMetrics.height, height);
+        }
+    }
+    const float lineTop = (height - lineHeight) * 0.5f;
+    const float lineBottom = lineTop + lineHeight;
 
     // AE4: remember the painted text geometry so a click in the query
     // field can be mapped back to a caret index with the same metrics.
@@ -787,6 +876,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         p.caretFirstVisible = firstVisible;
         p.caretTextXDip = textX / scale;
         p.caretTextWDip = textW / scale;
+        p.caretLeadDip = leadW / scale;
         p.caretSearchHeightDip = height / scale;
         p.caretGeomValid = true;
     }
@@ -794,14 +884,19 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // caret; remember its DIP box for positionImeWindows.
     const float caretXPaint = relX(caretAt);
     p.caretPointXDip = caretXPaint / scale;
-    p.caretPointTopDip = 12.0f;
-    p.caretPointBottomDip = (height - 12.0f * scale) / scale;
+    p.caretPointTopDip = lineTop / scale;
+    p.caretPointBottomDip = lineBottom / scale;
     p.caretPointValid = true;
 
     if (shownText.empty()) {
         drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(), view.placeholder,
                      textX, 0.0f, textW, height);
     } else {
+        // AP13: the leading ellipsis marking a scrolled-off prefix.
+        if (leadW > 0.0f) {
+            drawSegment(p, tapir::util::TextFormatId::text, p.muted.Get(), L"\u2026",
+                         textX, 0.0f, leadW + scale, height);
+        }
         const std::size_t n = textN;
         std::size_t first = view.selection.first < n ? view.selection.first : n;
         std::size_t last = view.selection.second < n ? view.selection.second : n;
@@ -817,11 +912,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             const float x2 = relX(last);
             if (first > firstVisible) {
                 drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
-                             visibleText.substr(0, first - firstVisible), textX, 0.0f,
-                             std::max(0.0f, x1 - textX), height);
+                             visibleText.substr(0, first - firstVisible), baseX, 0.0f,
+                             std::max(0.0f, x1 - baseX), height);
             }
-            p.target->FillRectangle(D2D1::RectF(x1, 12.0f * scale, x2,
-                                                 height - 12.0f * scale),
+            p.target->FillRectangle(D2D1::RectF(x1, lineTop, x2, lineBottom),
                                      p.selection.Get());
             const std::size_t selStart = std::max(first, firstVisible);
             if (last > selStart) {
@@ -844,13 +938,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                 const float x2 = relX(last);
                 // AO10: the dedicated text-selection wash (0.35), not the
                 // 0.10 row-fill brush, so the selected query reads as
-                // selected before a replace/delete.
-                p.target->FillRectangle(D2D1::RectF(x1, 12.0f * scale, x2,
-                                                     height - 12.0f * scale),
+                // selected before a replace/delete. AP2: the wash spans the
+                // text line, not the row's fixed insets.
+                p.target->FillRectangle(D2D1::RectF(x1, lineTop, x2, lineBottom),
                                          p.textSelection.Get());
             }
             drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), visibleText,
-                         textX, 0.0f, textW, height);
+                         baseX, 0.0f, textW - leadW, height);
         }
         if (composing && compositionEnd > compositionStart) {
             // AI9: underline the composition run (the drawn text shows it
@@ -859,7 +953,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             const float x2 = relX(compositionEnd);
             if (x2 > x1) {
                 p.target->FillRectangle(
-                    D2D1::RectF(x1, height - 10.0f * scale, x2, height - 8.0f * scale),
+                    D2D1::RectF(x1, lineBottom - 2.0f * scale, x2, lineBottom),
                     p.accent.Get());
             }
         }
@@ -874,8 +968,8 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
 
     if (view.focused) {
         const float caretX = relX(caretAt);
-        p.target->FillRectangle(D2D1::RectF(caretX, 12.0f * scale,
-                                             caretX + scale, height - 12.0f * scale),
+        p.target->FillRectangle(D2D1::RectF(caretX, lineTop,
+                                             caretX + scale, lineBottom),
                                  p.accent.Get());
     }
 
@@ -1114,25 +1208,14 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
                                           width - 8.0f * scale, y + height - 2.0f * scale);
     if (row.selected) {
         fillRounded(p, area, 8.0f * scale, p.selection.Get());
-        const float slide = row.pillOffsetDip * scale;
-        ID2D1Brush* pillBrush = highContrast ? p.selectionForeground.Get() : p.accent.Get();
-        // Clip the sliding pill to this row's band so it never paints into
-        // the adjacent row while animating.
-        const float pillTop =
-            std::max(y + slide, area.top);
-        const float pillBottom =
-            std::min(y + height + slide, area.bottom);
-        if (pillBottom > pillTop) {
-            // AI1/AJ1: the selection owns the KEYS — full-height left
-            // pill over the selection fill. The hover pill is its exact
-            // mirror (same 4 DIP width and height, right edge; AL3: the
-            // old "wider than the hover pill" claim predated AJ1 and was
-            // false), so the pair reads as one cue with two ends; AL3's
-            // drawn `(hovered)` suffix on the caps is the textual proof
-            // the chrome alone could not give.
-            fillRounded(p, D2D1::RectF(14.0f * scale, pillTop, 18.0f * scale, pillBottom),
-                        2.0f * scale, pillBrush);
-        }
+        // AP12: the pill slides between rows (pillOffsetDip) while the fill
+        // stays snapped. Record it in list coordinates; draw() paints it
+        // after the rows, unclipped across the gap. Clamping it to this
+        // row's band (the old code) collapsed it to nothing at progress 0
+        // and grew it in from the edge, so the slide was never visible.
+        p.slidePillValid = true;
+        p.slidePillTopDip = area.top / scale + row.pillOffsetDip;
+        p.slidePillBottomDip = area.bottom / scale + row.pillOffsetDip;
     } else if (row.hovered) {
         // AI1: the hover marks the CAPS target while it differs from the
         // selection. It stays deliberately quieter than the selection:
@@ -1146,16 +1229,11 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         // pill - same 4 DIP width, full row height, 2 DIP radius - so the
         // pair reads as one cue with two ends. Only the fill/outline stay
         // calmer, which is what distinguishes inspect from selected.
-        const float hoverPillTop = area.top;
-        const float hoverPillBottom = area.bottom;
-        if (hoverPillBottom > hoverPillTop) {
-            // AO6: the HC hover ground is `surface`, not the highlight ground
-            // selectionForeground was derived for - the accent is corrected
-            // against both window and surface, so it stays legible there.
-            fillRounded(p, D2D1::RectF(width - 18.0f * scale, hoverPillTop,
-                                      width - 14.0f * scale, hoverPillBottom),
-                        2.0f * scale, p.accent.Get());
-        }
+        // AO6: the HC hover ground is `surface`, not the highlight ground
+        // selectionForeground was derived for - the accent is corrected
+        // against both window and surface, so it stays legible there.
+        fillAccentPill(p, width - 18.0f * scale, area.top, area.bottom, scale,
+                       p.accent.Get());
     }
 
     // Icon tile scales with the text tier (32 DIP at factor 1.0, centered
@@ -1336,7 +1414,11 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                                     p.border.Get(), scale);
 
     if (!menu.itemLabel.empty()) {
-        drawSegmentCustom(p, p.sectionFormat.Get(), p.muted.Get(), menu.itemLabel,
+        // AP14: the naming band is the surface's TITLE, not another group
+        // caption - it draws in the mode-pill tier (12pt semibold) at full
+        // foreground, so it never reads as a sibling of the Keyboard/Mouse
+        // captions below (which keep the muted section style).
+        drawSegmentCustom(p, p.modeFormat.Get(), p.foreground.Get(), menu.itemLabel,
                            x + 20.0f * scale, y + rowPad * scale,
                            menuWidth - 32.0f * scale, headerHeight - rowPad * scale);
     }
@@ -1366,21 +1448,19 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
             // Keyboard position in help reads from the label weight
             // below (foreground vs muted), not from action chrome.
             fillRounded(p, row, 5.0f * scale, p.selection.Get());
-            p.target->FillRectangle(
-                D2D1::RectF(x + 8.0f * scale, rowY + 6.0f * scale,
-                            x + 11.0f * scale, rowY + rowHeight - 8.0f * scale),
-                p.highContrast ? p.selectionForeground.Get() : p.accent.Get());
+            fillAccentPill(p, x + 8.0f * scale, row.top, row.bottom, scale,
+                           p.highContrast ? p.selectionForeground.Get()
+                                          : p.accent.Get());
         } else if (selected && menu.help) {
             // AM10: the keyboard position in help read from label weight
             // alone (foreground vs muted) - too faint a cue. A subdued
             // muted tick at the bar position (no fill, no accent) marks
             // the row without the actionable chrome AF8 removed: help
             // rows stay non-actionable (Enter/Esc closes, said in the
-            // band), the tick only says "you are here".
-            p.target->FillRectangle(
-                D2D1::RectF(x + 8.0f * scale, rowY + 6.0f * scale,
-                            x + 11.0f * scale, rowY + rowHeight - 8.0f * scale),
-                p.muted.Get());
+            // band), the tick only says "you are here". AP8: the tick is
+            // the same 4 DIP full-height pill, only muted.
+            fillAccentPill(p, x + 8.0f * scale, row.top, row.bottom, scale,
+                           p.muted.Get());
         }
         const std::wstring_view label =
             empty ? L"No actions" : menu.rows[firstRow + i].label;
@@ -2102,19 +2182,32 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 const bool failure = shown.front() == L'\u2715';
                 ID2D1Brush* statusBrush =
                     failure ? p.failureText.Get() : p.statusText.Get();
-                drawSegmentCustom(p, statusFormat, statusBrush, shown,
-                                  barMargin, statusY, available, singleH);
-                // AI8: the hue distance between failure and notice text is
-                // nominal at the opacity floor, so the failure also carries
-                // a non-hue shape cue - a short underline under the sentence.
-                if (failure) {
-                    const float underlineW = textWidthCustom(
-                        p, statusFormat, shown, 10000.0f * scale, singleH);
-                    p.target->FillRectangle(
-                        D2D1::RectF(barMargin, statusY + singleH - 2.0f * scale,
-                                    barMargin + std::min(underlineW, available),
-                                    statusY + singleH),
-                        statusBrush);
+                const CachedLayout* laid = customLayout(p, statusFormat, shown,
+                                                        available, singleH, true);
+                if (laid != nullptr && laid->layout != nullptr) {
+                    p.target->DrawTextLayout(D2D1::Point2F(barMargin, statusY),
+                                              laid->layout.Get(), statusBrush,
+                                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    // AI8/AP3: the hue distance between failure and notice
+                    // text is nominal at the opacity floor, so the failure
+                    // also carries a non-hue shape cue - a short underline
+                    // under the GLYPHS. The band is CENTER-aligned, so the
+                    // old band-bottom line sat ~10 DIP below the sentence;
+                    // center the measured text and hang the line below it.
+                    if (failure) {
+                        DWRITE_TEXT_METRICS statusMetrics{};
+                        const float textHeight =
+                            SUCCEEDED(laid->layout->GetMetrics(&statusMetrics))
+                                ? std::min(statusMetrics.height, singleH)
+                                : singleH;
+                        const float underlineY =
+                            statusY + (singleH + textHeight) * 0.5f + 1.0f * scale;
+                        p.target->FillRectangle(
+                            D2D1::RectF(barMargin, underlineY,
+                                        barMargin + std::min(laid->width, available),
+                                        underlineY + 2.0f * scale),
+                            statusBrush);
+                    }
                 }
             }
         }
@@ -2192,7 +2285,10 @@ int Painter::caretIndexAt(float xDip, float yDip) const {
     const std::wstring_view text(p.caretText);
     const std::size_t lo = p.caretFirstVisible;
     if (text.empty()) return 0;
-    const float relDip = xDip - p.caretTextXDip;
+    // AP13: the painted text starts after the leading ellipsis, so the click
+    // offset is measured from there; a click on the ellipsis itself maps to
+    // the first visible index.
+    const float relDip = xDip - p.caretTextXDip - p.caretLeadDip;
     if (relDip <= 0.0f) return static_cast<int>(lo);
     // Binary search: largest index whose painted prefix (from the
     // caret window start) fits within the click offset — the inverse
@@ -2233,10 +2329,14 @@ int Painter::modePillAt(float xDip, float yDip) const {
 
 bool Painter::clearButtonAt(float xDip, float yDip) const {
     if (!impl_ || !impl_->clearShown) return false;
-    return xDip >= impl_->clearLeftDip &&
-           xDip <= impl_->clearLeftDip + impl_->clearWidthDip &&
-           yDip >= impl_->clearTopDip &&
-           yDip <= impl_->clearTopDip + impl_->clearHeightDip;
+    // AP11: the drawn box stays keycap-sized, but the tested target is at
+    // least a 32 DIP square around it (the search row is tall enough that
+    // the square never leaves its band).
+    const popup::HitRect hit = popup::expandedHitRect(
+        impl_->clearLeftDip, impl_->clearTopDip, impl_->clearWidthDip,
+        impl_->clearHeightDip, 32.0f);
+    return xDip >= hit.left && xDip <= hit.left + hit.width &&
+           yDip >= hit.top && yDip <= hit.top + hit.height;
 }
 
 int Painter::capAt(float xDip, float yDip) const {
@@ -2321,6 +2421,7 @@ void Painter::draw(const PaletteView& view) {
     p.secondaryRightDropped = false;
     p.scrollThumb = ScrollThumbInfo{};
     p.detailsThumb = ScrollThumbInfo{};
+    p.slidePillValid = false;
     // If the text-size factor moved without an applySettings recreation
     // (e.g. a settings broadcast that skipped it), recreate formats and
     // drop cached layouts here so no frame mixes old/new text metrics.
@@ -2364,13 +2465,13 @@ void Painter::draw(const PaletteView& view) {
             ? std::min<std::size_t>(view.sectionCount, 2)
             : 0;
     std::size_t headerCount = 0;
+    std::array<std::size_t, 2> sectionFirstRows{};
     if (sectionLimit > 0) {
-        std::array<std::size_t, 2> firstRows{};
         for (std::size_t i = 0; i < sectionLimit; ++i) {
-            firstRows[i] = view.sections[i].firstRow;
+            sectionFirstRows[i] = view.sections[i].firstRow;
         }
         headerCount = popup::visibleSectionHeaderCount(
-            std::span<const std::size_t>(firstRows.data(), sectionLimit),
+            std::span<const std::size_t>(sectionFirstRows.data(), sectionLimit),
             view.firstVisibleRow, view.rowCount);
     }
 
@@ -2403,6 +2504,14 @@ void Painter::draw(const PaletteView& view) {
     }
 
     drawSearchRow(p, view.search, scale);
+    if (listVisible) {
+        // AP7: the spec's rule between the search row and the results
+        // (docs/ui-spec.md 4.1 diagram) - one separator-weight line at the
+        // list's top edge, the same token the details pane's dividers use.
+        p.target->FillRectangle(
+            D2D1::RectF(0.0f, searchHeight, listWidth, searchHeight + scale),
+            p.separator.Get());
+    }
     if (listVisible) {
         float y = searchHeight;
         const auto drawHeader = [&](std::wstring_view text) {
@@ -2505,6 +2614,24 @@ void Painter::draw(const PaletteView& view) {
                 y += rowHeight;
             }
 
+            // AP12: the sliding selection pill paints over the rows (and
+            // header bands) but inside the list band, so the 100 ms slide
+            // reads across the gap between rows instead of being clipped
+            // to nothing at progress 0. AI1/AJ1: the selection owns the
+            // KEYS - full-height left pill over the selection fill; the
+            // hover pill is its exact mirror (same 4 DIP width and height,
+            // right edge), so the pair reads as one cue with two ends.
+            if (p.slidePillValid) {
+                p.target->PushAxisAlignedClip(
+                    D2D1::RectF(0.0f, searchHeight, listWidth, y),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                fillAccentPill(p, 14.0f * scale, p.slidePillTopDip * scale,
+                               p.slidePillBottomDip * scale, scale,
+                               view.highContrast ? p.selectionForeground.Get()
+                                                 : p.accent.Get());
+                p.target->PopAxisAlignedClip();
+            }
+
             // Offscreen-selection cue: when wheel scrolling has taken the
             // selected row out of the window, a short chevron in the right
             // gutter of the nearest edge row points toward it (apex up when
@@ -2545,8 +2672,28 @@ void Painter::draw(const PaletteView& view) {
             // margin (timestamps end 16 DIP from the edge); never a hit
             // target here — the window widens its drag band.
             const float trackHeightDip = (y - searchHeight) / scale;
-            const popup::ScrollThumbGeometry thumb = popup::listScrollThumb(
-                view.totalRowCount, view.rowCount, view.firstVisibleRow, trackHeightDip);
+            // AP6: the track spans header bands as well as rows, so map the
+            // thumb through the CONTENT (rows + headers) - a row-only
+            // fraction made the thumb too long and drifted it once a header
+            // showed. The affine coefficients ride along for the drag
+            // inverse.
+            popup::ThumbContentLayout thumbContent;
+            thumbContent.rowHeightDip = rowHeight / scale;
+            thumbContent.headerHeightDip = headerHeight / scale;
+            thumbContent.headersTotal = sectionLimit;
+            // Headers strictly above the window's first row: a header at the
+            // window top (section starts at firstVisibleRow) belongs to the
+            // visible band, not to the content above it, so the thumb is
+            // flush with the track top at scroll 0. A pinned header
+            // (scrolled mid-section) is counted here and also as visible,
+            // which the track-end clamp absorbs.
+            for (std::size_t i = 0; i < sectionLimit; ++i) {
+                if (sectionFirstRows[i] < view.firstVisibleRow) ++thumbContent.headersBefore;
+            }
+            thumbContent.headersVisible = headerCount;
+            const popup::ScrollThumbGeometry thumb = popup::listScrollThumbInContent(
+                view.totalRowCount, view.rowCount, view.firstVisibleRow, trackHeightDip,
+                thumbContent);
             if (thumb.show) {
                 const float trackX = listWidth - 8.0f * scale;
                 fillRounded(p, D2D1::RectF(trackX, searchHeight,
@@ -2561,6 +2708,10 @@ void Painter::draw(const PaletteView& view) {
                 p.scrollThumb.shown = true;
                 p.scrollThumb.leftDip = trackX / scale;
                 p.scrollThumb.topDip = thumbTop / scale;
+                // AP6: the drag inverse consumes the content mapping's
+                // coefficients, not the row-only fraction.
+                p.scrollThumb.dragRowsPerDip = thumb.rowsPerDip;
+                p.scrollThumb.dragRowBias = thumb.rowBiasDip;
                 // AJ12/AO14: record the width actually drawn, so the
                 // documented 16 DIP drag band (4 + 6 + 6) is the real one
                 // and matches the details pane's.

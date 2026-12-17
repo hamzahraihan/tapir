@@ -1055,25 +1055,88 @@ int modePillAt(float xDip, float yDip, float pillTopDip, float pillHeightDip,
   return -1;
 }
 
+HitRect expandedHitRect(float left, float top, float width, float height,
+                        float minTargetDip) noexcept {
+  if (width < minTargetDip) {
+    left -= (minTargetDip - width) * 0.5f;
+    width = minTargetDip;
+  }
+  if (height < minTargetDip) {
+    top -= (minTargetDip - height) * 0.5f;
+    height = minTargetDip;
+  }
+  return HitRect{left, top, width, height};
+}
+
+namespace {
+// AP6: shared geometry of the content-aware thumb (rows plus header bands).
+struct ThumbContentMetrics {
+    bool valid = false;
+    float maxTopDip = 0.0f;
+    float heightDip = 0.0f;
+    float travelDip = 0.0f;
+};
+
+ThumbContentMetrics thumbContentMetrics(std::size_t totalRows,
+                                        std::size_t visibleRows,
+                                        float trackHeightDip,
+                                        const ThumbContentLayout& content) noexcept {
+    constexpr float kMinThumbHeightDip = 8.0f;
+    ThumbContentMetrics out;
+    if (totalRows == 0 || visibleRows == 0 || visibleRows >= totalRows ||
+        trackHeightDip <= 0.0f || content.rowHeightDip <= 0.0f) {
+        return out;
+    }
+    const float totalDip =
+        static_cast<float>(totalRows) * content.rowHeightDip +
+        static_cast<float>(content.headersTotal) * content.headerHeightDip;
+    const float visibleDip =
+        static_cast<float>(visibleRows) * content.rowHeightDip +
+        static_cast<float>(content.headersVisible) * content.headerHeightDip;
+    if (totalDip <= 0.0f || visibleDip <= 0.0f) return out;
+    float height = trackHeightDip * (visibleDip / totalDip);
+    if (height < kMinThumbHeightDip) height = kMinThumbHeightDip;
+    if (height > trackHeightDip) height = trackHeightDip;
+    out.valid = true;
+    out.maxTopDip = totalDip - visibleDip;
+    out.heightDip = height;
+    out.travelDip = trackHeightDip - height;
+    return out;
+}
+} // namespace
+
 ScrollThumbGeometry listScrollThumb(std::size_t totalRows, std::size_t visibleRows,
                                     std::size_t scrollOffset,
                                     float trackHeightDip) noexcept {
-  constexpr float kMinThumbHeightDip = 8.0f;
-  if (totalRows == 0 || visibleRows == 0 || visibleRows >= totalRows ||
-      trackHeightDip <= 0.0f) {
-    return {};
-  }
-  const float total = static_cast<float>(totalRows);
-  const float visible = static_cast<float>(visibleRows);
-  float height = trackHeightDip * (visible / total);
-  if (height < kMinThumbHeightDip) height = kMinThumbHeightDip;
-  if (height > trackHeightDip) height = trackHeightDip;
-  const std::size_t maxOffset = totalRows - visibleRows;
-  const std::size_t offset =
-      scrollOffset < maxOffset ? scrollOffset : maxOffset;
+  // AP6: the row-only contract is the content mapping with one DIP per row
+  // and no header bands.
+  return listScrollThumbInContent(totalRows, visibleRows, scrollOffset,
+                                  trackHeightDip,
+                                  ThumbContentLayout{1.0f, 0.0f, 0, 0, 0});
+}
+
+ScrollThumbGeometry listScrollThumbInContent(
+    std::size_t totalRows, std::size_t visibleRows, std::size_t scrollOffset,
+    float trackHeightDip, const ThumbContentLayout& content) noexcept {
+  const ThumbContentMetrics metrics =
+      thumbContentMetrics(totalRows, visibleRows, trackHeightDip, content);
+  if (!metrics.valid) return {};
+  const float topDip =
+      static_cast<float>(scrollOffset) * content.rowHeightDip +
+      static_cast<float>(content.headersBefore) * content.headerHeightDip;
+  const float clampedTop = std::clamp(topDip, 0.0f, metrics.maxTopDip);
   const float fraction =
-      static_cast<float>(offset) / static_cast<float>(maxOffset);
-  return ScrollThumbGeometry{true, (trackHeightDip - height) * fraction, height};
+      metrics.maxTopDip > 0.0f ? clampedTop / metrics.maxTopDip : 0.0f;
+  ScrollThumbGeometry geometry{true, metrics.travelDip * fraction,
+                               metrics.heightDip};
+  if (metrics.travelDip > 0.0f && content.rowHeightDip > 0.0f) {
+    geometry.rowsPerDip =
+        metrics.maxTopDip / (metrics.travelDip * content.rowHeightDip);
+    geometry.rowBiasDip =
+        -static_cast<float>(content.headersBefore) * content.headerHeightDip /
+        content.rowHeightDip;
+  }
+  return geometry;
 }
 
 std::size_t scrollOffsetForThumbTop(std::size_t totalRows, std::size_t visibleRows,
@@ -1096,6 +1159,23 @@ std::size_t scrollOffsetForThumbTop(std::size_t totalRows, std::size_t visibleRo
   if (fraction > 1.0f) fraction = 1.0f;
   const std::size_t offset = static_cast<std::size_t>(
       std::lround(fraction * static_cast<float>(maxOffset)));
+  return offset < maxOffset ? offset : maxOffset;
+}
+
+std::size_t scrollOffsetForThumbLinear(std::size_t totalRows,
+                                       std::size_t visibleRows,
+                                       float thumbTopDip, float rowsPerDip,
+                                       float rowBiasDip) noexcept {
+  if (totalRows == 0 || visibleRows == 0 || visibleRows >= totalRows ||
+      rowsPerDip <= 0.0f) {
+    return 0;
+  }
+  if (thumbTopDip < 0.0f) thumbTopDip = 0.0f;
+  const float topDip = thumbTopDip * rowsPerDip + rowBiasDip;
+  if (topDip <= 0.0f) return 0;
+  const std::size_t offset =
+      static_cast<std::size_t>(std::lround(topDip));
+  const std::size_t maxOffset = totalRows - visibleRows;
   return offset < maxOffset ? offset : maxOffset;
 }
 

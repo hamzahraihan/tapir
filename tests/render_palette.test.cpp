@@ -114,6 +114,12 @@ TEST_CASE("non high contrast corrects an unreadable muted and keeps other fields
     theme.muted = rgb(0x6c, 0x70, 0x86);
     theme.surface = rgb(0x31, 0x32, 0x44);
     theme.selection = rgb(0xcb, 0xa6, 0xf7);
+    // Opaque tint: this test is about the muted correction. At the default
+    // 0.95 the AP1 query-selection wash's worst-case backdrop extreme now
+    // also corrects the foreground (the guarantee the wash models), which
+    // is covered by the wash test - at 1.0 the solid wash still reads
+    // (4.68:1), so the foreground stays verbatim here.
+    theme.backdropOpacity = 1.0f;
     REQUIRE(contrastRatio(theme.muted, theme.background) < kMinimumTextContrastRatio);
 
     const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
@@ -292,6 +298,61 @@ TEST_CASE("foreground is corrected against the selection-fill surfaces it draws 
     checkCorrectedReadable(palette.foreground, detailsBlend, "sel-corrected fg on details blend");
     checkCorrectedReadable(palette.foreground, selectionFill, "sel-corrected fg on selection fill");
     checkCorrectedReadable(palette.foreground, hoverFill, "sel-corrected fg on hover fill");
+}
+
+TEST_CASE("AP1 the query-selection wash is a corrected foreground ground") {
+    // Selected query text draws over `selection` at 0.35 alpha on the
+    // background (render.cpp textSelection). The palette models that ground -
+    // plus its worst-case backdrop extremes below 1.0 - so the corrected
+    // foreground clears the floor on it for every preset at every opacity.
+    const Rgb black{0, 0, 0};
+    const Rgb white{255, 255, 255};
+    for (const float configured : {0.75f, 0.95f, 1.0f}) {
+        const double opacity = effectiveBackdropOpacity(configured);
+        int index = 0;
+        for (const auto& name : tapir::themes::builtinPresetNames()) {
+            for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+                CAPTURE(configured);
+                CAPTURE(index);
+                const auto preset = tapir::themes::builtinPalette(name, mode);
+                REQUIRE(preset.has_value());
+                Settings::Theme theme;
+                theme.background = preset->background;
+                theme.foreground = preset->foreground;
+                theme.accent = preset->accent;
+                theme.muted = preset->muted;
+                theme.surface = preset->surface;
+                theme.selection = preset->selection;
+                theme.backdropOpacity = configured;
+                const PaletteColors palette =
+                    effectivePalette(theme, false, highContrastBlack());
+                const Rgb wash = blendOver(palette.selection, palette.background, 0.35);
+                checkCorrectedReadable(palette.foreground, wash,
+                                       "preset foreground on query wash");
+                checkCorrectedReadable(palette.foreground, blendOver(wash, black, opacity),
+                                       "preset foreground on query wash over black");
+                checkCorrectedReadable(palette.foreground, blendOver(wash, white, opacity),
+                                       "preset foreground on query wash over white");
+                ++index;
+            }
+        }
+    }
+    // The shipped default theme (selection == accent) sits right at the edge:
+    // its foreground reads on the opaque wash (4.68:1), so at opacity 1.0 it
+    // stays verbatim; below 1.0 the extreme blends force a correction.
+    Settings::Theme theme;
+    theme.background = rgb(0x2b, 0x2b, 0x2b);
+    theme.foreground = rgb(0xcd, 0xd6, 0xf4);
+    theme.accent = rgb(0xcb, 0xa6, 0xf7);
+    theme.muted = rgb(0xa6, 0xad, 0xc8);
+    theme.surface = rgb(0x31, 0x32, 0x44);
+    theme.selection = rgb(0xcb, 0xa6, 0xf7);
+    theme.backdropOpacity = 1.0f;
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+    CHECK(palette.foreground == theme.foreground);
+    checkCorrectedReadable(palette.foreground,
+                           blendOver(palette.selection, palette.background, 0.35),
+                           "default foreground on opaque wash");
 }
 
 TEST_CASE("ghost text stays at the corrected floor on every preset, derived verbatim") {

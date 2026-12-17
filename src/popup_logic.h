@@ -588,6 +588,17 @@ struct ModePillHit {
 // (top/height) hit nothing.
 int modePillAt(float xDip, float yDip, float pillTopDip, float pillHeightDip,
                std::span<const ModePillHit> pills) noexcept;
+// AP11: a hit target at least `minTargetDip` square, centered on a drawn
+// rect. The drawn rect stays as painted; only the tested area grows, so a
+// small icon button stays visually small but is comfortably clickable.
+struct HitRect {
+    float left = 0.0f;
+    float top = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+};
+HitRect expandedHitRect(float left, float top, float width, float height,
+                        float minTargetDip) noexcept;
 // Proportional list scroll thumb within a track of `trackHeightDip`: shown
 // only when rows overflow (`visibleRows < totalRows`), sized by the visible
 // fraction (minimum 8 DIP, as on the details pane) and placed by the clamped
@@ -596,15 +607,47 @@ struct ScrollThumbGeometry {
     bool show = false;
     float offsetDip = 0.0f;
     float heightDip = 0.0f;
+    // AP6: affine drag coefficients of the mapping this geometry came from
+    // (row units per DIP of thumb travel, plus the row-space bias at the
+    // track top). Zero on the plain row-only mapping.
+    float rowsPerDip = 0.0f;
+    float rowBiasDip = 0.0f;
 };
 ScrollThumbGeometry listScrollThumb(std::size_t totalRows, std::size_t visibleRows,
                                     std::size_t scrollOffset,
                                     float trackHeightDip) noexcept;
+// AP6: content layout for the list scroll thumb. Header bands occupy track
+// space too, so the thumb is sized and placed against the CONTENT the track
+// represents - rows plus headers - instead of treating the whole band as
+// rows (which made the thumb too long and drifted it once a header showed).
+// Counts are the headers in the whole list, above the window's first row and
+// inside it; heights are the scaled band heights in DIP.
+struct ThumbContentLayout {
+    float rowHeightDip = 0.0f;
+    float headerHeightDip = 0.0f;
+    std::size_t headersTotal = 0;
+    std::size_t headersBefore = 0;
+    std::size_t headersVisible = 0;
+};
+// AP6: content-aware twin of listScrollThumb (same contract, header bands
+// counted as content). A layout with rowHeightDip 1 and no headers is
+// exactly listScrollThumb.
+ScrollThumbGeometry listScrollThumbInContent(
+    std::size_t totalRows, std::size_t visibleRows, std::size_t scrollOffset,
+    float trackHeightDip, const ThumbContentLayout& content) noexcept;
 // AH15: inverse of listScrollThumb for a thumb drag - the first visible row
 // for a thumb top at `thumbTopDip` (relative to the track top), clamped to
 // the valid range. Returns 0 when there is no overflow or no track.
 std::size_t scrollOffsetForThumbTop(std::size_t totalRows, std::size_t visibleRows,
                                     float thumbTopDip, float trackHeightDip) noexcept;
+// AP6: linear form of the drag inverse - the content mapping above is affine
+// in the thumb top (`dragRowsPerDip` row units per DIP of travel, plus the
+// row-space bias of the track top), so a drag needs only those two stored
+// coefficients instead of the full header layout.
+std::size_t scrollOffsetForThumbLinear(std::size_t totalRows,
+                                       std::size_t visibleRows,
+                                       float thumbTopDip, float rowsPerDip,
+                                       float rowBiasDip) noexcept;
 // Wheel-scroll offset after `notches`: clamped to the valid range only.
 // The selection is not consulted — the view scrolls independently of it.
 std::size_t wheelScrollOffset(std::size_t totalRows, std::size_t visibleRows,

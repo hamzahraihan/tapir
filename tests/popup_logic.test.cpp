@@ -1105,6 +1105,46 @@ TEST_CASE("AH15 dragging the scroll thumb maps back to the scroll offset") {
     CHECK(scrollOffsetForThumbTop(16, 8, absoluteTop, 384.0f) > 4);
 }
 
+TEST_CASE("AP6 the list thumb maps through content (rows + header bands)") {
+    using tapir::popup::listScrollThumbInContent;
+    using tapir::popup::scrollOffsetForThumbLinear;
+    using tapir::popup::ThumbContentLayout;
+    // No headers: the content mapping is the row-only one.
+    const ThumbContentLayout rowsOnly{48.0f, 28.0f, 0, 0, 0};
+    const auto plain = listScrollThumbInContent(16, 8, 4, 384.0f, rowsOnly);
+    const auto legacy = listScrollThumb(16, 8, 4, 384.0f);
+    CHECK(plain.show == legacy.show);
+    CHECK(plain.offsetDip == doctest::Approx(legacy.offsetDip));
+    CHECK(plain.heightDip == doctest::Approx(legacy.heightDip));
+
+    // One 28 DIP header on screen is content, not a row: the visible
+    // fraction includes it (a header is a larger share of the window than of
+    // the whole list), so the thumb lengthens instead of the old header-blind
+    // length, and it is flush with the track top at offset 0.
+    const ThumbContentLayout topHeader{48.0f, 28.0f, 1, 0, 1};
+    const auto content = listScrollThumbInContent(16, 8, 4, 384.0f, topHeader);
+    CHECK(content.show);
+    CHECK(content.heightDip > plain.heightDip);
+    const auto top = listScrollThumbInContent(16, 8, 0, 384.0f, topHeader);
+    CHECK(top.offsetDip == doctest::Approx(0.0f));
+    const auto bottom = listScrollThumbInContent(16, 8, 8, 384.0f, topHeader);
+    CHECK(bottom.offsetDip + bottom.heightDip == doctest::Approx(384.0f));
+
+    // The affine coefficients invert the mapping exactly (the drag path),
+    // including the row-space bias of a header above the window.
+    const ThumbContentLayout midHeader{48.0f, 28.0f, 1, 1, 1};
+    const auto mid = listScrollThumbInContent(16, 8, 4, 384.0f, midHeader);
+    CHECK(mid.rowBiasDip < 0.0f);
+    CHECK(scrollOffsetForThumbLinear(16, 8, mid.offsetDip, mid.rowsPerDip,
+                                     mid.rowBiasDip) == 4);
+    CHECK(scrollOffsetForThumbLinear(16, 8, 0.0f, mid.rowsPerDip,
+                                     mid.rowBiasDip) == 0);
+    CHECK(scrollOffsetForThumbLinear(16, 8, 999.0f, mid.rowsPerDip,
+                                     mid.rowBiasDip) == 8);
+    // Degenerate coefficients stay at the top instead of dividing through.
+    CHECK(scrollOffsetForThumbLinear(16, 8, 100.0f, 0.0f, 0.0f) == 0);
+}
+
 TEST_CASE("AH8 the Esc ladder never destroys the query on the first press") {
     using tapir::popup::EscAction;
     using tapir::popup::escAction;
@@ -1173,6 +1213,28 @@ TEST_CASE("mode pill hit-testing maps the search-row pill band to modes") {
     CHECK_EQ(modePillAt(548.0f, 30.0f, top, height, pills), -1);
     CHECK_EQ(modePillAt(580.0f, 10.0f, top, height, pills), -1);
     CHECK_EQ(modePillAt(580.0f, 30.0f, top, height, {}), -1);
+}
+
+TEST_CASE("AP11 a small drawn box tests a target at least 32 DIP square") {
+    using tapir::popup::expandedHitRect;
+    // The 22 DIP clear-query box grows to 32 DIP around its center.
+    const auto small = expandedHitRect(100.0f, 20.0f, 22.0f, 22.0f, 32.0f);
+    CHECK(small.left == doctest::Approx(95.0f));
+    CHECK(small.top == doctest::Approx(15.0f));
+    CHECK(small.width == doctest::Approx(32.0f));
+    CHECK(small.height == doctest::Approx(32.0f));
+    // Axis by axis: a wide box keeps its width, a short one grows.
+    const auto wide = expandedHitRect(10.0f, 10.0f, 44.0f, 22.0f, 32.0f);
+    CHECK(wide.left == doctest::Approx(10.0f));
+    CHECK(wide.width == doctest::Approx(44.0f));
+    CHECK(wide.top == doctest::Approx(5.0f));
+    CHECK(wide.height == doctest::Approx(32.0f));
+    // Already at the minimum: untouched.
+    const auto big = expandedHitRect(1.0f, 2.0f, 40.0f, 40.0f, 32.0f);
+    CHECK(big.left == doctest::Approx(1.0f));
+    CHECK(big.top == doctest::Approx(2.0f));
+    CHECK(big.width == doctest::Approx(40.0f));
+    CHECK(big.height == doctest::Approx(40.0f));
 }
 
 TEST_CASE("result row hit-testing accounts for inline section headers") {
