@@ -379,8 +379,9 @@ TEST_CASE("AB1 help items list the core chords and modes") {
     CHECK_EQ(items[20].label, L"Hover row — caps target it, keys stay on the selection");
     CHECK_EQ(items[21].label, L"Right-click row — actions menu");
     CHECK_EQ(items[22].label, L"Click a cap — run its action");
-    // AL6/AL8: the menu-only actions and the Settings route, named for
-    // mouse users (the caps for Copy only/Details stay distilled, AI7).
+    // AL6/AL8/AN5: the actions-menu entries and the Settings route, named
+    // for mouse users (their bar caps are restored by AN5; the menu path
+    // stays named here).
     CHECK_EQ(items[23].label, L"Right-click row — Copy only / Toggle details");
     CHECK_EQ(items[24].label, L"Settings — actions menu entry or tray icon");
     CHECK(items[25].action == MoreAction::HelpHeader);
@@ -2151,6 +2152,36 @@ TEST_CASE("AE10 menu selection viewport predicate gates scroll-first confirmatio
     CHECK_FALSE(menuSelectionInViewport(9, 5, 4));
     CHECK_FALSE(menuSelectionInViewport(4, 5, 4));
     CHECK_FALSE(menuSelectionInViewport(5, 5, 0));
+}
+
+// AN1 regression: buildCommandBar used to ask menuVisibleCountFor (which
+// builds the bar) whether the menu highlight was offscreen, recursing
+// without bound with the menu open. The offscreen/bar-lines decision now
+// goes through these pure count-only helpers, which terminate by
+// construction for every menu-open input (the live menu-open proof is the
+// F1/Ctrl+K capture; this pins the estimator the bar label relies on).
+TEST_CASE("AN1 menu offscreen from counts only, visible count from bar lines") {
+    using tapir::popup::menuSelectionOffscreen;
+    using tapir::popup::menuVisibleCountFromBarLines;
+    // Menu closed / empty / no valid selection: never offscreen.
+    CHECK_FALSE(menuSelectionOffscreen(false, 27, 20, 0, 4));
+    CHECK_FALSE(menuSelectionOffscreen(true, 0, 0, 0, 4));
+    CHECK_FALSE(menuSelectionOffscreen(true, 27, 27, 0, 4));
+    // Menu open: inside the painted slice is onscreen, past it (or above
+    // the scroll offset) is offscreen - the AM14 scroll-first cue.
+    CHECK_FALSE(menuSelectionOffscreen(true, 27, 3, 0, 4));
+    CHECK(menuSelectionOffscreen(true, 27, 20, 0, 4));
+    CHECK(menuSelectionOffscreen(true, 27, 2, 5, 4));
+    // Visible count from bar lines only (scale 1: fixed bands are
+    // search 62 + top gap 8 + card padding 12 + bar 40/line).
+    CHECK_EQ(menuVisibleCountFromBarLines(600.0f, 1.0f, false, 1.0f, 27), 13U);
+    CHECK_EQ(menuVisibleCountFromBarLines(600.0f, 1.0f, true, 1.0f, 27), 12U);
+    CHECK_EQ(menuVisibleCountFromBarLines(600.0f, 1.0f, false, 2.0f, 27), 12U);
+    CHECK_EQ(menuVisibleCountFromBarLines(600.0f, 1.0f, false, 1.0f, 5), 5U);
+    // No live work area: unbounded, every row fits.
+    CHECK_EQ(menuVisibleCountFromBarLines(0.0f, 1.0f, false, 1.0f, 27), 27U);
+    // Scaled text scales every band and the row height together.
+    CHECK_EQ(menuVisibleCountFromBarLines(1200.0f, 2.0f, false, 1.0f, 27), 13U);
 }
 
 TEST_CASE("AE3 rows fitting the work area clamp the list like the menu viewport") {

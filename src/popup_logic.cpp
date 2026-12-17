@@ -96,8 +96,9 @@ std::span<const MoreItem> helpItems() noexcept {
       {MoreAction::HelpText, L"Hover row — caps target it, keys stay on the selection"},
       {MoreAction::HelpText, L"Right-click row — actions menu"},
       {MoreAction::HelpText, L"Click a cap — run its action"},
-      // AL6: Copy only / Toggle details have no caps (AI7 distill) — the
-      // right-click actions menu is their mouse path; name it here.
+      // AL6/AN5: Copy only / Toggle details also have bar caps again
+      // (AN5 restored them) — the right-click actions menu is their
+      // other mouse path; name it here.
       {MoreAction::HelpText, L"Right-click row — Copy only / Toggle details"},
       // AL8: Settings without the tray — the actions menu entry (Ctrl+K).
       {MoreAction::HelpText, L"Settings — actions menu entry or tray icon"},
@@ -1176,6 +1177,26 @@ bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
                              std::size_t visibleCount) noexcept {
   return visibleCount > 0 && selected >= scrollOffset &&
          selected - scrollOffset < visibleCount;
+}
+
+std::size_t menuVisibleCountFromBarLines(float workDip, float textScale,
+                                         bool namesItem, float barLines,
+                                         std::size_t totalRows) noexcept {
+  const float fixed = searchRowHeightDip(textScale) + menuTopGapDip(textScale) +
+                      (namesItem ? sectionHeaderHeightDip(textScale) : 0.0f) +
+                      menuCardPaddingDip(textScale) +
+                      commandBarHeightDip(textScale) * barLines;
+  const float available =
+      workDip > 0.0f ? std::max(0.0f, workDip - fixed)
+                     : static_cast<float>(totalRows) * menuRowHeightDip(textScale);
+  return menuVisibleRowCount(available, menuRowHeightDip(textScale), totalRows);
+}
+
+bool menuSelectionOffscreen(bool menuOpen, std::size_t totalRows,
+                            std::size_t selected, std::size_t scrollOffset,
+                            std::size_t visibleCount) noexcept {
+  return menuOpen && totalRows > 0 && selected < totalRows &&
+         !menuSelectionInViewport(selected, scrollOffset, visibleCount);
 }
 
 std::size_t frequentRowCount(std::span<const std::uint32_t> launchCounts) noexcept {

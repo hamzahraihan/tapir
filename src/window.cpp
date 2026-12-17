@@ -616,6 +616,29 @@ int monitorWorkWidthDip(const AppState& app) noexcept {
 std::size_t menuVisibleCountFor(const AppState& app,
                                 std::size_t totalRows) noexcept {
     const float scale = render::textScaleFactor();
+    // AN1: re-entrancy guard mirroring fittingRowCount below. This count
+    // feeds desiredHeightDip/draw/hit-testing, and buildCommandBar (called
+    // here for the bar-lines estimate) used to call straight back in for
+    // its menu-offscreen cue - with the menu open and a valid highlight
+    // there was no base case, so the pair recursed until the stack blew
+    // and the catch(...) froze the UI thread instead. The builder no
+    // longer calls this function at all (its cue uses the pure
+    // menuVisibleCountFromBarLines estimator); the guard stays so any
+    // future indirect cycle terminates with the estimated-line count
+    // instead of hanging. Only the outermost call pays for the build.
+    static thread_local bool computingMenuVisible = false;
+    if (computingMenuVisible) {
+        return popup::menuVisibleCountFromBarLines(
+            static_cast<float>(monitorWorkHeightDip(app)), scale,
+            moreMenuNamesItem(app),
+            1.0f + (!app.statusText.empty() ? 1.0f : 0.0f), totalRows);
+    }
+    struct MenuVisibleGuard {
+        bool& flag;
+        ~MenuVisibleGuard() { flag = false; }
+    };
+    const MenuVisibleGuard guard{computingMenuVisible};
+    computingMenuVisible = true;
     float barLines = 1.0f;
     try {
         const CommandBarBuild build = buildCommandBar(app, false);
@@ -624,22 +647,11 @@ std::size_t menuVisibleCountFor(const AppState& app,
                        : (build.wrapped ? 2.0f : 1.0f) +
                              (!app.statusText.empty() ? 1.0f : 0.0f);
     } catch (...) {
+        barLines = 1.0f + (!app.statusText.empty() ? 1.0f : 0.0f);
     }
-    const float fixed = popup::searchRowHeightDip(scale) +
-                        popup::menuTopGapDip(scale) +
-                        (moreMenuNamesItem(app)
-                             ? popup::sectionHeaderHeightDip(scale)
-                             : 0.0f) +
-                        popup::menuCardPaddingDip(scale) +
-                        popup::commandBarHeightDip(scale) * barLines;
-    const int workDip = monitorWorkHeightDip(app);
-    const float available =
-        workDip > 0 ? std::max(0.0f, static_cast<float>(workDip) - fixed)
-                    : static_cast<float>(totalRows) *
-                          popup::menuRowHeightDip(scale);
-    return popup::menuVisibleRowCount(available,
-                                      popup::menuRowHeightDip(scale),
-                                      totalRows);
+    return popup::menuVisibleCountFromBarLines(
+        static_cast<float>(monitorWorkHeightDip(app)), scale,
+        moreMenuNamesItem(app), barLines, totalRows);
 }
 
 // AE3: how many result rows fit the monitor work area once the fixed
@@ -932,12 +944,21 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // AM14: in the menu the primary cap names the highlighted action -
     // unless it is scrolled offscreen, where the first Enter/click only
     // scrolls (AE10), so the cap says so like the list's scroll cue.
-    const bool menuSelectionOffscreen =
-        app.moreMenuOpen && app.moreCount > 0 &&
-        app.moreSelected < app.moreCount &&
-        !popup::menuSelectionInViewport(
-            app.moreSelected, app.moreScrollOffset,
-            menuVisibleCountFor(app, app.moreCount));
+    // AN1: this cue must NOT resolve through menuVisibleCountFor - that
+    // function builds this very bar for its line count, so with the menu
+    // open the pair recursed without bound and hung the UI thread on
+    // F1/Ctrl+K. The pure estimator (counts/heights only, estimated
+    // one caps line plus the status line) breaks the cycle; the
+    // activation funnel still re-decides with the outer, built-bar count
+    // (scroll-first + scrolledToMenuItem, AM14), so a one-line estimate
+    // miss at the boundary can only misname the cue for a frame, never
+    // execute an undrawn action.
+    const bool menuSelectionOffscreen = popup::menuSelectionOffscreen(
+        app.moreMenuOpen, app.moreCount, app.moreSelected, app.moreScrollOffset,
+        popup::menuVisibleCountFromBarLines(
+            static_cast<float>(monitorWorkHeightDip(app)),
+            render::textScaleFactor(), moreMenuNamesItem(app),
+            1.0f + (!app.statusText.empty() ? 1.0f : 0.0f), app.moreCount));
     build.view.primaryLabel =
         escPrimary
             ? popup::escCapLabel(app.moreMenuOpen, !app.statusText.empty(),
@@ -1026,14 +1047,18 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // short cue label replaces the old named-offscreen length that
     // forced the suppression. Against a status sentence it is decided
     // by measurement below (decideBarLayout).
-    // AI7 (distill): the bar keeps the caps that carry a unique or stateful
-    // action. The Copy-only and Details caps moved to the Actions menu
-    // (both keys still work everywhere: Shift+Enter copies, Ctrl+D toggles
-    // the pane). Fewer caps means the bar stops wrapping and growing the
-    // window for the common Clipboard state; their click kinds (6, 9) stay
-    // wired below for any future surface.
-    build.view.shiftEnterKey = L"";
-    build.view.shiftEnterLabel = L"";
+    // AN5 (user decision, superseding the AI7 distill for caps): the
+    // Shift+Enter Copy cap is back beside the primary (kind 6, secondary
+    // right - it yields with the other secondaries per decideBarLayout
+    // and AL11 keeps speech honest when the painter drops it). The
+    // keyboard and Actions-menu paths are unchanged.
+    build.view.shiftEnterKey =
+        (!app.appsMode && !showEmptyState && !app.moreMenuOpen) ? L"Shift+Enter" : L"";
+    build.view.shiftEnterLabel =
+        (!app.appsMode && !showEmptyState && !app.moreMenuOpen)
+            ? (selectionOffscreen ? std::wstring_view(L" Scroll to entry")
+                                  : std::wstring_view(L" Copy"))
+            : L"";
     // The undo cap shows while a snapshot exists, except while the More
     // menu is open (the bar there is Esc Close). Under bar load its
     // rank-3 yield wraps the bar so it flows to line 2 (AA1
@@ -1051,11 +1076,17 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         app.moreMenuOpen, app.appsMode, app.text.hasUndo(), hasUndoSnapshot);
     build.view.undoKey = undoLabel.empty() ? L"" : L"Ctrl+Z";
     build.view.undoLabel = undoLabel;
-    // Z7/AB7: the Details cap moved to the Actions menu (AI7 distill);
-    // Ctrl+D still runs the shared toggle, and the menu item keeps its
-    // label truthful ("Toggle details").
-    build.view.detailsKey = L"";
-    build.view.detailsLabel = L"";
+    // Z7/AB7/AN5: the Ctrl+D Details cap in Clipboard mode - " Details"
+    // while the pane is closed, " Close details" while open (kind 9,
+    // rank-1 left group below; click and chord run the shared toggle).
+    // AN5 restores it beside the keyboard/menu Toggle details paths,
+    // which are unchanged. Wrap-on-yield (AA1) carries it to line 2
+    // under load instead of dropping it.
+    const bool showDetailsCap = !app.appsMode && !showEmptyState &&
+                                !app.moreMenuOpen && targetIndex >= 0;
+    build.view.detailsKey = showDetailsCap ? L"Ctrl+D" : L"";
+    build.view.detailsLabel =
+        showDetailsCap ? popup::detailsCapLabel(detailsShown(app)) : L"";
     // Ghost completion is Apps-only (ghostTitle): in Clipboard mode the suffix
     // is always empty and this hint never appears there.
     const bool ghostOnScreen =
@@ -2814,7 +2845,14 @@ void runPasteFlow(AppState& app, paste::Mode mode) {
         // the foreground now. The failed target stays the target, so a retry
         // reports the same failure instead of pasting into a random window.
         const HWND savedTarget = app.previous;
-        show(app);
+        // AN9: return in place, without replaying the slide/fade - the
+        // popup was hidden only moments ago by this same flow's first
+        // step, and re-animating it reads as a second, separate opening
+        // (hide -> flash -> animate-in whiplash). The hide itself cannot
+        // be smoothed away: the target must hold the foreground for the
+        // paste attempt, and show()'s verified claim (never keyless)
+        // runs unchanged on this path too.
+        show(app, /*animate=*/false);
         app.previous = savedTarget;
     } else if (mode == paste::Mode::CopyOnly) {
         // CopyOnly never hid the popup, so the confirmation shows in place
@@ -7633,7 +7671,7 @@ void uninstallForegroundTracking() {
     g_foregroundOwner = nullptr;
 }
 
-void show(AppState& app) {
+void show(AppState& app, bool animate) {
     if (app.popup == nullptr || app.visible) return;
     // AI11: when the popup opens from the tray icon the foreground window
     // is the taskbar (or its overflow), and "paste into the taskbar" is
@@ -7663,7 +7701,7 @@ void show(AppState& app) {
     RECT rect{};
     if (GetWindowRect(app.popup, &rect)) app.showFinalPos = {rect.left, rect.top};
     bool showAnimating = false;
-    if (app.gfx != nullptr && motionAllowed(app)) {
+    if (app.gfx != nullptr && motionAllowed(app) && animate) {
         const std::int64_t now = static_cast<std::int64_t>(GetTickCount64());
         app.showAnimation.reset();
         app.showAnimation.start(now, anim::kShowMs);

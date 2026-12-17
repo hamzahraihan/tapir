@@ -635,6 +635,26 @@ std::size_t rowsFittingWorkArea(float workAreaDip, float fixedDip,
 // AE10: menu selection inside the painted viewport slice.
 bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
                              std::size_t visibleCount) noexcept;
+// AN1: how many menu rows fit once the fixed bands (search row, top gap,
+// naming header, card padding) and the command bar at `barLines` lines
+// are reserved in the work area - computed from heights/counts ONLY.
+// This is the estimator both menuVisibleCountFor (window.cpp, with the
+// built bar's line count) and buildCommandBar's own offscreen cue (with an
+// estimated line count) share; neither needs the other, so the pair can
+// no longer recurse into each other (the AN1 hang). `workDip` <= 0 means
+// unbounded (every row fits), matching menuVisibleCountFor's no-window
+// fallback.
+std::size_t menuVisibleCountFromBarLines(float workDip, float textScale,
+                                         bool namesItem, float barLines,
+                                         std::size_t totalRows) noexcept;
+// AN1/AM14: the menu highlight is offscreen for the bar's scroll cue -
+// menu open, a valid selection, and that selection outside the painted
+// slice. Pure counts only, so the bar builder can decide its primary
+// label (" Scroll to entry" vs the action name) without asking the
+// bar-building visible-count path (the unbounded AN1 cycle).
+bool menuSelectionOffscreen(bool menuOpen, std::size_t totalRows,
+                            std::size_t selected, std::size_t scrollOffset,
+                            std::size_t visibleCount) noexcept;
 // Length of the leading run of rows that were launched before. Empty-query
 // ranking puts launched apps first, so the Frequent group - ranked by launch
 // count, not by any timestamp - is always a prefix of the rows in display order.

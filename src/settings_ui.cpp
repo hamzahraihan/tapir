@@ -85,11 +85,11 @@ const Field kFields[] = {
     {tapir::settings_keys::FieldId::ThemeBackground, L"Background", 1, Kind::Color,
      L"Background - the popup's base color (tinted over the backdrop)."},
     {tapir::settings_keys::FieldId::ThemeForeground, L"Foreground", 1, Kind::Color,
-     L"Foreground - primary text color; auto-corrected to keep 4.6:1 contrast."},
+     L"Foreground - main text color; automatically adjusted to keep text readable (4.6:1 contrast)."},
     {tapir::settings_keys::FieldId::ThemeAccent, L"Accent", 1, Kind::Color,
      L"Accent - matches, selection pill, caret and active chrome."},
     {tapir::settings_keys::FieldId::ThemeMuted, L"Muted", 1, Kind::Color,
-     L"Muted - secondary text: placeholders, subtitles, timestamps."},
+     L"Muted - secondary text: placeholders, subtitles, timestamps; automatically adjusted to keep text readable."},
     {tapir::settings_keys::FieldId::ThemeSurface, L"Surface", 1, Kind::Color,
      L"Surface - cards and tiles behind the list (menu card, icon tiles)."},
     {tapir::settings_keys::FieldId::ThemeSelection, L"Selection", 1, Kind::Color,
@@ -98,8 +98,10 @@ const Field kFields[] = {
      L"Monitor - where the popup opens: cursor monitor, active window's, primary or an index."},
     {tapir::settings_keys::FieldId::WindowPosition, L"Position", 2, Kind::Cycle,
      L"Position - upper-center keeps the search row anchored in the top third; center centers the popup."},
-    {tapir::settings_keys::FieldId::WindowWidth, L"Width (DIP)", 2, Kind::Int,
-     L"Width - the result LIST width in DIPs; the details pane adds its own width."},
+    // AN6: plain wording for the same semantics (the 320 floor stays in
+    // the help text, the error line, and ui-spec's DIP geometry docs).
+    {tapir::settings_keys::FieldId::WindowWidth, L"Width", 2, Kind::Int,
+     L"Width - how wide the popup list is; at least 320. The details pane adds its own width."},
     {tapir::settings_keys::FieldId::WindowCompact, L"Compact mode", 2, Kind::Bool,
      L"Compact mode - an empty query shows only the search row, like Spotlight."},
     {tapir::settings_keys::FieldId::WindowMaxVisibleRows, L"Max visible rows", 2, Kind::Int,
@@ -108,8 +110,10 @@ const Field kFields[] = {
      L"Details pane - open the clipboard preview pane at startup (toggle at runtime with Ctrl+D)."},
     {tapir::settings_keys::FieldId::HistoryMaxEntries, L"Max entries", 3, Kind::Int,
      L"Max entries - clipboard items kept; pinned items are exempt from the cap."},
-    {tapir::settings_keys::FieldId::HistoryMaxEntryBytes, L"Max entry bytes", 3, Kind::Int,
-     L"Max entry bytes - the largest single clipboard entry saved, in UTF-16 bytes (2 per character)."},
+    // AN6: plain name for the same byte cap (the stored limit is bytes
+    // of the entry text; most characters take about 2 bytes each).
+    {tapir::settings_keys::FieldId::HistoryMaxEntryBytes, L"Max entry size", 3, Kind::Int,
+     L"Max entry size - the largest single clipboard entry saved, in bytes (about 2 bytes per character)."},
     {tapir::settings_keys::FieldId::HistoryIgnoreProcesses, L"Ignored processes", 3, Kind::List,
      L"Ignored processes - process names whose clipboard copies are never captured."},
     {tapir::settings_keys::FieldId::IndexSources, L"Index sources", 4, Kind::List,
@@ -170,6 +174,9 @@ struct State {
     Rgb backgroundColor{};
     unsigned dpi = 96;
     std::wstring error;
+    // AN6: the field `error` belongs to (-1 = none / dialog-level), so a
+    // later valid field-exit clears only its own field's message.
+    int errorField = -1;
     std::wstring versionText;
     std::wstring updateStatusText;
     std::wstring statusCounts;
@@ -190,6 +197,9 @@ struct State {
     ComPtr<ID2D1SolidColorBrush> focusBorderBrush;
     ComPtr<ID2D1SolidColorBrush> mutedBorderBrush;
     ComPtr<ID2D1SolidColorBrush> failureBrush;
+    // AN6: scratch brush for the colour-field preview chips (recoloured
+    // per chip from the parsed field value).
+    ComPtr<ID2D1SolidColorBrush> chipBrush;
 };
 
 std::optional<State> g_state;
@@ -445,6 +455,7 @@ bool recreateTarget(State& state) {
     state.focusBorderBrush.Reset();
     state.mutedBorderBrush.Reset();
     state.failureBrush.Reset();
+    state.chipBrush.Reset();
     return ensureBrushes(state);
 }
 
@@ -677,12 +688,24 @@ bool releasesVisible(const Layout& layout, const D2D1_RECT_F& rect) {
     return rect.top >= layout.viewportTop && rect.bottom <= layout.viewportBottom;
 }
 
+// AN14: a row (its stacked label band included) paints and takes
+// clicks only when fully inside the scroll viewport - a row straddling
+// the viewport edge clips cleanly at the boundary instead of showing a
+// cut-off sliver (the Appearance tab's Muted row at the default size).
+bool rowUnitFullyVisible(const Layout& layout, const D2D1_RECT_F& controlRect) {
+    const float top = layout.stacked ? controlRect.top - layout.labelBandHeight
+                                     : controlRect.top;
+    return top >= layout.viewportTop && controlRect.bottom <= layout.viewportBottom;
+}
+
 int fieldAtPoint(State& state, float x, float y, const Layout& layout) {
     if (y < layout.viewportTop || y > layout.viewportBottom) return -1;
     int row = 0;
     for (int i = 0; i < kFieldCount; ++i) {
         if (kFields[i].tab != state.tab) continue;
-        D2D1_RECT_F rect = rowRect(layout, row++);
+        const D2D1_RECT_F control = rowRect(layout, row++);
+        if (!rowUnitFullyVisible(layout, control)) continue;
+        D2D1_RECT_F rect = control;
         // AL2: the stacked label band belongs to its field for clicking.
         if (layout.stacked) rect.top -= layout.labelBandHeight;
         if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return i;
@@ -702,7 +725,10 @@ int resetAtPoint(const State& state, float x, float y, const Layout& layout) {
     int row = 0;
     for (int i = 0; i < kFieldCount; ++i) {
         if (kFields[i].tab != state.tab) continue;
-        const D2D1_RECT_F rect = resetButtonRect(layout, row++);
+        const int rowIndex = row++;
+        // AN14: an unpainted partial row's Reset button is not clickable.
+        if (!rowUnitFullyVisible(layout, rowRect(layout, rowIndex))) continue;
+        const D2D1_RECT_F rect = resetButtonRect(layout, rowIndex);
         if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return i;
     }
     return -1;
@@ -831,6 +857,10 @@ void draw(State& state) {
         // Post-clamp layout: rows and reset buttons agree with the clip and
         // the hit-test layout even in the frame after a clamping resize.
         const D2D1_RECT_F rect = rowRect(clipped, rowIndex);
+        // AN14: clean boundary clipping - a row straddling the viewport
+        // edge is not painted at all (hit-testing agrees, so no
+        // invisible row is clickable either).
+        if (!rowUnitFullyVisible(clipped, rect)) continue;
         // AL2: stacked rows draw the label on its own line above the
         // control, full width; two-column rows keep the label column.
         const D2D1_RECT_F labelRect =
@@ -894,10 +924,25 @@ void draw(State& state) {
             drawText(state.target.Get(), state.valueFormat.Get(), shown, field, textBrush.Get());
             const D2D1_RECT_F button = D2D1::RectF(frame.right - buttonWidth, frame.top,
                                                    frame.right, frame.bottom);
-            state.target->FillRoundedRectangle(D2D1::RoundedRect(button, 5.0f, 5.0f),
-                                          surfaceBrush.Get());
-            drawText(state.target.Get(), state.smallFormat.Get(),
-                     state.recording ? L"Recording" : L"Record", button, accentBrush.Get());
+            // AN15: the label must not sit in the raw accent on the
+            // surface fill (dark-on-dark in the dark presets). Idle it
+            // takes the corrected foreground token (textBrush, cleared
+            // 4.6:1 on this surface) with a muted border so it reads as
+            // a button; while recording it mirrors OK (accent fill,
+            // background text).
+            if (state.recording) {
+                state.target->FillRoundedRectangle(D2D1::RoundedRect(button, 5.0f, 5.0f),
+                                              accentBrush.Get());
+                drawText(state.target.Get(), state.smallFormat.Get(), L"Recording", button,
+                         backgroundBrush.Get());
+            } else {
+                state.target->FillRoundedRectangle(D2D1::RoundedRect(button, 5.0f, 5.0f),
+                                              surfaceBrush.Get());
+                state.target->DrawRoundedRectangle(D2D1::RoundedRect(button, 5.0f, 5.0f),
+                                              state.mutedBorderBrush.Get(), 1.0f);
+                drawText(state.target.Get(), state.smallFormat.Get(), L"Record", button,
+                         textBrush.Get());
+            }
             break;
         }
         default: {
@@ -913,9 +958,43 @@ void draw(State& state) {
             }
             const std::wstring& shown =
                 (focused && state.focus == i && !readOnly) ? state.edit : state.values[i];
+            // AN6: colour fields carry a preview chip at the field's
+            // right edge, painted from the parsed shown value (the edit
+            // buffer while focused, so typing updates it live); invalid
+            // hex gets a muted chip instead of a stale colour. The text
+            // and caret stop short of the chip.
+            const bool isColor = kFields[i].kind == Kind::Color && !readOnly;
+            const float chipW = isColor ? 22.0f * clipped.scale : 0.0f;
+            const float chipLeft = frame.right - 8.0f * clipped.scale - chipW;
+            const float textRight = isColor ? chipLeft - 6.0f * clipped.scale
+                                            : frame.right - 8.0f;
             drawText(state.target.Get(), state.valueFormat.Get(), shown,
-                     D2D1::RectF(frame.left + 8.0f, frame.top, frame.right - 8.0f, frame.bottom),
+                     D2D1::RectF(frame.left + 8.0f, frame.top, textRight, frame.bottom),
                      readOnly ? mutedBrush.Get() : textBrush.Get());
+            if (isColor) {
+                const D2D1_RECT_F chip =
+                    D2D1::RectF(chipLeft, frame.top + 4.0f * clipped.scale, frame.right - 8.0f * clipped.scale,
+                                frame.bottom - 4.0f * clipped.scale);
+                Rgb parsed{};
+                ID2D1SolidColorBrush* chipFill = state.mutedBorderBrush.Get();
+                if (parseHexColor(trim(shown), parsed)) {
+                    if (state.chipBrush == nullptr) {
+                        state.target->CreateSolidColorBrush(toColor(parsed),
+                                                            state.chipBrush.GetAddressOf());
+                    }
+                    if (state.chipBrush != nullptr) {
+                        state.chipBrush->SetColor(toColor(parsed));
+                        chipFill = state.chipBrush.Get();
+                    }
+                }
+                if (chipFill != nullptr) {
+                    state.target->FillRoundedRectangle(
+                        D2D1::RoundedRect(chip, 3.0f * clipped.scale, 3.0f * clipped.scale), chipFill);
+                }
+                state.target->DrawRoundedRectangle(
+                    D2D1::RoundedRect(chip, 3.0f * clipped.scale, 3.0f * clipped.scale),
+                    borderBrush, 1.0f);
+            }
             if (focused && state.focus == i && !state.recording && !readOnly) {
                 // AH16: measured prefix instead of a 6.5 DIP/char estimate.
                 const std::size_t caret = std::min(state.caret, state.edit.size());
@@ -923,7 +1002,7 @@ void draw(State& state) {
                     frame.left + 8.0f +
                     measuredTextWidth(state, state.valueFormat.Get(),
                                       std::wstring_view(state.edit).substr(0, caret));
-                if (caretX < frame.right - 6.0f) {
+                if (caretX < textRight - 2.0f) {
                     state.target->FillRectangle(
                         D2D1::RectF(caretX, frame.top + 4.0f, caretX + 1.0f, frame.bottom - 4.0f),
                         accentBrush.Get());
@@ -959,7 +1038,16 @@ void draw(State& state) {
         const bool hovered = state.hover == kHoverReleases;
         state.target->FillRoundedRectangle(D2D1::RoundedRect(releases, 5.0f, 5.0f),
                                            hovered ? accentBrush.Get() : surfaceBrush.Get());
-        drawText(state.target.Get(), state.valueFormat.Get(), L"Open releases page", releases,
+        // AN15: the fill alone read as plain text (the surface fill is
+        // the same token as the card behind it) - give the link the
+        // same bordered-button chrome as Restore/Cancel.
+        if (!hovered) {
+            state.target->DrawRoundedRectangle(D2D1::RoundedRect(releases, 5.0f, 5.0f),
+                                          state.mutedBorderBrush.Get(), 1.0f);
+        }
+        D2D1_RECT_F releasesText = releases;
+        releasesText.left += 10.0f * clipped.scale;
+        drawText(state.target.Get(), state.valueFormat.Get(), L"Open releases page", releasesText,
                  hovered ? backgroundBrush.Get() : textBrush.Get());
     }
 
@@ -1055,98 +1143,116 @@ void destroyWindow() {
     releaseSettingsAccessibility();
 }
 
+// AN6: one field's validation message (empty = valid), shared by the
+// OK gate (validate below, unchanged messages/order) and the new
+// validate-on-field-exit in setFocus. Messages only; no state touched.
+std::wstring fieldError(const State& state, int i) {
+    const std::wstring text = trim(state.values[i]);
+    switch (kFields[i].kind) {
+    case Kind::Bool:
+    case Kind::Cycle:
+        return {};
+    case Kind::Int: {
+        std::size_t used = 0;
+        int value = 0;
+        try {
+            value = std::stoi(text, &used);
+        } catch (...) {
+            return L"Enter a whole number.";
+        }
+        if (used != text.size()) {
+            return L"Enter a whole number.";
+        }
+        if (i == 0) {
+            if (value != 1) {
+                return L"Config version must be 1.";
+            }
+        } else if (kFields[i].key ==
+                   tapir::settings_keys::FieldId::WindowWidth) {
+            // AH10: the popup enforces a 320 floor (config.cpp keeps
+            // the default below it) - saving 200 here used to be silently
+            // rejected on reload. Validate at the same floor. The field
+            // is found by id, not by a hardcoded row index.
+            if (value < 320) {
+                return L"Width must be at least 320.";
+            }
+        } else if (value <= 0) {
+            return L"Enter a number greater than zero.";
+        }
+        return {};
+    }
+    case Kind::Float: {
+        std::size_t used = 0;
+        float value = 0.0f;
+        try {
+            value = std::stof(text, &used);
+        } catch (...) {
+            return L"Enter a number from 0.0 to 1.0.";
+        }
+        if (used != text.size() || value < 0.0f || value > 1.0f) {
+            return L"Enter a number from 0.0 to 1.0.";
+        }
+        return {};
+    }
+    case Kind::Color: {
+        Rgb parsed{};
+        if (!parseHexColor(text, parsed)) {
+            return L"Use a color like #2b2b2b.";
+        }
+        return {};
+    }
+    case Kind::Hotkey:
+        if (!hotkey::parse(text).has_value()) {
+            return L"Use Ctrl, Alt, Shift, or Win with one key.";
+        }
+        return {};
+    case Kind::Text:
+        if (text.empty()) {
+            return L"This field cannot be empty.";
+        }
+        return {};
+    case Kind::List: {
+        const auto items = splitList(text);
+        if (i == 22) {
+            for (const std::wstring& item : items) {
+                if (item != L"appsfolder" && item != L"startmenu") {
+                    return L"Use appsfolder and startmenu.";
+                }
+            }
+        }
+        return {};
+    }
+    }
+    return {};
+}
+
 int validate(State& state) {
     for (int i = 0; i < kFieldCount; ++i) {
-        const std::wstring text = trim(state.values[i]);
-        switch (kFields[i].kind) {
-        case Kind::Bool:
-        case Kind::Cycle:
-            break;
-        case Kind::Int: {
-            std::size_t used = 0;
-            int value = 0;
-            try {
-                value = std::stoi(text, &used);
-            } catch (...) {
-                state.error = L"Enter a whole number.";
-                return i;
-            }
-            if (used != text.size()) {
-                state.error = L"Enter a whole number.";
-                return i;
-            }
-            if (i == 0) {
-                if (value != 1) {
-                    state.error = L"Config version must be 1.";
-                    return i;
-                }
-            } else if (kFields[i].key ==
-                       tapir::settings_keys::FieldId::WindowWidth) {
-                // AH10: the popup enforces a 320 DIP floor (config.cpp keeps
-                // the default below it) - saving 200 here used to be silently
-                // rejected on reload. Validate at the same floor. The field
-                // is found by id, not by a hardcoded row index.
-                if (value < 320) {
-                    state.error = L"Width must be at least 320 DIP.";
-                    return i;
-                }
-            } else if (value <= 0) {
-                state.error = L"Enter a number greater than zero.";
-                return i;
-            }
-            break;
-        }
-        case Kind::Float: {
-            std::size_t used = 0;
-            float value = 0.0f;
-            try {
-                value = std::stof(text, &used);
-            } catch (...) {
-                state.error = L"Enter a number from 0.0 to 1.0.";
-                return i;
-            }
-            if (used != text.size() || value < 0.0f || value > 1.0f) {
-                state.error = L"Enter a number from 0.0 to 1.0.";
-                return i;
-            }
-            break;
-        }
-        case Kind::Color: {
-            Rgb parsed{};
-            if (!parseHexColor(text, parsed)) {
-                state.error = L"Use a color like #2b2b2b.";
-                return i;
-            }
-            break;
-        }
-        case Kind::Hotkey:
-            if (!hotkey::parse(text).has_value()) {
-                state.error = L"Use Ctrl, Alt, Shift, or Win with one key.";
-                return i;
-            }
-            break;
-        case Kind::Text:
-            if (text.empty()) {
-                state.error = L"This field cannot be empty.";
-                return i;
-            }
-            break;
-        case Kind::List: {
-            const auto items = splitList(text);
-            if (i == 22) {
-                for (const std::wstring& item : items) {
-                    if (item != L"appsfolder" && item != L"startmenu") {
-                        state.error = L"Use appsfolder and startmenu.";
-                        return i;
-                    }
-                }
-            }
-            break;
-        }
+        std::wstring message = fieldError(state, i);
+        if (!message.empty()) {
+            state.error = std::move(message);
+            state.errorField = i;
+            return i;
         }
     }
     state.error.clear();
+    state.errorField = -1;
     return -1;
+}
+
+// AN6: validate the field being left (after its edit is committed in
+// setFocus) and show its message immediately, instead of waiting for
+// OK. The move itself is not blocked - OK still jumps to the first
+// invalid field with the same message, exactly as before.
+void validateFieldOnExit(State& state, int field) {
+    std::wstring message = fieldError(state, field);
+    if (!message.empty()) {
+        state.error = std::move(message);
+        state.errorField = field;
+    } else if (state.errorField == field) {
+        state.error.clear();
+        state.errorField = -1;
+    }
 }
 
 void commitEdit(State& state) {
@@ -1168,7 +1274,13 @@ bool hasUnsavedEdits(const State& state) {
 
 void setFocus(State& state, int focus) {
     if (state.focus == focus) return;
+    const int outgoing = state.focus;
     commitEdit(state);
+    // AN6: leaving a field validates it now (focus-out / Tab-away /
+    // click-away all pass through here), in addition to the OK gate.
+    if (outgoing >= 0 && outgoing < kFieldCount) {
+        validateFieldOnExit(state, outgoing);
+    }
     state.focus = focus;
     state.edit.clear();
     state.caret = 0;
@@ -1230,6 +1342,7 @@ void resetField(State& state, int field) {
         state.caret = state.edit.size();
     }
     state.error.clear();
+    state.errorField = -1;
     InvalidateRect(state.hwnd, nullptr, FALSE);
 }
 
@@ -1244,6 +1357,7 @@ void resetAllFields(State& state) {
         state.caret = state.edit.size();
     }
     state.error.clear();
+    state.errorField = -1;
     InvalidateRect(state.hwnd, nullptr, FALSE);
 }
 
@@ -1309,6 +1423,7 @@ void accept(State& state) {
         const std::wstring failure = done(result);
         if (!failure.empty()) {
             state.error = failure;
+            state.errorField = -1;
             InvalidateRect(state.hwnd, nullptr, FALSE);
             return;
         }
@@ -3348,7 +3463,11 @@ bool open(HWND parent, const Settings& current, const Counts& counts, DoneCallba
 
     const float scale = static_cast<float>(state.dpi) / 96.0f;
     int width = static_cast<int>(640.0f * scale * state.textScale);
-    int height = static_cast<int>(600.0f * scale * state.textScale);
+    // AN14: 628 (was 600) so the Appearance tab's Muted row - the last
+    // fully-visible stacked row at the default size - fits whole above
+    // the help band instead of straddling the viewport bottom; the next
+    // row now clips cleanly at the boundary (rowUnitFullyVisible).
+    int height = static_cast<int>(628.0f * scale * state.textScale);
     POINT point{};
     GetCursorPos(&point);
     const HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
