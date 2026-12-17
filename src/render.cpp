@@ -21,7 +21,13 @@ using Microsoft::WRL::ComPtr;
 
 // The result-row title column starts 12 DIP past the icon tile (see
 // drawResultRow); the right inset is shared by the timestamp and the pin
-// marker so the right edge holds a value, never a type label.
+// marker (popup::resultRowRightInsetDip, scaled with the text factor) so
+// the right edge holds a value, never a type label.
+
+// One scrollbar weight everywhere (AO14): the result list, the details
+// pane and the More menu draw the same 4 DIP track + thumb, so the drag
+// bands the window derives from the recorded width match too.
+constexpr float kScrollThumbWidthDip = 4.0f;
 
 // Text-tier boxes inside the scaled result row (title 20, subtitle /
 // timestamp 16, details label 20) have no popup helper; scale them with
@@ -58,7 +64,11 @@ void configureFormat(IDWriteTextFormat* format) noexcept {
 void configureWrappedFormat(IDWriteTextFormat* format) noexcept {
     format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    format->SetWordWrapping(DWRITE_WORD_WRAPPING_WHOLE_WORD);
+    // AO7: the details pane is the only full-text surface and has no
+    // horizontal scroll, so unbreakable runs (URLs, hashes, base64) must
+    // break anywhere instead of being clipped past the pane edge; the
+    // measured height then wraps and the vertical scroll reaches all of it.
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
 }
 
 std::wstring_view trimLeading(std::wstring_view text) noexcept {
@@ -69,7 +79,15 @@ std::wstring_view trimLeading(std::wstring_view text) noexcept {
 }
 
 wchar_t tailDelimiter(std::wstring_view text) noexcept {
-    return text.find(L"://") == std::wstring_view::npos ? L'\\' : L'/';
+    // AO19: the classifier treats a `www.`-led string as a Link too, and a
+    // link's components split on '/', not '\' (which never occurs in it).
+    if (text.find(L"://") != std::wstring_view::npos) return L'/';
+    if (text.size() >= 4 && std::towlower(text[0]) == L'w' &&
+        std::towlower(text[1]) == L'w' && std::towlower(text[2]) == L'w' &&
+        text[3] == L'.') {
+        return L'/';
+    }
+    return L'\\';
 }
 
 } // namespace
@@ -90,6 +108,9 @@ struct Painter::Impl {
     PaletteColors colors;
     bool highContrast = false;
     ComPtr<IDWriteFactory> write;
+    // AO5: one ellipsis trimming sign for every trimmed layout, so a
+    // truncated title/status/details line shows `…` instead of a bare cut.
+    ComPtr<IDWriteInlineObject> trimmingSign;
     ComPtr<ID2D1SolidColorBrush> background;
     ComPtr<ID2D1SolidColorBrush> backgroundTint;
     ComPtr<ID2D1SolidColorBrush> foreground;
@@ -99,6 +120,9 @@ struct Painter::Impl {
     ComPtr<ID2D1SolidColorBrush> failureText;
     ComPtr<ID2D1SolidColorBrush> accent;
     ComPtr<ID2D1SolidColorBrush> selection;
+    // AO10: the query's own text selection needs a legible wash - the row
+    // selection brush (0.10 alpha) is nearly invisible behind glyphs.
+    ComPtr<ID2D1SolidColorBrush> textSelection;
     ComPtr<ID2D1SolidColorBrush> selectionForeground;
     ComPtr<ID2D1SolidColorBrush> hover;
     // AI1: the hover outline is an inspect cue, not a second selection -
@@ -139,6 +163,10 @@ struct Painter::Impl {
     std::uint64_t largeDetailsHash = 0;
     std::size_t largeDetailsSize = 0;
     float largeDetailsWidth = 0.0f;
+    // AO12: the slot also holds monospace layouts now, so the format is
+    // part of its key (same text at the same width in the other format
+    // must not be reused).
+    bool largeDetailsMono = false;
     CachedLayout largeDetailsLayout;
     // Mode-pill hit rects from the most recent search-row draw (DIPs);
     // empty while the menu's Actions pill is shown. Only the two mode
@@ -234,6 +262,7 @@ IDWriteTextFormat* formatFor(Impl& p, tapir::util::TextFormatId id) noexcept {
         case tapir::util::TextFormatId::label: return p.labelFormat.Get();
         case tapir::util::TextFormatId::key: return p.keyFormat.Get();
         case tapir::util::TextFormatId::details: return p.detailsFormat.Get();
+        case tapir::util::TextFormatId::detailsMono: return p.detailsMonoFormat.Get();
     }
     return nullptr;
 }
@@ -260,7 +289,7 @@ const CachedLayout* layoutFor(Impl& p, tapir::util::TextFormatId id,
     if (trim) {
         DWRITE_TRIMMING trimming{};
         trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
-        if (FAILED(layout->SetTrimming(&trimming, nullptr))) return nullptr;
+        if (FAILED(layout->SetTrimming(&trimming, p.trimmingSign.Get()))) return nullptr;
     }
     if (FAILED(layout->SetMaxWidth(maxWidth))) return nullptr;
 
@@ -279,7 +308,7 @@ const CachedLayout* layoutFor(Impl& p, tapir::util::TextFormatId id,
 }
 
 // Uncached layout for the few formats that have no TextFormatId slot (section
-// headers, mode pills, monospace details) and for tail-preserving trimming.
+// headers, mode pills) and for tail-preserving trimming.
 // The caller draws immediately, before the next custom layout is made.
 const CachedLayout* customLayout(Impl& p, IDWriteTextFormat* format,
                                  std::wstring_view text, float maxWidth, float height,
@@ -297,7 +326,7 @@ const CachedLayout* customLayout(Impl& p, IDWriteTextFormat* format,
         trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
         trimming.delimiter = delimiter;
         trimming.delimiterCount = 1;
-        if (FAILED(layout->SetTrimming(&trimming, nullptr))) return nullptr;
+        if (FAILED(layout->SetTrimming(&trimming, p.trimmingSign.Get()))) return nullptr;
     }
     if (FAILED(layout->SetMaxWidth(maxWidth))) return nullptr;
 
@@ -348,6 +377,10 @@ bool recreateBrushes(Impl& p) {
     ok = makeBrush(c.failureText, 1.0f, p.failureText) && ok;
     ok = makeBrush(c.accent, 1.0f, p.accent) && ok;
     ok = makeBrush(c.selection, selectionAlpha, p.selection) && ok;
+    // AO10: a stronger wash for the selected query text (the row fill's
+    // 0.10 alpha is imperceptible as a text highlight). HC keeps the
+    // solid ground the dedicated HC path already draws.
+    ok = makeBrush(c.selection, hc ? 1.0f : 0.35f, p.textSelection) && ok;
     ok = makeBrush(c.selectionForeground, 1.0f, p.selectionForeground) && ok;
     ok = makeBrush(hoverColor, hoverAlpha, p.hover) && ok;
     ok = makeBrush(hc ? c.foreground : c.accent, hc ? 1.0f : 0.55f,
@@ -422,6 +455,9 @@ bool createFormats(Impl& p) {
     configureFormat(p.statusNoticeFormat.Get());
     configureWrappedFormat(p.detailsFormat.Get());
     configureWrappedFormat(p.detailsMonoFormat.Get());
+    // AO5: one ellipsis sign shared by every trimmed layout (null on
+    // failure keeps the old bare-cut behavior).
+    p.write->CreateEllipsisTrimmingSign(p.textFormat.Get(), &p.trimmingSign);
     return true;
 }
 
@@ -481,11 +517,21 @@ wchar_t kindGlyph(clipboard::ClipboardKind kind) noexcept {
 void drawKindGlyph(Impl& p, clipboard::ClipboardKind kind,
                    const D2D1_RECT_F& tile, float scale) {
     const wchar_t glyph = kindGlyph(kind);
-    drawSegmentCustom(p, p.glyphFormat.Get(), p.muted.Get(),
-                      std::wstring_view(&glyph, 1),
-                      tile.left + 2.0f * scale, tile.top + 2.0f * scale,
-                      tile.right - tile.left - 4.0f * scale,
-                      tile.bottom - tile.top - 4.0f * scale, false);
+    const float boxW = tile.right - tile.left - 4.0f * scale;
+    const float boxH = tile.bottom - tile.top - 4.0f * scale;
+    if (boxW <= 0.0f || boxH <= 0.0f) return;
+    const CachedLayout* cached =
+        customLayout(p, p.glyphFormat.Get(), std::wstring_view(&glyph, 1),
+                     boxW, boxH, false);
+    if (cached == nullptr || cached->layout == nullptr) return;
+    // AO2: the shared glyph format is leading-aligned; center this draw on
+    // its layout (the letter tile's format already centers) so the kind
+    // glyph sits in the middle of the tile, not 2 DIP from its left edge.
+    cached->layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    p.target->DrawTextLayout(D2D1::Point2F(tile.left + 2.0f * scale,
+                                           tile.top + 2.0f * scale),
+                              cached->layout.Get(), p.muted.Get(),
+                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 // Fallback shown the moment an app row has no cached shell icon: a rounded
@@ -527,13 +573,14 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const float width = view.widthDip * scale;
     const float height = view.heightDip * scale;
     const float glyphX = 16.0f * scale;
-    // Glyph box scales with the text tier (W10); the text column shifts
-    // right by any growth past the 20 DIP base so the 40 DIP box at
-    // factor 2.0 (ends at 56 DIP) never crowds the text at 52 DIP.
+    // Glyph box scales with the text tier (W10); the text column below is
+    // 16 + box + 16 DIP, so a 40 DIP box at factor 2.0 (ends at 56 DIP)
+    // never crowds the text.
     const float glyphBoxDip = popup::searchGlyphBoxDip(p.textScale);
     const float glyphW = glyphBoxDip * scale;
-    // AB8: the 52 DIP text column scales with the factor (plus the
-    // glyph-box growth shift above), via the shared popup helper.
+    // AB8/AO20: the 52 DIP text column scales with the factor via the
+    // shared popup helper; it already contains the scaled glyph box and
+    // both 16 DIP gaps (the old extra glyph-box growth double-counted it).
     const float textX = popup::searchTextColumnDip(p.textScale) * scale;
 
     std::wstring_view active = view.activeModeLabel;
@@ -637,6 +684,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     if (textW <= 0.0f) {
         textW = std::min(24.0f * scale, std::max(0.0f, width - textX));
     }
+    // AO18: the pill group keeps its 16 DIP right margin. When the query
+    // box would run under it, the text gives way (its box shrinks to the
+    // group's left edge) instead of the group sliding into the 12 DIP
+    // right padding - the old shift guard was always true when a slot
+    // existed, so the group always ended at 12 DIP.
+    const float slotX = width - 16.0f * scale - slotW;
+    if (slotX > textX) textW = std::min(textW, slotX - textX);
     // Y7.8: clear last draw's pill rects BEFORE the early return below,
     // so a too-narrow frame cannot leave stale pills clickable.
     p.modePillCount = 0;
@@ -788,9 +842,12 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             if (first != last) {
                 const float x1 = relX(first);
                 const float x2 = relX(last);
+                // AO10: the dedicated text-selection wash (0.35), not the
+                // 0.10 row-fill brush, so the selected query reads as
+                // selected before a replace/delete.
                 p.target->FillRectangle(D2D1::RectF(x1, 12.0f * scale, x2,
                                                      height - 12.0f * scale),
-                                         p.selection.Get());
+                                         p.textSelection.Get());
             }
             drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), visibleText,
                          textX, 0.0f, textW, height);
@@ -822,18 +879,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                                  p.accent.Get());
     }
 
-    float x = width - 16.0f * scale - slotW;
-    // AM21b: the pill origin normally sits 4*scale inside the query
-    // text box's right padding (16 vs the box's 12 margin), so a query
-    // filling its box could lose its last glyphs under the pill fill
-    // (pills paint after the text). Start at the text box end instead -
-    // guarded so the pill group never overruns the 12*scale right
-    // margin in the starved clamp above, where the origin already sits
-    // far right of the box at every reachable width (320 DIP floor).
-    const float textBoxEnd = textX + textW;
-    if (x < textBoxEnd && textBoxEnd + slotW <= width - 12.0f * scale) {
-        x = textBoxEnd;
-    }
+    // AO18: the slot group starts at the 16 DIP right margin (slotX,
+    // computed with the text box above); the text box was already shrunk
+    // so it never runs under the pills.
+    float x = slotX;
     const float pillTop = (height - pillH * scale) * 0.5f;
     // Remember the mode pills' rects for click-to-switch hit-testing. Only
     // the Apps/Clipboard pill pair is clickable; the menu's Actions pill
@@ -939,10 +988,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         p.target->DrawRoundedRectangle(
             D2D1::RoundedRect(box, clearBoxW * 0.25f, clearBoxW * 0.25f),
             p.muted.Get(), scale);
-        constexpr std::wstring_view kClearMark = L"\u00D7";
-        const float markW = textWidth(p, tapir::util::TextFormatId::label, kClearMark,
+        // AJ11/AO17: clear affordance on the icon font (the same glyph
+        // family as every other affordance), centered in its square box.
+        constexpr wchar_t kClearGlyph = 0xE894; // Segoe Fluent Icons "Clear"
+        const std::wstring_view clearGlyph(&kClearGlyph, 1);
+        const float markW = textWidth(p, tapir::util::TextFormatId::glyph, clearGlyph,
                                       clearBoxW, clearBoxW);
-        drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), kClearMark,
+        drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(), clearGlyph,
                     x + (clearBoxW - markW) * 0.5f, boxTop, clearBoxW, clearBoxW);
         p.clearShown = true;
         p.clearLeftDip = x / scale;
@@ -1000,6 +1052,8 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
                 textWidthCustom(p, format, L"\u2026", wide, h) > remaining) {
                 return; // below one ellipsis width: draw nothing (W9)
             }
+            // AO4: the search runs in code units; never cut a surrogate pair.
+            lo = popup::snapToCodePointBoundary(part, lo);
             std::wstring fitted(part.substr(0, lo));
             fitted.push_back(L'\u2026');
             used += drawSegmentCustom(p, format, brush, fitted, x + used, y,
@@ -1021,16 +1075,30 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
         }
     };
     // viaAlias sets matchedCount to 0, so alias matches draw a plain title.
+    // AO11: scoring indices are UTF-16 code units and can point inside a
+    // surrogate pair. Snap each to its code-point start and coalesce
+    // adjacent matches into one strong run, so a pair (or base + mark)
+    // matched on several units draws whole, once, instead of as isolated
+    // surrogates or detached marks.
     for (std::size_t i = 0; i < row.matchedCount && used < maxW; ++i) {
-        const std::size_t match = row.matched[i];
+        const std::size_t match =
+            popup::snapToCodePointBoundary(row.title, row.matched[i]);
         if (match < pos || match >= row.title.size()) continue;
+        std::size_t end = popup::nextCodePointBoundary(row.title, match);
+        while (i + 1 < row.matchedCount) {
+            const std::size_t next =
+                popup::snapToCodePointBoundary(row.title, row.matched[i + 1]);
+            if (next > end) break;
+            end = std::max(end, popup::nextCodePointBoundary(row.title, next));
+            ++i;
+        }
         if (match > pos) {
             drawPart(tapir::util::TextFormatId::title, bodyBrush,
                       row.title.substr(pos, match - pos), 0);
         }
         drawPart(tapir::util::TextFormatId::titleStrong, matchBrush,
-                 row.title.substr(match, 1), 0);
-        pos = match + 1;
+                 row.title.substr(match, end - match), 0);
+        pos = end;
     }
     if (pos < row.title.size() && used < maxW) {
         const int tailMode = row.tailEllipsis ? 1 : (row.simpleTailEllipsis ? 2 : 0);
@@ -1081,10 +1149,12 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         const float hoverPillTop = area.top;
         const float hoverPillBottom = area.bottom;
         if (hoverPillBottom > hoverPillTop) {
+            // AO6: the HC hover ground is `surface`, not the highlight ground
+            // selectionForeground was derived for - the accent is corrected
+            // against both window and surface, so it stays legible there.
             fillRounded(p, D2D1::RectF(width - 18.0f * scale, hoverPillTop,
                                       width - 14.0f * scale, hoverPillBottom),
-                        2.0f * scale,
-                        highContrast ? p.selectionForeground.Get() : p.accent.Get());
+                        2.0f * scale, p.accent.Get());
         }
     }
 
@@ -1151,7 +1221,10 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     // edge at marker.left - gap) and the title reserves stamp+gap on top
     // of the marker reserve — neither glyph nor title collides.
     float titleW = textW;
-    float stampRightDip = width / scale - popup::kResultRowRightInsetDip;
+    // AO3: the trailing column's inset scales with the text factor, the same
+    // helper the title reserve and pinMarkerLayout use, so the timestamp and
+    // the pin marker above it stop on one right edge at every factor.
+    float stampRightDip = width / scale - popup::resultRowRightInsetDip(p.textScale);
     if (row.pinned) {
         const popup::PinMarker marker =
             popup::pinMarkerLayout(width / scale, titleLeftDip, factor);
@@ -1324,6 +1397,28 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
         drawSegment(p, labelFormat, labelBrush, label, x + 20.0f * scale, rowY,
                      menuWidth - 32.0f * scale, rowHeight - 2.0f * scale);
     }
+    // AO8: the card is a scrolling viewport when the work-area cap hides rows;
+    // the list's 4 DIP track + accent thumb at the card's right edge is the
+    // overflow cue (same pure geometry, shown only when rows differ).
+    {
+        const float trackTop = y + headerHeight + rowPad * scale;
+        const float trackHeightDip =
+            popup::menuRowHeightDip(factor) * static_cast<float>(count);
+        const popup::ScrollThumbGeometry thumb = popup::listScrollThumb(
+            menu.rowCount, count, firstRow, trackHeightDip);
+        if (thumb.show) {
+            const float trackX = x + menuWidth - 8.0f * scale;
+            const float trackBottom = trackTop + trackHeightDip * scale;
+            fillRounded(p, D2D1::RectF(trackX, trackTop,
+                                        trackX + kScrollThumbWidthDip * scale,
+                                        trackBottom), scale, p.separator.Get());
+            const float thumbTop = trackTop + thumb.offsetDip * scale;
+            fillRounded(p, D2D1::RectF(trackX, thumbTop,
+                                        trackX + kScrollThumbWidthDip * scale,
+                                        thumbTop + thumb.heightDip * scale),
+                         scale, p.accent.Get());
+        }
+    }
     return y + menuHeight;
 }
 
@@ -1374,6 +1469,9 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
     const float textH = contentBottom - textY;
     DWRITE_TEXT_METRICS metrics{};
     bool hasMetrics = false;
+    // AO15: the line-snapped offset the text was drawn at; the scroll thumb
+    // below must use the same value (0 until the layout measured).
+    float paintedScrollPx = 0.0f;
     if (textH > 0.0f) {
         bool hasText = false;
         for (const wchar_t ch : view.text) {
@@ -1383,13 +1481,17 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
             }
         }
         if (hasText) {
+            // AO12: mono details takes the same cache path as proportional
+            // text - the format id is part of the layout key, so the two
+            // never collide, and large text of either format reuses the
+            // one slot below.
+            const tapir::util::TextFormatId detailsId =
+                view.monospace ? tapir::util::TextFormatId::detailsMono
+                               : tapir::util::TextFormatId::details;
             const CachedLayout* cached = nullptr;
-            if (view.monospace) {
-                cached = customLayout(p, p.detailsMonoFormat.Get(), view.text,
-                                       contentW, 1.0e6f, false);
-            } else if (view.text.size() <= kMaxCachedDetailsChars) {
-                cached = layoutFor(p, tapir::util::TextFormatId::details,
-                                    view.text, contentW, 1.0e6f, false, true);
+            if (view.text.size() <= kMaxCachedDetailsChars) {
+                cached = layoutFor(p, detailsId, view.text, contentW, 1.0e6f,
+                                    false, true);
             } else {
                 // AJ10: text above the bounded cache's cap gets one dedicated
                 // slot, so wheel notches and hover churn on the same entry
@@ -1404,21 +1506,25 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                 if (p.largeDetailsLayout.layout != nullptr &&
                     hash == p.largeDetailsHash &&
                     view.text.size() == p.largeDetailsSize &&
-                    contentW == p.largeDetailsWidth) {
+                    contentW == p.largeDetailsWidth &&
+                    view.monospace == p.largeDetailsMono) {
                     cached = &p.largeDetailsLayout;
                 } else {
                     const CachedLayout* made = layoutFor(
-                        p, tapir::util::TextFormatId::details, view.text,
+                        p, detailsId, view.text,
                         contentW, 1.0e6f, false, false);
                     if (made != nullptr) {
                         p.largeDetailsHash = hash;
                         p.largeDetailsSize = view.text.size();
                         p.largeDetailsWidth = contentW;
+                        p.largeDetailsMono = view.monospace;
                         p.largeDetailsLayout = *made;
                         cached = &p.largeDetailsLayout;
                     }
                 }
             }
+            // AO15: the thumb must use the same line-snapped offset the
+            // text is drawn at, so keep the painted value here.
             if (cached != nullptr && cached->layout != nullptr) {
                 float scroll = view.scrollDip * scale;
                 if (SUCCEEDED(cached->layout->GetMetrics(&metrics))) {
@@ -1442,6 +1548,7 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                                      maxScrollPx / scale) *
                                  scale;
                     }
+                    paintedScrollPx = scroll;
                 }
                 p.target->PushAxisAlignedClip(
                     D2D1::RectF(contentX, textY, contentX + contentW, contentBottom),
@@ -1491,26 +1598,32 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
 
     // Track + thumb only when the content actually overflows the pane.
     if (hasMetrics && metrics.height > textH + scale) {
-        const float trackX = x + width - 6.0f * scale;
+        // AO14: the details pane uses the same 4 DIP track/thumb as the
+        // result list (right edge 4 DIP inside the pane, like the list's),
+        // so the window's 16 DIP drag band is identical for both.
+        const float trackX = x + width - 8.0f * scale;
         const float trackTop = y + pad + labelH + 8.0f * scale;
         const float trackH = contentBottom - trackTop;
         if (trackH > 0.0f) {
-            fillRounded(p, D2D1::RectF(trackX, trackTop, trackX + 2.0f * scale,
+            fillRounded(p, D2D1::RectF(trackX, trackTop,
+                                        trackX + kScrollThumbWidthDip * scale,
                                         trackTop + trackH), scale, p.separator.Get());
             const float visible = std::clamp(textH / std::max(metrics.height, textH),
                                               0.05f, 1.0f);
             const float thumbH = std::max(8.0f * scale, trackH * visible);
             const float maxScroll = std::max(scale, metrics.height - textH);
-            const float scroll = std::clamp(view.scrollDip * scale, 0.0f, maxScroll);
+            // AO15: same snapped offset the text was drawn at.
+            const float scroll = std::clamp(paintedScrollPx, 0.0f, maxScroll);
             const float thumbY = trackTop + (trackH - thumbH) * (scroll / maxScroll);
-            fillRounded(p, D2D1::RectF(trackX, thumbY, trackX + 2.0f * scale,
+            fillRounded(p, D2D1::RectF(trackX, thumbY,
+                                        trackX + kScrollThumbWidthDip * scale,
                                         thumbY + thumbH), scale, p.accent.Get());
             // AJ9: record the same geometry the list thumb records, so the
             // window can drag this thumb instead of leaving it inert.
             p.detailsThumb.shown = true;
             p.detailsThumb.leftDip = trackX / scale;
             p.detailsThumb.topDip = thumbY / scale;
-            p.detailsThumb.widthDip = 2.0f;
+            p.detailsThumb.widthDip = kScrollThumbWidthDip;
             p.detailsThumb.heightDip = thumbH / scale;
             p.detailsThumb.trackTopDip = trackTop / scale;
             p.detailsThumb.trackHeightDip = trackH / scale;
@@ -1570,6 +1683,8 @@ std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view te
         return {};
     }
     if (wordBoundary) lo = popup::wordBoundaryPrefixLength(text, lo);
+    // AO4: the binary search runs in code units; never cut a surrogate pair.
+    lo = popup::snapToCodePointBoundary(text, lo);
     std::wstring fitted(text.substr(0, lo));
     fitted.push_back(L'\u2026');
     return fitted;
@@ -2178,6 +2293,7 @@ void Painter::applySettings(const Settings& settings) {
     impl_->layoutCache.clear();
     impl_->largeDetailsLayout.layout.Reset();
     impl_->largeDetailsHash = 0;
+    impl_->largeDetailsMono = false;
     if (!recreateBrushes(*impl_)) return;
     // Recreate formats when the font or the Windows text-size factor moved
     // (createFormats re-reads the factor and stores it).
@@ -2212,6 +2328,7 @@ void Painter::draw(const PaletteView& view) {
         p.layoutCache.clear();
         p.largeDetailsLayout.layout.Reset();
         p.largeDetailsHash = 0;
+        p.largeDetailsMono = false;
         if (!createFormats(p)) return;
     }
     const float textFactor = p.textScale;
@@ -2261,7 +2378,15 @@ void Painter::draw(const PaletteView& view) {
                                  ? static_cast<float>(headerCount) * headerHeight +
                                        shownRows * rowHeight + barHeight
                                  : 0.0f;
-    const float contentHeight = searchHeight + listHeight;
+    // AO1: a live status sentence in the compact collapsed state gets one
+    // command-bar line under the search row (desiredHeightDip reserves the
+    // same line), so Esc's dismiss step has a visible target. The open menu
+    // draws its own bar below the card instead.
+    const bool statusOnlyLine =
+        !listVisible && view.menu.rows == nullptr && !view.status.empty();
+    const float contentHeight =
+        searchHeight + listHeight +
+        (statusOnlyLine ? popup::commandBarHeightDip(textFactor) * scale : 0.0f);
     const float height = showDetails ? view.details.heightDip * scale : contentHeight;
     if (width <= 0.0f || height <= 0.0f) return;
 
@@ -2384,16 +2509,17 @@ void Painter::draw(const PaletteView& view) {
             // selected row out of the window, a short chevron in the right
             // gutter of the nearest edge row points toward it (apex up when
             // the selection is above, down when below). The gutter spot
-            // (centered 14 DIP from the edge, arms ±6) stays clear of the
-            // icon tile, the right-inset timestamp zone and the 3 DIP thumb
-            // track at -6..-3; the chevron hugs the row's edge band, clear
-            // of the title/subtitle lines, and is clipped to the edge row's
-            // rect so it can never paint into a neighbouring row.
+            // (centered 18 DIP from the edge, arms ±6) stays clear of the
+            // icon tile, the right-inset timestamp zone and the 4 DIP thumb
+            // track at -8..-4 (its right arm ends 12 DIP from the edge);
+            // the chevron hugs the row's edge band, clear of the
+            // title/subtitle lines, and is clipped to the edge row's rect so
+            // it can never paint into a neighbouring row.
             if (!anySelectedVisible && view.rowCount > 0 && view.totalRowCount > 0 &&
                 view.selectedRow < view.totalRowCount) {
                 const bool above = view.selectedRow < view.firstVisibleRow;
                 const float edgeTop = above ? firstRowTop : y - rowHeight;
-                const float cx = listWidth - 14.0f * scale;
+                const float cx = listWidth - 18.0f * scale;
                 const float apexY = above ? edgeTop + 2.0f * scale
                                           : y - 2.0f * scale;
                 const float armY = above ? edgeTop + 7.0f * scale
@@ -2423,19 +2549,22 @@ void Painter::draw(const PaletteView& view) {
                 view.totalRowCount, view.rowCount, view.firstVisibleRow, trackHeightDip);
             if (thumb.show) {
                 const float trackX = listWidth - 8.0f * scale;
-                fillRounded(p, D2D1::RectF(trackX, searchHeight, trackX + 4.0f * scale, y),
+                fillRounded(p, D2D1::RectF(trackX, searchHeight,
+                                            trackX + kScrollThumbWidthDip * scale, y),
                             scale, p.separator.Get());
                 const float thumbTop = searchHeight + thumb.offsetDip * scale;
-                fillRounded(p, D2D1::RectF(trackX, thumbTop, trackX + 4.0f * scale,
+                fillRounded(p, D2D1::RectF(trackX, thumbTop,
+                                            trackX + kScrollThumbWidthDip * scale,
                                             thumbTop + thumb.heightDip * scale),
                             scale, p.accent.Get());
                 // AH15: record the geometry so the window can drag it.
                 p.scrollThumb.shown = true;
                 p.scrollThumb.leftDip = trackX / scale;
                 p.scrollThumb.topDip = thumbTop / scale;
-                // AJ12: record the width actually drawn (4 DIP), so the
-                // documented 16 DIP drag band (4 + 6 + 6) is the real one.
-                p.scrollThumb.widthDip = 4.0f;
+                // AJ12/AO14: record the width actually drawn, so the
+                // documented 16 DIP drag band (4 + 6 + 6) is the real one
+                // and matches the details pane's.
+                p.scrollThumb.widthDip = kScrollThumbWidthDip;
                 p.scrollThumb.heightDip = thumb.heightDip;
                 p.scrollThumb.trackTopDip = searchHeight / scale;
                 p.scrollThumb.trackHeightDip = trackHeightDip;
@@ -2444,6 +2573,13 @@ void Painter::draw(const PaletteView& view) {
             }
         }
         drawCommandBar(p, view.commands, view.status, y, listWidth, barHeight, scale);
+    } else if (statusOnlyLine) {
+        // AO1: collapsed list, live sentence: one bar line carrying only the
+        // status (no caps - the collapsed state never showed them).
+        CommandBarView statusBar;
+        statusBar.barLines = 1;
+        drawCommandBar(p, statusBar, view.status, searchHeight, listWidth,
+                       popup::commandBarHeightDip(textFactor) * scale, scale);
     }
     if (showDetails) {
         drawDetailsPane(p, view.details, listWidth, 0.0f, paneWidth, height, scale);
@@ -2473,6 +2609,7 @@ void Painter::clearTextCache() noexcept {
         impl_->layoutCache.clear();
         impl_->largeDetailsLayout.layout.Reset();
         impl_->largeDetailsHash = 0;
+        impl_->largeDetailsMono = false;
     }
 }
 

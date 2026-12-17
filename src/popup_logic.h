@@ -175,6 +175,10 @@ bool queryChangedByEdit(std::wstring_view before, std::wstring_view now) noexcep
 // Visible-row position of the selection for the slide animation, or -1
 // when it sits above the window (guards the size_t subtraction underflow).
 int slideVisibleRow(std::size_t selected, std::size_t scrollOffset) noexcept;
+// AO13: whether the selection slide animates this move at all. Only an
+// adjacent-row move stays visible for the whole slide (the pill is clipped
+// to the selected row's band); a multi-row jump snaps.
+bool selectionSlideAdjacent(std::size_t fromRow, std::size_t toRow) noexcept;
 // Row/bar heights at a text-scale factor (bases 62/48/40 DIP, rounded;
 // identical to the bases at factor 1.0). Window sizing uses these so the
 // popup geometry follows the scaled text tiers.
@@ -409,6 +413,11 @@ bool captureFollowKeyNeedsDerivation(bool alreadyPending, bool hadSelection,
 // surrogate-pair split (never between a high and a low surrogate).
 std::size_t snapToCodePointBoundary(std::wstring_view text,
                                     std::size_t offset) noexcept;
+// AO11: the companion extension - the offset just past the code point at
+// `offset` (clamped to the end), so a snapped match index can cover its
+// whole surrogate pair.
+std::size_t nextCodePointBoundary(std::wstring_view text,
+                                  std::size_t offset) noexcept;
 
 // One command-bar cap block's texts for the wrap estimator below.
 // `yieldRank` mirrors the renderer's measured precedence net: when the
@@ -494,7 +503,8 @@ struct BarLayoutDecision {
     // whenever present; caps placement never depends on it.
     bool statusOwnLine = false;
     // AE6: total bar lines = (statusOwnLine ? 1 : 0) + caps lines
-    // (2 when caps overflow line 1, else 1).
+    // (2 when a cap flows to line 2, else 1 - AO9: an ellipsized primary
+    // stays on one caps line).
     int barLines = 1;
 };
 BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
@@ -517,11 +527,12 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   // the factor-1.0 unit tests pass 16.0f.
                                   float rightReserveDip) noexcept;
 // Z2: whether a (measured or estimated) decision needs the second caps
-// line: any left cap yielded off caps line 1, the primary ellipsizes,
-// or a right cap is hidden. A too-wide status sentence never wraps
-// anything (AE6: it owns its line below the caps and middle-shortens
-// there). The painter records this verdict from its measured decision;
-// the window compares it with the height verdict.
+// line: any left cap yielded off caps line 1 or a right cap is hidden.
+// AO9: an ellipsized primary does NOT count - it shrinks on line 1 and
+// never flows to line 2. A too-wide status sentence never wraps anything
+// (AE6: it owns its line below the caps and middle-shortens there). The
+// painter records this verdict from its measured decision; the window
+// compares it with the height verdict.
 bool barLayoutNeedsWrap(const BarLayoutDecision& decision) noexcept;
 // Z2: height verdict (estimated, sizes the window) vs drawn verdict
 // (measured by the painter) disagree — the bounded feedback case.
@@ -701,8 +712,8 @@ float detailsScrollForThumbTop(float thumbTopDip, float trackHeightDip,
 float detailsKeyboardScrollStepDip() noexcept;
 float detailsKeyboardScrollDip(float currentDip, float maxDip, int direction) noexcept;
 // AB8: widths/insets that scale with the text factor (bases 52/24/16/16
-// DIP, identical at factor 1.0; the search text column also shifts right
-// by the glyph box's growth past its 20 DIP base, as before).
+// DIP, identical at factor 1.0; AO20: the search text column is the scaled
+// 52 DIP base, which already contains the glyph box and both 16 DIP gaps).
 float searchTextColumnDip(float textScale) noexcept;
 float resultTileLeftDip(float textScale) noexcept;
 float resultRowRightInsetDip(float textScale) noexcept;

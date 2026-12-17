@@ -300,6 +300,14 @@ TEST_CASE("slideVisibleRow underflows to -1 above the window") {
     CHECK_EQ(slideVisibleRow(0, 5), -1);
 }
 
+TEST_CASE("AO13 only a one-row selection move animates the slide") {
+    CHECK(tapir::popup::selectionSlideAdjacent(3, 4));
+    CHECK(tapir::popup::selectionSlideAdjacent(4, 3));
+    CHECK_FALSE(tapir::popup::selectionSlideAdjacent(3, 3));
+    CHECK_FALSE(tapir::popup::selectionSlideAdjacent(0, 8));
+    CHECK_FALSE(tapir::popup::selectionSlideAdjacent(8, 0));
+}
+
 TEST_CASE("scaled row heights match the bases at factor 1 and round up sensibly") {
     CHECK_EQ(searchRowHeightDip(1.0f), 62.0f);
     CHECK_EQ(resultRowHeightDip(1.0f), 48.0f);
@@ -646,6 +654,25 @@ TEST_CASE("decideBarLayout wrapped mode anchors right caps and flows left caps t
     CHECK_FALSE(d.statusEllipsized);
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(250.0f));
     CHECK_EQ(d.barLines, 2);
+}
+
+TEST_CASE("AO9 an ellipsized primary alone keeps the bar on one caps line") {
+    using tapir::popup::BarCapText;
+    // No left caps can yield; wrapped mode keeps both right caps anchored;
+    // the caps alone still overflow, so the primary ellipsizes - but nothing
+    // flows to line 2, so the bar must stay one caps line (the old verdict
+    // grew a blank second line under the caps).
+    const std::array<BarCapText, 2> right{BarCapText{L"Enter", L" Paste"},
+                                          BarCapText{L"Ctrl+K", L" Actions"}};
+    const std::array<float, 2> rightW{300.0f, 120.0f};
+    const BarLayoutDecision d = decideBarLayout(
+        320.0f, true, 16.0f, {}, {}, right, rightW, 0.0f, 0.0f, false, 16.0f);
+    CHECK(d.primaryEllipsized);
+    CHECK_FALSE(d.leftCapYielded);
+    CHECK(d.rightShown[0]);
+    CHECK(d.rightShown[1]);
+    CHECK_FALSE(tapir::popup::barLayoutNeedsWrap(d));
+    CHECK_EQ(d.barLines, 1);
 }
 
 TEST_CASE("details footer and tile heights scale with the text factor") {
@@ -1615,7 +1642,8 @@ TEST_CASE("Z2 measured bar verdict drives the wrap decision") {
     CHECK(tapir::popup::barLayoutNeedsWrap(yielded));
     BarLayoutDecision ellipsizedPrimary = fit;
     ellipsizedPrimary.primaryEllipsized = true;
-    CHECK(tapir::popup::barLayoutNeedsWrap(ellipsizedPrimary));
+    // AO9: the primary shrinks on line 1; alone it never needs line 2.
+    CHECK_FALSE(tapir::popup::barLayoutNeedsWrap(ellipsizedPrimary));
     BarLayoutDecision ellipsizedStatus = fit;
     ellipsizedStatus.statusEllipsized = true;
     // AE6: a too-wide status middle-shortens on its own line; it never
@@ -1772,6 +1800,21 @@ TEST_CASE("AA7.8 caret offsets snap to a code-point boundary") {
     CHECK_EQ(tapir::popup::snapToCodePointBoundary(lone, 2), 2U);
 }
 
+TEST_CASE("AO11 matched offsets extend over the whole code point") {
+    const std::wstring text = std::wstring{L"a"} + wchar_t{0xD83D} +
+                              wchar_t{0xDE00} + L"b";
+    // Ordinary chars extend one unit; a pair start extends over both.
+    CHECK_EQ(tapir::popup::nextCodePointBoundary(text, 0), 1U);
+    CHECK_EQ(tapir::popup::nextCodePointBoundary(text, 1), 3U);
+    CHECK_EQ(tapir::popup::nextCodePointBoundary(text, 2), 3U);
+    CHECK_EQ(tapir::popup::nextCodePointBoundary(text, 3), 4U);
+    CHECK_EQ(tapir::popup::nextCodePointBoundary(text, 4), 4U);
+    // Lone trailing high surrogate is one unit; past-the-end clamps.
+    const std::wstring lone = std::wstring{L"x"} + wchar_t{0xD83D};
+    CHECK_EQ(tapir::popup::nextCodePointBoundary(lone, 1), 2U);
+    CHECK_EQ(tapir::popup::nextCodePointBoundary(lone, 99), 2U);
+}
+
 TEST_CASE("AB2 delete cap label names the text action under text context") {
     // AC1 truth table (label only; AA2 keyboard semantics unchanged):
     // empty query, collapsed caret -> entry Delete.
@@ -1851,7 +1894,9 @@ TEST_CASE("AB7 keyboard pane scroll clamps to the measured maximum") {
 
 TEST_CASE("AB8 widths and insets scale with the text factor at factor 1 unchanged") {
     CHECK_EQ(tapir::popup::searchTextColumnDip(1.0f), 52.0f);
-    CHECK_EQ(tapir::popup::searchTextColumnDip(2.0f), 124.0f);
+    // AO20: the column is the scaled 52 DIP base alone (16 + box + 16):
+    // the glyph box is already inside it, so it is not added again.
+    CHECK_EQ(tapir::popup::searchTextColumnDip(2.0f), 104.0f);
     CHECK_EQ(tapir::popup::resultTileLeftDip(1.0f), 24.0f);
     CHECK_EQ(tapir::popup::resultTileLeftDip(2.0f), 48.0f);
     CHECK_EQ(tapir::popup::resultRowRightInsetDip(1.0f), 16.0f);

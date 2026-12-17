@@ -736,7 +736,13 @@ int desiredHeightDip(const AppState& app) noexcept {
     }
     const bool listVisible = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
-    if (!listVisible) return static_cast<int>(searchHeight);
+    if (!listVisible) {
+        // AO1: a live status sentence owns one command-bar line under the
+        // search row even in the compact collapsed state (the painter draws
+        // it there), so Esc's dismiss step has a visible target.
+        return static_cast<int>(searchHeight +
+                                (app.statusText.empty() ? 0.0f : commandBarHeight));
+    }
     // AE3: rows are the work-area-fitting count (draw/hit-test agree);
     // the empty state still occupies one row.
     const int rows = static_cast<int>(fittingRowCount(app));
@@ -1979,7 +1985,13 @@ void snapSelection(AppState& app) {
 
 void beginSelectionSlide(AppState& app, std::size_t fromRow, std::size_t toRow) {
     app.selectionAnimation.snap();
-    if (fromRow == toRow || app.popup == nullptr || !motionAllowed(app)) return;
+    // AO13: only an adjacent-row move animates. The pill is clipped to the
+    // selected row's band, so a multi-row jump (paging) spent most of its
+    // travel clipped away and read as a late wipe; snap those instead.
+    if (!popup::selectionSlideAdjacent(fromRow, toRow) || app.popup == nullptr ||
+        !motionAllowed(app)) {
+        return;
+    }
     app.selectionFromRow = fromRow;
     app.selectionToRow = toRow;
     const std::int64_t now = static_cast<std::int64_t>(GetTickCount64());

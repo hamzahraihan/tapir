@@ -18,6 +18,9 @@ enum class TextFormatId : unsigned char {
     label,
     key,
     details,
+    // AO12: monospace details text caches under its own id so a layout
+    // made with the mono format is never reused for the proportional one.
+    detailsMono,
 };
 
 struct TextLayoutKey {

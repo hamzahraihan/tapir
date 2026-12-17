@@ -314,6 +314,14 @@ int slideVisibleRow(std::size_t selected, std::size_t scrollOffset) noexcept {
     return selected >= scrollOffset ? static_cast<int>(selected - scrollOffset) : -1;
 }
 
+bool selectionSlideAdjacent(std::size_t fromRow, std::size_t toRow) noexcept {
+    // AO13: the selection pill is clipped to the selected row's band, so only
+    // a one-row move stays visible for the whole slide; a paging jump snaps.
+    if (fromRow == toRow) return false;
+    const std::size_t span = fromRow > toRow ? fromRow - toRow : toRow - fromRow;
+    return span == 1;
+}
+
 namespace {
 float scaledHeightDip(float baseDip, float textScale) noexcept {
     return std::round(baseDip * textScale);
@@ -716,6 +724,20 @@ std::size_t snapToCodePointBoundary(std::wstring_view text,
   return input::snapCodePointBoundary(text, offset);
 }
 
+std::size_t nextCodePointBoundary(std::wstring_view text,
+                                 std::size_t offset) noexcept {
+  // AO11: the other half of the snap rule - the offset just past the code
+  // point starting at (or containing) `offset`, clamped to the end. Uses
+  // the canonical snap rule instead of re-testing surrogates: when the
+  // next unit would land mid-pair, snap pulls it back and we step two.
+  if (offset >= text.size()) return text.size();
+  std::size_t end = offset + 1;
+  if (end < text.size() && input::snapCodePointBoundary(text, end) != end) {
+    end = offset + 2;
+  }
+  return end < text.size() ? end : text.size();
+}
+
 namespace {
 // Per-character estimates (DIP at textScale 1) for the key-cap (11pt),
 // label (11pt) and status (12pt semibold) tiers, taken from DirectWrite
@@ -955,11 +977,11 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
     decision.statusEllipsized = false;
   }
   (void)floorDip; // AE6: the floor no longer gates caps; kept for API shape.
-  bool capsOverflow = decision.primaryEllipsized || decision.leftCapYielded;
-  for (std::size_t i = 0; i < decision.rightCount; ++i) {
-    if (!decision.rightShown[i]) capsOverflow = true;
-  }
-  decision.barLines = (hasStatus ? 1 : 0) + (capsOverflow ? 2 : 1);
+  // AO9: the second caps line exists only when a cap actually flows to it
+  // (shared verdict with barLayoutNeedsWrap); an ellipsized primary alone
+  // stays a one-line bar.
+  decision.barLines =
+      (hasStatus ? 1 : 0) + (barLayoutNeedsWrap(decision) ? 2 : 1);
   return decision;
 }
 
@@ -1009,9 +1031,10 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
 }
 
 bool barLayoutNeedsWrap(const BarLayoutDecision& decision) noexcept {
-  // AE6: wrap = caps overflow line 1. A too-wide status sentence no
-  // longer wraps anything (it owns its line and middle-shortens there).
-  if (decision.primaryEllipsized) return true;
+  // AE6: wrap = caps overflow line 1 ONTO line 2. A primary that ellipsizes
+  // shrinks its label on line 1 (AO9: it used to count as a wrap and grow an
+  // empty second caps line); only a yielded left cap or a hidden right cap
+  // actually flows somewhere else.
   if (decision.leftCapYielded) return true;
   for (std::size_t i = 0; i < decision.rightCount; ++i) {
     if (!decision.rightShown[i]) return true;
@@ -1279,10 +1302,10 @@ float detailsKeyboardScrollDip(float currentDip, float maxDip, int direction) no
 }
 
 float searchTextColumnDip(float textScale) noexcept {
-  // Scaled 52 DIP base plus the glyph box's growth past its 20 DIP base
-  // (the pre-AB8 shift right so the scaled box never crowds the text).
-  return scaledHeightDip(52.0f, textScale) +
-         std::max(0.0f, searchGlyphBoxDip(textScale) - 20.0f);
+  // AO20: 16 DIP gap + scaled glyph box + 16 DIP gap = scaled 52 DIP base,
+  // which already contains both gaps and the box; the old extra glyph-box
+  // growth past 20 DIP double-counted the box at factors > 1.
+  return scaledHeightDip(52.0f, textScale);
 }
 
 float resultTileLeftDip(float textScale) noexcept {
