@@ -348,6 +348,17 @@ float menuRowHeightDip(float textScale) noexcept {
     return scaledHeightDip(36.0f, textScale);
 }
 
+float helpMenuRowHeightDip(float textScale) noexcept {
+    // AQ6: help explanations wrap, so a help row is two action rows tall -
+    // two 14pt lines fit at every text factor (the row and the text scale
+    // together).
+    return scaledHeightDip(72.0f, textScale);
+}
+
+float menuRowPitchDip(bool help, float textScale) noexcept {
+    return help ? helpMenuRowHeightDip(textScale) : menuRowHeightDip(textScale);
+}
+
 float menuTopGapDip(float textScale) noexcept {
     return scaledHeightDip(8.0f, textScale);
 }
@@ -1284,15 +1295,19 @@ bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
 
 std::size_t menuVisibleCountFromBarLines(float workDip, float textScale,
                                          bool namesItem, float barLines,
-                                         std::size_t totalRows) noexcept {
+                                         std::size_t totalRows,
+                                         bool help) noexcept {
+  // AQ6: help rows are two action rows tall (wrapped explanations), so the
+  // viewport math uses the same pitch the painter and hit-testing do.
+  const float rowHeight = menuRowPitchDip(help, textScale);
   const float fixed = searchRowHeightDip(textScale) + menuTopGapDip(textScale) +
                       (namesItem ? sectionHeaderHeightDip(textScale) : 0.0f) +
                       menuCardPaddingDip(textScale) +
                       commandBarHeightDip(textScale) * barLines;
   const float available =
       workDip > 0.0f ? std::max(0.0f, workDip - fixed)
-                     : static_cast<float>(totalRows) * menuRowHeightDip(textScale);
-  return menuVisibleRowCount(available, menuRowHeightDip(textScale), totalRows);
+                     : static_cast<float>(totalRows) * rowHeight;
+  return menuVisibleRowCount(available, rowHeight, totalRows);
 }
 
 bool menuSelectionOffscreen(bool menuOpen, std::size_t totalRows,
@@ -1592,8 +1607,10 @@ PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip,
   // The marker also carries the pinned state the Pin/Unpin cap names, so
   // it yields only when the title cannot keep even a minimal run (32 DIP,
   // a few characters before the tail-ellipsis) — not vanished at 80 DIP
-  // while the cap still says Unpin.
-  constexpr float kMinTitleWidthDip = 32.0f;
+  // while the cap still says Unpin. AQ12: the floor scales with the text
+  // factor like every other title measure, or at 2x it demanded half the
+  // title run it does at 1x.
+  const float kMinTitleWidthDip = 32.0f * textScale;
 
   const float left = listWidthDip - resultRowRightInsetDip(textScale) - kMarkerSizeDip;
   const float titleRight = left - kTitleGapDip;

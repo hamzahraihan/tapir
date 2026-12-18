@@ -191,6 +191,11 @@ float commandBarHeightDip(float textScale) noexcept;
 // search/funnel glyph boxes, header text offset and the pin marker width.
 float sectionHeaderHeightDip(float textScale) noexcept;
 float menuRowHeightDip(float textScale) noexcept;
+// AQ6: the help list wraps its explanations, so its rows are two action
+// rows tall (72 DIP base); menuRowPitchDip picks the pitch the painter,
+// hit-testing and the viewport math must all share.
+float helpMenuRowHeightDip(float textScale) noexcept;
+float menuRowPitchDip(bool help, float textScale) noexcept;
 float menuTopGapDip(float textScale) noexcept;
 float menuRowPaddingDip(float textScale) noexcept;
 float menuCardPaddingDip(float textScale) noexcept;
@@ -418,6 +423,30 @@ std::size_t snapToCodePointBoundary(std::wstring_view text,
 // whole surrogate pair.
 std::size_t nextCodePointBoundary(std::wstring_view text,
                                   std::size_t offset) noexcept;
+
+// AQ1/AQ2: the horizontal caret window for an over-long query - the smallest
+// start index in [0, caretAt] whose [start, caretAt) suffix fits `budgetDip`
+// under the caller's measured `widthOf(from, count)`, snapped back to a code
+// point boundary (the search runs in code units). Pure: the caller supplies
+// the DWrite measurements, so the window logic is unit-tested without a
+// device, and the budget the caller passes already reserves the leading
+// ellipsis the painter draws when the window scrolls.
+template <typename WidthOf>
+std::size_t caretWindowStart(std::wstring_view text, std::size_t caretAt,
+                             float budgetDip, WidthOf&& widthOf) {
+    if (caretAt > text.size()) caretAt = text.size();
+    std::size_t lo = 0;
+    std::size_t hi = caretAt;
+    while (lo < hi) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        if (widthOf(mid, caretAt - mid) <= budgetDip) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return snapToCodePointBoundary(text, lo);
+}
 
 // One command-bar cap block's texts for the wrap estimator below.
 // `yieldRank` mirrors the renderer's measured precedence net: when the
@@ -700,7 +729,8 @@ bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
 // fallback.
 std::size_t menuVisibleCountFromBarLines(float workDip, float textScale,
                                          bool namesItem, float barLines,
-                                         std::size_t totalRows) noexcept;
+                                         std::size_t totalRows,
+                                         bool help = false) noexcept;
 // AN1/AM14: the menu highlight is offscreen for the bar's scroll cue -
 // menu open, a valid selection, and that selection outside the painted
 // slice. Pure counts only, so the bar builder can decide its primary

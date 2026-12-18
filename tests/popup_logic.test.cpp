@@ -514,6 +514,11 @@ TEST_CASE("band heights scale with the text factor and are identical at 1.0") {
     // Identity at factor 1 must be byte-identical to today's constants.
     CHECK_EQ(sectionHeaderHeightDip(1.0f), 28.0f);
     CHECK_EQ(menuRowHeightDip(1.0f), 36.0f);
+    // AQ6: help rows are two action rows tall (wrapped explanations).
+    CHECK_EQ(tapir::popup::helpMenuRowHeightDip(1.0f), 72.0f);
+    CHECK_EQ(tapir::popup::menuRowPitchDip(true, 1.0f), 72.0f);
+    CHECK_EQ(tapir::popup::menuRowPitchDip(false, 1.0f), 36.0f);
+    CHECK_EQ(tapir::popup::menuRowPitchDip(true, 1.5f), 108.0f);
     CHECK_EQ(keycapHeightDip(1.0f), 22.0f);
     CHECK_EQ(pillHeightDip(1.0f), 24.0f);
     CHECK_EQ(pinGlyphHeightDip(1.0f), 20.0f);
@@ -584,6 +589,35 @@ TEST_CASE("decideBarLayout ellipsizes the primary but never hides it or bare-ell
     CHECK_FALSE(d.statusEllipsized);
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(300.0f));
     CHECK_EQ(d.barLines, 3); // status line + 2 caps lines (Del yielded)
+}
+
+TEST_CASE("AQ9 confirm cap's label is what starves the primary at 320 DIP / 1.5x") {
+    // Reachability arithmetic for the painter's primary allocation at the
+    // 320 DIP width floor with 1.5x text: the rank-0 clear-all confirm cap
+    // never yields, so it is the last left cap on line 1. The painter
+    // allocates `width - margin - 12 - leftLine1End` to the primary, where
+    // leftLine1End includes the trailing 12 DIP gap of every drawn cap.
+    using tapir::popup::BarCapText;
+    const float f = 1.5f;
+    const float width = 320.0f;
+    const float margin = tapir::popup::commandBarMarginDip(f);
+    const float minPrimary =
+        tapir::popup::ellipsizedPrimaryMinWidthDip(L"Enter", f);
+    const BarCapText confirm{L"Ctrl+Shift+Delete", L" Clear all", 0};
+    const BarCapText confirmKeyOnly{L"Ctrl+Shift+Delete", L"", 0};
+    const float full = tapir::popup::estimatedCapBlockDip(confirm, f);
+    const float keyOnly =
+        tapir::popup::estimatedCapBlockDip(confirmKeyOnly, f);
+    const float availFull =
+        width - margin - 12.0f - (margin + full + 12.0f);
+    const float availKeyOnly =
+        width - margin - 12.0f - (margin + keyOnly + 12.0f);
+    // With the label the primary gets less than its keycap+ellipsis: it used
+    // to be neither painted nor hit-testable.
+    CHECK(availFull < minPrimary);
+    // Dropping only the label leaves the keycap room: the AQ9 fix.
+    CHECK(availKeyOnly >= minPrimary);
+    CHECK(keyOnly > 0.0f);
 }
 
 TEST_CASE("estimated status floor keeps the failure prefix, first word and remedy tail") {
@@ -1860,6 +1894,35 @@ TEST_CASE("AA7.8 caret offsets snap to a code-point boundary") {
     CHECK_EQ(tapir::popup::snapToCodePointBoundary(text, 99), 4U);
     const std::wstring lone = std::wstring{L"x"} + wchar_t{0xD83D};
     CHECK_EQ(tapir::popup::snapToCodePointBoundary(lone, 2), 2U);
+}
+
+TEST_CASE("AQ1/AQ2 caret window fits the suffix beside the leading ellipsis") {
+    // Fake DWrite metrics: every code unit is 10 DIP wide, so the expected
+    // windows are exact and independent of the font.
+    const auto unitWidth = [](std::size_t, std::size_t count) {
+        return static_cast<float>(count) * 10.0f;
+    };
+    const std::wstring text = L"abcdefghij"; // 10 units
+    // Caret at the end, 35 DIP of budget: the smallest suffix ending at the
+    // caret is [7, 10) = 30 DIP; [6, 10) = 40 does not fit.
+    CHECK_EQ(tapir::popup::caretWindowStart(text, 10, 35.0f, unitWidth), 7U);
+    // A bigger budget keeps more context.
+    CHECK_EQ(tapir::popup::caretWindowStart(text, 10, 75.0f, unitWidth), 3U);
+    // Mid-text caret: the window ends at the caret, not the text end.
+    CHECK_EQ(tapir::popup::caretWindowStart(text, 5, 25.0f, unitWidth), 3U);
+    // Nothing fits: the window starts at the caret (empty suffix).
+    CHECK_EQ(tapir::popup::caretWindowStart(text, 10, 0.0f, unitWidth), 10U);
+    // Zero-width metrics fit everything.
+    CHECK_EQ(tapir::popup::caretWindowStart(
+                 text, 10, 0.0f,
+                 [](std::size_t, std::size_t) { return 0.0f; }),
+             0U);
+    // AA7.8: the search runs in code units, so a raw start between a
+    // surrogate pair snaps back to the pair's start: [2, 4) = 20 DIP fits a
+    // 25 DIP budget but [1, 4) = 30 does not, and 2 is the low surrogate.
+    const std::wstring pair =
+        std::wstring{L"a"} + wchar_t{0xD83D} + wchar_t{0xDE00} + L"b";
+    CHECK_EQ(tapir::popup::caretWindowStart(pair, 4, 25.0f, unitWidth), 1U);
 }
 
 TEST_CASE("AO11 matched offsets extend over the whole code point") {

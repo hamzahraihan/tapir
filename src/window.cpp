@@ -31,8 +31,10 @@
 #include <uiautomationcoreapi.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
+#include <uxtheme.h>
 #include <windowsx.h>
 #include <imm.h> // AE5: composition-state probe (ImmGetContext)
 
@@ -634,7 +636,8 @@ std::size_t menuVisibleCountFor(const AppState& app,
         return popup::menuVisibleCountFromBarLines(
             static_cast<float>(monitorWorkHeightDip(app)), scale,
             moreMenuNamesItem(app),
-            1.0f + (!app.statusText.empty() ? 1.0f : 0.0f), totalRows);
+            1.0f + (!app.statusText.empty() ? 1.0f : 0.0f), totalRows,
+            app.moreMenuHelp);
     }
     struct MenuVisibleGuard {
         bool& flag;
@@ -654,7 +657,7 @@ std::size_t menuVisibleCountFor(const AppState& app,
     }
     return popup::menuVisibleCountFromBarLines(
         static_cast<float>(monitorWorkHeightDip(app)), scale,
-        moreMenuNamesItem(app), barLines, totalRows);
+        moreMenuNamesItem(app), barLines, totalRows, app.moreMenuHelp);
 }
 
 // AE3: how many result rows fit the monitor work area once the fixed
@@ -732,7 +735,8 @@ int desiredHeightDip(const AppState& app) noexcept {
         const int height = static_cast<int>(
             searchHeight + popup::menuTopGapDip(scale) +
             (moreMenuNamesItem(app) ? headerBand : 0.0f) +
-            static_cast<float>(visible) * popup::menuRowHeightDip(scale) +
+            static_cast<float>(visible) *
+                popup::menuRowPitchDip(app.moreMenuHelp, scale) +
             popup::menuCardPaddingDip(scale) +
             commandBarHeight * barLines(false));
         return popup::clampToWorkAreaDip(height, monitorWorkHeightDip(app));
@@ -789,7 +793,9 @@ int maxHeightDip(const AppState& app) noexcept {
     const int menuHeight = popup::clampToWorkAreaDip(
         static_cast<int>(
             searchHeight + popup::menuTopGapDip(scale) + popup::sectionHeaderHeightDip(scale) +
-            static_cast<float>(popup::kMaxMoreActions) * popup::menuRowHeightDip(scale) +
+            // AQ6: the tallest menu is the wrapped help list - reserve its pitch.
+            static_cast<float>(popup::kMaxMoreActions) *
+                popup::menuRowPitchDip(true, scale) +
             popup::menuCardPaddingDip(scale) + commandBarHeight * 2.0f),
         monitorWorkHeightDip(app));
     return std::max(listHeight, menuHeight);
@@ -822,6 +828,26 @@ void reposition(AppState& app, int heightDip) {
 
 bool highContrastActive() noexcept {
     return render::highContrastActive();
+}
+
+// AQ5: the row tooltip is a system-drawn window - match the popup's theme or
+// it glares as the brightest surface on a dark screen. Win11 honours the
+// immersive dark-mode DWM attribute; older Windows falls back to the Explorer
+// dark visual style. High contrast keeps the system colors (no forced theme),
+// and light mode clears a previously applied one.
+void applyTooltipTheme(const AppState& app) {
+    if (app.tooltip == nullptr) return;
+    const bool dark =
+        !highContrastActive() && app.settings.theme.mode == ThemeMode::Dark;
+    const BOOL darkMode = dark ? TRUE : FALSE;
+    constexpr int kDarkModeAttribute = 20; // DWMWA_USE_IMMERSIVE_DARK_MODE
+    DwmSetWindowAttribute(app.tooltip, kDarkModeAttribute, &darkMode,
+                          sizeof(darkMode));
+    // Win10 has no immersive dark mode for popups: the Explorer dark visual
+    // style is the fallback (and the restore path in light mode). High
+    // contrast keeps the system colors either way.
+    SetWindowTheme(app.tooltip, dark ? L"DarkMode_Explorer" : L"Explorer",
+                   nullptr);
 }
 
 // The painted empty-state label for the current state (also the Root
@@ -972,7 +998,8 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         popup::menuVisibleCountFromBarLines(
             static_cast<float>(monitorWorkHeightDip(app)),
             render::textScaleFactor(), moreMenuNamesItem(app),
-            1.0f + (!app.statusText.empty() ? 1.0f : 0.0f), app.moreCount));
+            1.0f + (!app.statusText.empty() ? 1.0f : 0.0f), app.moreCount,
+            app.moreMenuHelp));
     build.view.primaryLabel =
         escPrimary
             ? popup::escCapLabel(app.moreMenuOpen, !app.statusText.empty(),
@@ -2446,6 +2473,7 @@ void applySettings(AppState& app) {
     app.barWrapMeasureSignature.clear();
     if (app.demoMode) {
         if (app.gfx != nullptr) gfx::applySettings(*app.gfx, app.popup, app.settings);
+        applyTooltipTheme(app);
         snapActive(app);
         app::refreshResults(app);
         notifyStructureChanged(app);
@@ -2497,6 +2525,7 @@ void applySettings(AppState& app) {
         app.appIndex->Restart(app.settings, app.popup, kIndexReadyMessage);
     }
     if (app.gfx != nullptr)     gfx::applySettings(*app.gfx, app.popup, app.settings);
+    applyTooltipTheme(app);
     snapActive(app);
     app::refreshResults(app);
     notifyStructureChanged(app);
@@ -3110,7 +3139,14 @@ void updateRowTooltip(AppState& app, int row) {
     if (row >= 0 && app.appsMode && !app.moreMenuOpen) {
         const index::App* found =
             app::appAtResult(app, app.scrollOffset + static_cast<std::size_t>(row));
-        if (found != nullptr) text = found->target;
+        // AQ5: a packaged app's target is its AUMID
+        // ("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App") - opaque jargon.
+        // The row already names the app, so the tooltip only says what kind
+        // of launch target it is; filesystem targets show their path.
+        if (found != nullptr) {
+            text = found->aumid.empty() ? found->target
+                                       : std::wstring(L"Store app");
+        }
     }
     TTTOOLINFOW tool{};
     tool.cbSize = sizeof(tool);
@@ -3589,7 +3625,7 @@ public:
             const details_layout::Widths widths = popupWidths(app_);
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
-                popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
+                popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor()),
                 moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app_.moreScrollOffset, menuVisibleCountFor(app_, app_.moreCount));
             if (item >= 0) {
                 pvarChild->lVal = item + 1;
@@ -3964,7 +4000,7 @@ public:
                             xDip, yDip, static_cast<float>(widths.listDip),
                             app_.moreCount,
                             popup::searchRowHeightDip(render::textScaleFactor()),
-                            popup::menuRowHeightDip(render::textScaleFactor()),
+                            popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor()),
                             moreMenuNamesItem(app_)
                                 ? popup::sectionHeaderHeightDip(render::textScaleFactor())
                                 : 0.0f,
@@ -4716,7 +4752,7 @@ private:
                 static_cast<long>(std::lround((listW - 32.0f) * scale));
             *pcyHeight = static_cast<long>(std::lround(
                 ((moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f) +
-                 static_cast<float>(rows) * popup::menuRowHeightDip(render::textScaleFactor()) +
+                 static_cast<float>(rows) * popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor()) +
                  popup::menuCardPaddingDip(render::textScaleFactor())) *
                 scale));
             return true;
@@ -4735,7 +4771,7 @@ private:
                                  (moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor())
                                                           : 0.0f) +
                                  popup::menuRowPaddingDip(render::textScaleFactor()) +
-                                 static_cast<float>(index_ - app_.moreScrollOffset) * popup::menuRowHeightDip(render::textScaleFactor());
+                                 static_cast<float>(index_ - app_.moreScrollOffset) * popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor());
             // Same rect hit-testing uses (popup::moreMenuRowAtPoint): card
             // left inset by the 4-DIP row inset, width minus both insets.
             *pxLeft = origin.x + static_cast<long>(std::lround(20.0f * scale));
@@ -4743,7 +4779,7 @@ private:
             *pcxWidth =
                 static_cast<long>(std::lround(((listW - 32.0f) - 8.0f) * scale));
             *pcyHeight =
-                static_cast<long>(std::lround(popup::menuRowHeightDip(render::textScaleFactor()) * scale));
+                static_cast<long>(std::lround(popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor()) * scale));
             return true;
         }
         case Node::Details: {
@@ -6770,7 +6806,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const int menuRow = popup::moreMenuRowAtPoint(
                            xDip, yDip, static_cast<float>(widths.listDip),
                            app->moreCount, popup::searchRowHeightDip(render::textScaleFactor()),
-                           popup::menuRowHeightDip(render::textScaleFactor()),
+                           popup::menuRowPitchDip(app->moreMenuHelp, render::textScaleFactor()),
                            moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor())
                                                    : 0.0f,
                            popup::menuTopGapDip(render::textScaleFactor()),
@@ -6830,7 +6866,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const details_layout::Widths widths = popupWidths(*app);
             const int item = popup::moreMenuRowAtPoint(
                 xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
+                popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowPitchDip(app->moreMenuHelp, render::textScaleFactor()),
                 moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset, menuVisibleCountFor(*app, app->moreCount));
             if (item >= 0 && static_cast<std::size_t>(item) != app->moreSelected &&
                 static_cast<std::size_t>(item) < app->moreCount &&
@@ -6998,7 +7034,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const details_layout::Widths widths = popupWidths(*app);
                 const int menuRow = popup::moreMenuRowAtPoint(
                     xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                    popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowHeightDip(render::textScaleFactor()),
+                    popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowPitchDip(app->moreMenuHelp, render::textScaleFactor()),
                     moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset, menuVisibleCountFor(*app, app->moreCount));
                 if (menuRow >= 0) {
                     // AG8e: clicking a group caption is inert (no
@@ -7574,6 +7610,7 @@ bool create(AppState& app, unsigned dpi) {
         } else {
             // Long launch targets wrap instead of running off the screen.
             SendMessageW(app.tooltip, TTM_SETMAXTIPWIDTH, 0, 600);
+            applyTooltipTheme(app);
         }
     }
     if (!app.demoMode) ::AddClipboardFormatListener(app.popup);
