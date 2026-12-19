@@ -895,6 +895,17 @@ inline constexpr float kTimestampTitleGapDip = 8.0f;
 float titleWidthReservingTimestampDip(float baseTitleWidthDip,
                                       float timestampWidthDip,
                                       bool timestampOnTitleLine) noexcept;
+// AR9: the timestamp's drawn column on a result row, in DIP. The stamp is a
+// guest on the title/subtitle line: its width is capped so the text column
+// keeps the same 32 DIP x textScale minimal run the pin marker guarantees
+// (plus kTimestampTitleGapDip), and it never starts left of the text column.
+// A zero width means the row is too narrow to show the stamp at all.
+struct TimestampColumn {
+    float xDip = 0.0f;
+    float widthDip = 0.0f;
+};
+TimestampColumn timestampColumnLayout(float titleLeftDip, float stampRightDip,
+                                      float stampWidthDip, float textScale) noexcept;
 // Pin marker width at a text-scale factor (base 16 DIP, identical at
 // factor 1.0): the marker box tracks the pin glyph's font size
 // (16 x factor) instead of staying fixed while the glyph scales (W10).

@@ -804,6 +804,11 @@ int maxHeightDip(const AppState& app) noexcept {
 void reposition(AppState& app, int heightDip) {
     HWND hwnd = app.popup;
     if (hwnd == nullptr) return;
+    // AR8: the window is moving/resizing under the pointer, so the stored
+    // client position is stale until the next mouse move - drop the hover
+    // cues instead of highlighting the wrong control.
+    app.pointerXDip = -1.0f;
+    app.pointerYDip = -1.0f;
 
     const MonitorChoice choice = syncDpiToMonitor(app);
     if (!choice.valid) return;
@@ -1551,8 +1556,15 @@ void draw(AppState& app) {
         view.search.showClear = !app.text.value().empty();
     }
     const details_layout::Widths widths = popupWidths(app);
-    view.search.widthDip = static_cast<float>(widths.listDip);
+    // AR6: the search row is the popup's top band and spans list + pane.
+    view.search.widthDip = static_cast<float>(widths.listDip + widths.paneDip);
     view.search.heightDip = popup::searchRowHeightDip(render::textScaleFactor());
+    // AR4/AR8: pointer hover (DIP, -1 when outside) and held-thumb state
+    // for the painter's hover cues; never layout.
+    view.pointerXDip = app.pointerXDip;
+    view.pointerYDip = app.pointerYDip;
+    view.listThumbDragged = app.scrollDragActive;
+    view.detailsThumbDragged = app.detailsScrollDragActive;
     view.firstVisibleRow = app.scrollOffset;
     view.totalRowCount = app.resultCount;
     view.selectedRow = app.selected;
@@ -1596,7 +1608,11 @@ void draw(AppState& app) {
         view.details.emptyLabel = L"(empty)";
         view.details.scrollDip = app.detailsScrollDip;
         view.details.widthDip = static_cast<float>(widths.paneDip);
-        view.details.heightDip = static_cast<float>(desiredHeightDip(app));
+        // AR6: the pane's wanted height BELOW the search band; the popup is
+        // search + max(list content, pane), so this keeps today's height.
+        view.details.heightDip =
+            static_cast<float>(desiredHeightDip(app)) -
+            popup::searchRowHeightDip(render::textScaleFactor());
         if (entry != nullptr) {
             view.details.monospace = entry->kind == clipboard::ClipboardKind::Code;
             switch (entry->kind) {
@@ -2342,6 +2358,38 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
         std::span<const std::size_t>(headerRows.data(), headerCount),
         popup::searchRowHeightDip(render::textScaleFactor()), popup::sectionHeaderHeightDip(render::textScaleFactor()),
         popup::resultRowHeightDip(render::textScaleFactor()));
+}
+
+// AR4/AR8: the hover-sensitive targets under a point (mode pill slot, cap
+// kind, clear button, list/details thumb). WM_MOUSEMOVE repaints only when
+// this set changes, so pointer motion alone never redraws the popup.
+struct PointerHoverKey {
+    int pill = -1;
+    int cap = -1;
+    bool clear = false;
+    bool listThumb = false;
+    bool detailsThumb = false;
+    bool operator==(const PointerHoverKey&) const = default;
+};
+
+PointerHoverKey pointerHoverAt(const AppState& app, float xDip, float yDip) {
+    PointerHoverKey key;
+    if (app.gfx == nullptr || !app.gfx->painter || xDip < 0.0f || yDip < 0.0f) {
+        return key;
+    }
+    const render::Painter& painter = *app.gfx->painter;
+    key.pill = painter.modePillAt(xDip, yDip);
+    key.clear = painter.clearButtonAt(xDip, yDip);
+    key.cap = painter.capAt(xDip, yDip);
+    const auto overThumb = [&](const render::ScrollThumbInfo& thumb) {
+        // Same forgiving band the press hit-test uses (6 DIP each side).
+        return thumb.shown && xDip >= thumb.leftDip - 6.0f &&
+               xDip <= thumb.leftDip + thumb.widthDip + 6.0f &&
+               yDip >= thumb.topDip && yDip <= thumb.topDip + thumb.heightDip;
+    };
+    key.listThumb = overThumb(painter.scrollThumb());
+    key.detailsThumb = overThumb(painter.detailsThumb());
+    return key;
 }
 
 // Y4: shared AT point-mapping bands (popup::atPointTarget) fed with the
@@ -4697,9 +4745,12 @@ private:
             return true;
         }
         case Node::Search:
+            // AR6: the search row is the popup's top band - it spans the
+            // details pane column too when the pane is open.
             *pxLeft = origin.x;
             *pyTop = origin.y;
-            *pcxWidth = static_cast<long>(std::lround(listW * scale));
+            *pcxWidth = static_cast<long>(std::lround(
+                (listW + static_cast<float>(widths.paneDip)) * scale));
             *pcyHeight = static_cast<long>(std::lround(popup::searchRowHeightDip(render::textScaleFactor()) * scale));
             return true;
         case Node::Results: {
@@ -6826,6 +6877,29 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         break;
     }
     case WM_MOUSEMOVE: {
+        if (app) {
+            const float scale = static_cast<float>(app->dpi) / 96.0f;
+            const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
+            const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
+            // AR4/AR8: carry the pointer for the painter's hover cues and
+            // repaint only when the hovered target set changes. Entering
+            // from outside also arms leave tracking: caps/pills/thumbs have
+            // no row-hover branch below to do it for them.
+            const PointerHoverKey before =
+                pointerHoverAt(*app, app->pointerXDip, app->pointerYDip);
+            const PointerHoverKey after = pointerHoverAt(*app, xDip, yDip);
+            const bool entering = app->pointerXDip < 0.0f;
+            app->pointerXDip = xDip;
+            app->pointerYDip = yDip;
+            if (entering) {
+                TRACKMOUSEEVENT track{};
+                track.cbSize = sizeof(track);
+                track.dwFlags = TME_LEAVE;
+                track.hwndTrack = hwnd;
+                TrackMouseEvent(&track);
+            }
+            if (!(before == after)) draw(*app);
+        }
         if (app && app->scrollDragActive) {
             // AH15: dragging the thumb maps its top back to a scroll offset.
             const float scale = static_cast<float>(app->dpi) / 96.0f;
@@ -6921,10 +6995,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         // targeting reverts to the keyboard selection (spec mouse-leave
         // rule). Silent like every hover transition (AC9a): no
         // selection events, just the redraw.
-        if (app && app->hoveredRow >= 0) {
-            app->hoveredRow = -1;
-            updateRowTooltip(*app, -1);
-            onContentChanged(*app); // AF1: unwrap height sync (above)
+        if (app) {
+            const bool rowHovered = app->hoveredRow >= 0;
+            const bool pointerHovered = app->pointerXDip >= 0.0f;
+            if (rowHovered) {
+                app->hoveredRow = -1;
+                updateRowTooltip(*app, -1);
+            }
+            // AR4/AR8: the hover cues die with the pointer too.
+            app->pointerXDip = -1.0f;
+            app->pointerYDip = -1.0f;
+            if (rowHovered) {
+                onContentChanged(*app); // AF1: unwrap height sync (above)
+            } else if (pointerHovered) {
+                draw(*app);
+            }
         }
         return 0;
     }
@@ -7209,9 +7294,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             // Over the list side but not the card (search row): consume
             // rather than scrolling the hidden list behind the menu.
             // Over the pane: fall through to the pane scroll below.
+            // AR6: the search row spans the full width now, so a point in
+            // its band is consumed even over the pane column.
             if (wheelScale > 0.0f &&
-                static_cast<float>(wheelPt.x) / wheelScale <
-                    static_cast<float>(popupWidths(*app).listDip)) {
+                (static_cast<float>(wheelPt.y) / wheelScale <
+                     popup::searchRowHeightDip(render::textScaleFactor()) ||
+                 static_cast<float>(wheelPt.x) / wheelScale <
+                     static_cast<float>(popupWidths(*app).listDip))) {
                 return 0;
             }
         }
@@ -7219,9 +7308,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const int notches = -GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
             const details_layout::Widths widths = popupWidths(*app);
             RECT rect{};
+            // AR6: the pane starts below the search band, so a wheel in the
+            // top-right corner (now the search row) is not a pane scroll.
             const bool overPane = widths.paneDip > 0 && GetWindowRect(hwnd, &rect) &&
                 (GET_X_LPARAM(lParam) - rect.left) * 96 >=
-                    widths.listDip * static_cast<int>(app->dpi);
+                    widths.listDip * static_cast<int>(app->dpi) &&
+                (GET_Y_LPARAM(lParam) - rect.top) * 96 >=
+                    static_cast<int>(popup::searchRowHeightDip(
+                                         render::textScaleFactor()) *
+                                     static_cast<float>(app->dpi));
             if (overPane) {
                 const float next = app->detailsScrollDip +
                     static_cast<float>(notches) * 48.0f;
@@ -7901,6 +7996,9 @@ void hide(AppState& app) {
     // until the next mouse/keyboard navigation. Silent like every hover
     // transition (AC9a): no selection events.
     app.hoveredRow = -1;
+    // AR4/AR8: the pointer hover dies with the window too.
+    app.pointerXDip = -1.0f;
+    app.pointerYDip = -1.0f;
     closeMoreMenu(app);
     stopSelectionTimer(app);
     app.selectionAnimation.reset();

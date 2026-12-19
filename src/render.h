@@ -57,6 +57,9 @@ struct SearchRowView {
     // as an explicit click target) while the query is non-empty.
     bool showClear = false;
     wchar_t glyph = 0;
+    // AR6: the search row is the popup's top band, so this is the FULL popup
+    // width (list + details pane when the pane is open) - the list column is
+    // the part left of DetailsView::widthDip.
     float widthDip = 680.0f;
     float heightDip = 62.0f; // base; draw() always sets the scaled value
     unsigned dpi = 96;
@@ -181,6 +184,9 @@ struct DetailsView {
     float scrollDip = 0;
     bool monospace = false;
     float widthDip = kDetailsPaneWidthDip;
+    // AR6: the pane's wanted height BELOW the search row (the pane starts at
+    // the search band's bottom edge); the popup is
+    // search + max(list content, this).
     float heightDip = 400.0f;
 };
 
@@ -216,6 +222,14 @@ struct PaletteView {
     CommandBarView commands;
     unsigned dpi = 96;
     bool acrylic = false;
+    // AR4/AR8: pointer position (DIP) over the popup from the last pointer
+    // move, (-1,-1) when outside or unknown. Drives hover cues for caps,
+    // mode pills, the clear button and the scroll thumbs; never layout.
+    float pointerXDip = -1.0f;
+    float pointerYDip = -1.0f;
+    // AR4: a thumb being dragged reads accent, like a hover.
+    bool listThumbDragged = false;
+    bool detailsThumbDragged = false;
     DetailsView details;
 };
 

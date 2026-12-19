@@ -798,6 +798,11 @@ void draw(State& state) {
                           6.0f, 6.0f),
         surfaceBrush.Get());
 
+    // AR10: the active tab is a solid accent chip here, while the popup's
+    // mode pill is an accent-text wash. Intentional: this is a navigation
+    // rail on an opaque window (the Fluent NavigationView idiom), whereas
+    // the popup pill is a toggle inside the search field that shares the
+    // row-selection wash.
     for (int i = 0; i < kTabCount; ++i) {
         const D2D1_RECT_F rect = D2D1::RectF(lay.tabX + 6.0f, lay.tabY + i * lay.tabHeight,
                                              lay.tabX + lay.sidebarWidth - 6.0f,

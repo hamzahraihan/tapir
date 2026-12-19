@@ -1553,6 +1553,31 @@ TEST_CASE("W2 single-line clipboard title reserves the timestamp width") {
              doctest::Approx(1.0f));
 }
 
+TEST_CASE("AR9 timestamp column caps at a minimal title run and never starts left of it") {
+    using tapir::popup::timestampColumnLayout;
+    constexpr float textLeft = 136.0f;
+    constexpr float stampRight = 304.0f;
+    // A stamp that fits the available run keeps its full width, right-aligned.
+    const auto fits = timestampColumnLayout(textLeft, stampRight, 60.0f, 1.0f);
+    CHECK_EQ(fits.widthDip, doctest::Approx(60.0f));
+    CHECK_EQ(fits.xDip, doctest::Approx(stampRight - 60.0f));
+    // An over-wide stamp is capped so the text column keeps 32 DIP * factor
+    // (the pin marker's floor) plus the 8 DIP title gap.
+    const auto capped = timestampColumnLayout(textLeft, stampRight, 220.0f, 2.0f);
+    CHECK_EQ(capped.widthDip,
+             doctest::Approx(stampRight - textLeft - 32.0f * 2.0f -
+                             tapir::popup::kTimestampTitleGapDip));
+    CHECK_EQ(capped.xDip, doctest::Approx(textLeft + 32.0f * 2.0f +
+                                          tapir::popup::kTimestampTitleGapDip));
+    CHECK(capped.xDip + capped.widthDip <= stampRight);
+    // No room for the floor: the stamp is dropped instead of overlapping.
+    const auto none = timestampColumnLayout(100.0f, 150.0f, 60.0f, 2.0f);
+    CHECK_EQ(none.widthDip, 0.0f);
+    // Degenerate inputs never produce a negative column.
+    const auto degenerate = timestampColumnLayout(100.0f, 90.0f, -5.0f, 1.0f);
+    CHECK_EQ(degenerate.widthDip, 0.0f);
+}
+
 TEST_CASE("Y1 untailed status fit backs off to a word boundary") {
     // The untailed fit (armed prompt has no remedy tail) uses the same
     // word-boundary helper as the tailed head: no bare mid-word stub
@@ -1642,6 +1667,12 @@ TEST_CASE("Y4 AT point bands: pane, right bound, empty state, search") {
     search.xDip = 100.0f;
     search.yDip = 10.0f;
     CHECK(tapir::popup::atPointTarget(search) == AtPointTarget::Search);
+    // AR6: the search row is the top band across the full width - a point in
+    // it over the pane column is Search, not the pane's displayed row.
+    AtPointBands searchOverPane = pane;
+    searchOverPane.xDip = 500.0f;
+    searchOverPane.yDip = 10.0f;
+    CHECK(tapir::popup::atPointTarget(searchOverPane) == AtPointTarget::Search);
     // Command-bar band inside the list -> Other (caller -> Root, W6).
     AtPointBands bar = pane;
     bar.xDip = 100.0f;

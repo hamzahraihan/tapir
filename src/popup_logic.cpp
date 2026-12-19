@@ -1462,7 +1462,9 @@ AtPointTarget atPointTarget(const AtPointBands& bands) noexcept {
   if (bands.windowHeightDip > 0.0f && bands.yDip >= bands.windowHeightDip) {
     return AtPointTarget::Root;
   }
-  if (bands.yDip < bands.searchHeightDip && bands.xDip < bands.listWidthDip) {
+  // AR6: the search row is the popup's top band and spans the full width
+  // (the details pane starts below it), so any x in that band is Search.
+  if (bands.yDip < bands.searchHeightDip) {
     return AtPointTarget::Search;
   }
   // Y4d: the empty-state label sits inside the Results rect; its points
@@ -1598,6 +1600,21 @@ float titleWidthReservingTimestampDip(float baseTitleWidthDip,
           ? timestampWidthDip + kTimestampTitleGapDip
           : 0.0f;
   return std::max(1.0f, baseTitleWidthDip - reserve);
+}
+
+TimestampColumn timestampColumnLayout(float titleLeftDip, float stampRightDip,
+                                      float stampWidthDip,
+                                      float textScale) noexcept {
+  // The same minimal title run pinMarkerLayout keeps (32 DIP at factor
+  // 1.0), plus the title/stamp gap.
+  const float kMinTitleWidthDip = 32.0f * textScale;
+  const float availableDip = stampRightDip - titleLeftDip;
+  const float maxStampDip =
+      std::max(0.0f, availableDip - kMinTitleWidthDip - kTimestampTitleGapDip);
+  TimestampColumn column;
+  column.widthDip = std::min(std::max(0.0f, stampWidthDip), maxStampDip);
+  column.xDip = std::max(titleLeftDip, stampRightDip - column.widthDip);
+  return column;
 }
 
 PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip,

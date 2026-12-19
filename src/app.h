@@ -133,6 +133,12 @@ struct AppState {
     std::size_t selected = 0;
     std::size_t scrollOffset = 0;
     int hoveredRow = -1;
+    // AR4/AR8: last pointer position over the popup in DIP (-1 = outside or
+    // unknown), updated on WM_MOUSEMOVE and cleared on mouse-leave/hide. The
+    // painter derives its hover cues (caps, mode pills, clear button, scroll
+    // thumbs) from it; it never changes layout or targeting.
+    float pointerXDip = -1.0f;
+    float pointerYDip = -1.0f;
     // AI10: the first-run teaching cycle (placeholder tips) - independent
     // of the tray balloon, which the shell may suppress. Cleared by the
     // same marker the balloon writes.

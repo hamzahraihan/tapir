@@ -161,6 +161,15 @@ struct Painter::Impl {
     // hue) separates them from failure sentences, which stay semibold.
     ComPtr<IDWriteTextFormat> statusNoticeFormat;
     float textScale = 1.0f;
+    // AR4/AR8: the pointer position (px, client coordinates) of the frame
+    // being drawn, or negative when the pointer is outside/unknown. Hover
+    // cues for caps, mode pills, the clear button and the scroll thumbs
+    // test against it; it never changes layout.
+    float pointerX = -1.0f;
+    float pointerY = -1.0f;
+    // AR4: a thumb the window is dragging reads accent, like a hover.
+    bool listThumbDragged = false;
+    bool detailsThumbDragged = false;
     ComPtr<IDWriteTextFormat> detailsFormat;
     ComPtr<IDWriteTextFormat> detailsMonoFormat;
     tapir::util::BoundedTextLayoutCache<CachedLayout> layoutCache;
@@ -251,6 +260,13 @@ struct Painter::Impl {
 namespace {
 
 using Impl = Painter::Impl;
+
+// AR4/AR8: is the pointer of this frame inside `rect` (px)? False when the
+// pointer is outside the popup or unknown, so hover cues never stick.
+bool pointerIn(const Impl& p, const D2D1_RECT_F& rect) noexcept {
+    return p.pointerX >= rect.left && p.pointerX <= rect.right &&
+           p.pointerY >= rect.top && p.pointerY <= rect.bottom;
+}
 
 Rgb sysColor(int index) noexcept {
     const COLORREF color = GetSysColor(index);
@@ -483,6 +499,10 @@ bool createFormats(Impl& p) {
     p.tileLetterFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     configureFormat(p.subtitleFormat.Get());
     configureWrappedFormat(p.helpFormat.Get());
+    // AR5: a help explanation owns a two-line row, so a one-line sentence
+    // centers in its band instead of hugging the top with dead space below
+    // (the details formats keep NEAR: they are documents that scroll).
+    p.helpFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     configureFormat(p.emptyLabelFormat.Get());
     // The one centered label: notice-tier size, centered on its row (AL10).
     p.emptyLabelFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -646,6 +666,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
 
     const float pillH = popup::pillHeightDip(p.textScale);
     const float capH = popup::keycapHeightDip(p.textScale);
+    // AR3: the pill is sized as label + 16 DIP (text-scaled), so its label
+    // inset must be the same scaled half-padding - a fixed 8 DIP hugged the
+    // left edge once the pill grew with the text factor.
+    const float pillInset = scaledTextBoxDip(8.0f, p.textScale) * scale;
     // AC5: the pill measure box scales with the text factor (120 DIP
     // base) so it cannot saturate and under-measure at 1.5x-2x text.
     const float pillMeasure = popup::pillMeasureBoxDip(p.textScale) * scale;
@@ -998,6 +1022,12 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         // AD11: fixed slots — Apps always left, Clipboard always right;
         // the active slot restyles in place on a mode switch. Hit rects
         // store the SLOT's mode (0 Apps, 1 Clipboard), not the role.
+        // AR10: the two "active tab" idioms are intentional, not drift.
+        // Here the pill is a mode TOGGLE inside the search field, so it uses
+        // the popup's one selection idiom (wash + accent text, like the
+        // selected result row). The Settings sidebar uses a solid accent
+        // chip because it is a navigation rail on an opaque window, not a
+        // toggle beside editable text.
         // AH12: a slot yielded under width starvation is not drawn and not
         // stored, so hit-testing never outlives the painted pill.
         const std::wstring_view slotLabels[2] = {
@@ -1012,27 +1042,42 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             if (p.modePillCount < p.modePills.size()) {
                 p.modePills[p.modePillCount++] = {x / scale, wdt / scale, slot};
             }
+            const D2D1_RECT_F pill =
+                D2D1::RectF(x, pillTop, x + wdt, pillTop + pillH * scale);
+            // AR8: both pills are click targets - a hovered one gets the
+            // same calm wash the result rows use, so the pointer state is
+            // visible, not only the hand cursor. High contrast keeps its
+            // system-color grounds untouched and cues with the outline only
+            // (the hover brush is opaque surface there).
+            const bool hovered = pointerIn(p, pill);
+            const bool hoverWash = hovered && !p.highContrast;
             if (isActive) {
-                const D2D1_RECT_F pill =
-                    D2D1::RectF(x, pillTop, x + wdt, pillTop + pillH * scale);
                 ID2D1Brush* pillTextBrush =
                     p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
                 fillRounded(p, pill, pillH * 0.5f * scale, p.selection.Get());
+                if (hoverWash) {
+                    fillRounded(p, pill, pillH * 0.5f * scale, p.hover.Get());
+                } else if (hovered) {
+                    p.target->DrawRoundedRectangle(
+                        D2D1::RoundedRect(pill, pillH * 0.5f * scale,
+                                          pillH * 0.5f * scale),
+                        p.hoverOutline.Get(), scale);
+                }
                 drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush,
-                                  slotLabels[slot], x + 8.0f * scale, pillTop,
-                                  wdt - 16.0f * scale, pillH * scale, false);
+                                  slotLabels[slot], x + pillInset, pillTop,
+                                  wdt - 2.0f * pillInset, pillH * scale, false);
             } else {
+                if (hoverWash) fillRounded(p, pill, pillH * 0.5f * scale, p.hover.Get());
                 drawSegmentCustom(p, p.modeFormat.Get(), p.muted.Get(),
-                                  slotLabels[slot], x + 8.0f * scale, pillTop,
-                                  wdt - 16.0f * scale, pillH * scale, false);
+                                  slotLabels[slot], x + pillInset, pillTop,
+                                  wdt - 2.0f * pillInset, pillH * scale, false);
                 // AQ7: a border-token outline, not full-opacity muted - the
                 // inactive pill used to carry more weight than the active one.
+                // AR8: the outline firms up while hovered.
                 p.target->DrawRoundedRectangle(
-                    D2D1::RoundedRect(
-                        D2D1::RectF(x, pillTop, x + wdt,
-                                    pillTop + pillH * scale),
-                        pillH * 0.5f * scale, pillH * 0.5f * scale),
-                    p.border.Get(), scale);
+                    D2D1::RoundedRect(pill, pillH * 0.5f * scale,
+                                      pillH * 0.5f * scale),
+                    hovered ? p.hoverOutline.Get() : p.border.Get(), scale);
             }
             drewPill = true;
             x += wdt;
@@ -1044,24 +1089,41 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             ID2D1Brush* pillTextBrush =
                 p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
             fillRounded(p, pill, pillH * 0.5f * scale, p.selection.Get());
+            // AR8: hover cue, as on the paired pills (HC: outline only).
+            if (pointerIn(p, pill)) {
+                if (p.highContrast) {
+                    p.target->DrawRoundedRectangle(
+                        D2D1::RoundedRect(pill, pillH * 0.5f * scale,
+                                          pillH * 0.5f * scale),
+                        p.hoverOutline.Get(), scale);
+                } else {
+                    fillRounded(p, pill, pillH * 0.5f * scale, p.hover.Get());
+                }
+            }
             drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush, active,
-                              x + 8.0f * scale, pillTop, activeW - 16.0f * scale,
+                              x + pillInset, pillTop, activeW - 2.0f * pillInset,
                               pillH * scale, false);
             drewPill = true;
             x += activeW;
         }
         if (showInactivePill) {
+            const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + inactiveW,
+                                                 pillTop + pillH * scale);
+            const bool hovered = pointerIn(p, pill);
+            if (hovered && !p.highContrast) {
+                fillRounded(p, pill, pillH * 0.5f * scale, p.hover.Get());
+            }
             drawSegmentCustom(p, p.modeFormat.Get(), p.muted.Get(), inactive,
-                              x + 8.0f * scale, pillTop, inactiveW - 16.0f * scale,
+                              x + pillInset, pillTop, inactiveW - 2.0f * pillInset,
                               pillH * scale, false);
             // AB9c: a subtle visible outline so the inactive pill reads as
             // a clickable place, not bare text (its hit rect exists, AA7.5).
             // AQ7: border token, same tier/inset as the active pill.
+            // AR8: the outline firms up while hovered.
             p.target->DrawRoundedRectangle(
-                D2D1::RoundedRect(
-                    D2D1::RectF(x, pillTop, x + inactiveW, pillTop + pillH * scale),
-                    pillH * 0.5f * scale, pillH * 0.5f * scale),
-                p.border.Get(), scale);
+                D2D1::RoundedRect(pill, pillH * 0.5f * scale,
+                                  pillH * 0.5f * scale),
+                hovered ? p.hoverOutline.Get() : p.border.Get(), scale);
             drewPill = true;
             x += inactiveW;
         }
@@ -1088,9 +1150,17 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         const float boxTop = (height - clearBoxW) * 0.5f;
         const D2D1_RECT_F box =
             D2D1::RectF(x, boxTop, x + clearBoxW, boxTop + clearBoxW);
+        const bool clearHovered = pointerIn(p, box);
+        if (clearHovered && !p.highContrast) {
+            fillRounded(p, box, clearBoxW * 0.25f, p.hover.Get());
+        }
+        // AR2: the box is chrome, not a second control tier - stroke the same
+        // border token the mode pills use (the glyph stays muted), so it no
+        // longer out-outlines everything else in the row. AR8: it firms up to
+        // the hover outline while the pointer is on it.
         p.target->DrawRoundedRectangle(
             D2D1::RoundedRect(box, clearBoxW * 0.25f, clearBoxW * 0.25f),
-            p.muted.Get(), scale);
+            clearHovered ? p.hoverOutline.Get() : p.border.Get(), scale);
         // AJ11/AO17: clear affordance on the icon font (the same glyph
         // family as every other affordance), centered in its square box.
         constexpr wchar_t kClearGlyph = 0xE894; // Segoe Fluent Icons "Clear"
@@ -1297,10 +1367,11 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     // AA7.4: the stamp now carries "Kind · time" (longer than the old
     // bare relative time), so the measure box grows to fit it whole;
     // the title reserve below consumes the measured stamp width.
-    const float stampW =
+    const float stampWDip =
         hasStamp ? textWidth(p, tapir::util::TextFormatId::label,
                              row.timestampLabel, scaledTextBoxDip(220.0f, factor),
-                             subBoxH * scale)
+                             subBoxH * scale) /
+                       scale
                  : 0.0f;
     const bool stampOnTitle = hasStamp && row.subtitle.empty();
 
@@ -1330,9 +1401,17 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
             if (stampOnTitle) stampRightDip = marker.left - 8.0f;
         }
     }
+    // AR9: the stamp is a guest on the title/subtitle line - cap it so the
+    // text column keeps the same 32 DIP * factor minimal run the pin marker
+    // guarantees, and never start it left of the text column (it used to
+    // reserve up to 220 DIP with no floor and could start left of the title).
+    const popup::TimestampColumn stamp =
+        hasStamp ? popup::timestampColumnLayout(titleLeftDip, stampRightDip,
+                                                stampWDip, factor)
+                 : popup::TimestampColumn{};
     if (stampOnTitle) {
         titleW = popup::titleWidthReservingTimestampDip(titleW / scale,
-                                                          stampW / scale, true) *
+                                                          stamp.widthDip, true) *
                  scale;
     }
     drawHighlightedTitle(p, row, textX, titleY, titleW, titleBoxH * scale,
@@ -1347,12 +1426,14 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         const float stampY =
             row.subtitle.empty() ? titleY + scaledTextBoxDip(2.0f, factor) * scale
                                  : y + subOffsetY * scale;
-        drawSegment(p, tapir::util::TextFormatId::label, mutedBrush,
-                     row.timestampLabel,
-                     stampRightDip * scale - stampW,
-                     stampY, stampW + scale, subBoxH * scale);
-        subtitleW = std::max(1.0f, textW - stampW -
-                                       scaledTextBoxDip(8.0f, factor) * scale);
+        if (stamp.widthDip > 0.0f) {
+            drawSegment(p, tapir::util::TextFormatId::label, mutedBrush,
+                        row.timestampLabel, stamp.xDip * scale, stampY,
+                        stamp.widthDip * scale + scale, subBoxH * scale);
+            subtitleW =
+                std::max(1.0f, stamp.xDip * scale - textX -
+                                   scaledTextBoxDip(8.0f, factor) * scale);
+        }
     }
     if (!row.subtitle.empty()) {
         if (row.tailEllipsis) {
@@ -1377,7 +1458,17 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
     // AE3: keycap padding/gap scale with the text factor (the estimator
     // mirrors these exact terms — see estimatedCapBlockDip).
     const float capW = labelW + scaledTextBoxDip(12.0f, p.textScale) * scale;
-    fillRounded(p, D2D1::RectF(x, y, x + capW, y + capHeight), 4.0f * scale, p.surface.Get());
+    const D2D1_RECT_F capRect = D2D1::RectF(x, y, x + capW, y + capHeight);
+    fillRounded(p, capRect, 4.0f * scale, p.surface.Get());
+    // AR8: every cap is clickable but looked identical under the pointer -
+    // give a hovered keycap the row-hover wash and its soft outline (the
+    // cue follows the keycap; the label beside it is plain text).
+    if (pointerIn(p, capRect)) {
+        fillRounded(p, capRect, 4.0f * scale, p.hover.Get());
+        p.target->DrawRoundedRectangle(
+            D2D1::RoundedRect(capRect, 4.0f * scale, 4.0f * scale),
+            p.hoverOutline.Get(), scale);
+    }
     drawSegment(p, tapir::util::TextFormatId::key,
                 brushOverride != nullptr ? brushOverride : p.key.Get(), label,
                  x + scaledTextBoxDip(6.0f, p.textScale) * scale, y, labelW + scale,
@@ -1508,8 +1599,9 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
         }
     }
     // AO8: the card is a scrolling viewport when the work-area cap hides rows;
-    // the list's 4 DIP track + accent thumb at the card's right edge is the
-    // overflow cue (same pure geometry, shown only when rows differ).
+    // the list's 4 DIP track + thumb at the card's right edge is the overflow
+    // cue (same pure geometry, shown only when rows differ; AR4 keeps the
+    // non-draggable menu thumb at the calm muted rest weight).
     {
         const float trackTop = y + headerHeight + rowPad * scale;
         const float trackHeightDip =
@@ -1523,10 +1615,12 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                                         trackX + kScrollThumbWidthDip * scale,
                                         trackBottom), scale, p.separator.Get());
             const float thumbTop = trackTop + thumb.offsetDip * scale;
+            // AR4: the menu thumb is not draggable, so it keeps the calm
+            // rest weight the list/pane thumbs use when idle.
             fillRounded(p, D2D1::RectF(trackX, thumbTop,
                                         trackX + kScrollThumbWidthDip * scale,
                                         thumbTop + thumb.heightDip * scale),
-                         scale, p.accent.Get());
+                         scale, p.muted.Get());
         }
     }
     return y + menuHeight;
@@ -1737,9 +1831,17 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
             // AO15: same snapped offset the text was drawn at.
             const float scroll = std::clamp(paintedScrollPx, 0.0f, maxScroll);
             const float thumbY = trackTop + (trackH - thumbH) * (scroll / maxScroll);
-            fillRounded(p, D2D1::RectF(trackX, thumbY,
-                                        trackX + kScrollThumbWidthDip * scale,
-                                        thumbY + thumbH), scale, p.accent.Get());
+            const D2D1_RECT_F thumbRect =
+                D2D1::RectF(trackX, thumbY,
+                            trackX + kScrollThumbWidthDip * scale, thumbY + thumbH);
+            // AR4: same rest/hot rule (and forgiving band) as the list thumb.
+            const D2D1_RECT_F thumbBand =
+                D2D1::RectF(thumbRect.left - 6.0f * scale, thumbRect.top,
+                            thumbRect.right + 6.0f * scale, thumbRect.bottom);
+            const bool thumbHot =
+                p.detailsThumbDragged || pointerIn(p, thumbBand);
+            fillRounded(p, thumbRect, scale,
+                        thumbHot ? p.accent.Get() : p.muted.Get());
             // AJ9: record the same geometry the list thumb records, so the
             // window can drag this thumb instead of leaving it inert.
             p.detailsThumb.shown = true;
@@ -1770,10 +1872,13 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
     const float labelW = textWidth(p, tapir::util::TextFormatId::label, text,
                                     popup::commandCapLabelMeasureDip(p.textScale) * scale,
                                     height);
+    // AR7: the keycap-to-label gap scales with the text factor exactly like
+    // blockWidth's measure - a fixed 6 DIP drew the label inside the space
+    // the hit rect and wrap decision had budgeted at 2x.
     drawSegment(p, tapir::util::TextFormatId::label,
                 dimmed ? p.ghostText.Get() : p.muted.Get(), text,
-                 x + capW + 6.0f * scale, capY, labelW + scale,
-                 popup::keycapHeightDip(p.textScale) * scale);
+                 x + capW + scaledTextBoxDip(6.0f, p.textScale) * scale, capY,
+                 labelW + scale, popup::keycapHeightDip(p.textScale) * scale);
 }
 
 // Longest prefix of `text` (plus an ellipsis) that fits `maxW` at this
@@ -1999,7 +2104,13 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     std::array<bool, 6> leftDrawn{};
     std::array<bool, 6> leftLabel{};
     const auto layoutLeftLine1 = [&]() {
-        float cursor = barMargin;
+        // AR1: line 1 starts where the funnel filter indicator ends (`left`
+        // is the post-funnel x, exactly barMargin when no funnel painted) -
+        // the shared decision already budgets the funnel through
+        // leadingWidthDip, so painting caps from barMargin again drew the
+        // first cap's keycap over the glyph and the word `filter` and left
+        // Complete's hit rect over it. Line 2 keeps the plain margin.
+        float cursor = left;
         for (std::size_t i = 0; i < leftCount; ++i) {
             if (!leftDrawn[i]) continue;
             leftX[i] = cursor;
@@ -2525,11 +2636,19 @@ void Painter::draw(const PaletteView& view) {
         if (!createFormats(p)) return;
     }
     const float textFactor = p.textScale;
-    const float listWidth = view.search.widthDip * scale;
+    // AR4/AR8: the pointer of this frame drives the hover cues (never
+    // layout); the drag flags let a held thumb read accent.
+    p.pointerX = view.pointerXDip * scale;
+    p.pointerY = view.pointerYDip * scale;
+    p.listThumbDragged = view.listThumbDragged;
+    p.detailsThumbDragged = view.detailsThumbDragged;
+    // AR6: the search row is the popup's top band and spans the full width;
+    // the details pane is the right column of everything below it.
+    const float width = view.search.widthDip * scale;
     const bool showDetails = view.details.show && view.details.widthDip > 0.0f &&
                               view.details.heightDip > 0.0f;
     const float paneWidth = showDetails ? view.details.widthDip * scale : 0.0f;
-    const float width = listWidth + paneWidth;
+    const float listWidth = width - paneWidth;
     const float searchHeight = view.search.heightDip * scale;
     const float rowHeight = popup::resultRowHeightDip(textFactor) * scale;
     const float headerHeight = popup::sectionHeaderHeightDip(textFactor) * scale;
@@ -2577,10 +2696,16 @@ void Painter::draw(const PaletteView& view) {
     // draws its own bar below the card instead.
     const bool statusOnlyLine =
         !listVisible && view.menu.rows == nullptr && !view.status.empty();
-    const float contentHeight =
-        searchHeight + listHeight +
+    // AR6: everything below the search band - the list column's content, or
+    // the details pane's wanted height, whichever is taller (window sizing
+    // keeps them equal today, so this is the same popup height as before).
+    const float listAreaHeight =
+        listHeight +
         (statusOnlyLine ? popup::commandBarHeightDip(textFactor) * scale : 0.0f);
-    const float height = showDetails ? view.details.heightDip * scale : contentHeight;
+    const float detailsAreaHeight =
+        showDetails ? view.details.heightDip * scale : 0.0f;
+    const float height =
+        searchHeight + std::max(listAreaHeight, detailsAreaHeight);
     if (width <= 0.0f || height <= 0.0f) return;
     // AQ4: the solid-fallback frame follows everything painted, not just the
     // content height - with the details pane hidden the More menu card and
@@ -2601,12 +2726,14 @@ void Painter::draw(const PaletteView& view) {
     }
 
     drawSearchRow(p, view.search, scale);
-    if (listVisible) {
+    if (listVisible || showDetails) {
         // AP7: the spec's rule between the search row and the results
         // (docs/ui-spec.md 4.1 diagram) - one separator-weight line at the
-        // list's top edge, the same token the details pane's dividers use.
+        // search band's bottom edge, the same token the details pane's
+        // dividers use. AR6: it spans the full width because both columns
+        // (list and details pane) start below it.
         p.target->FillRectangle(
-            D2D1::RectF(0.0f, searchHeight, listWidth, searchHeight + scale),
+            D2D1::RectF(0.0f, searchHeight, width, searchHeight + scale),
             p.separator.Get());
     }
     if (listVisible) {
@@ -2769,10 +2896,11 @@ void Painter::draw(const PaletteView& view) {
             }
 
             // Scroll-position indicator, mirroring the details pane: a 4 DIP
-            // separator track with an accent thumb at the list's right edge,
-            // only while rows overflow. Drawn over the rows' right inset
-            // margin (timestamps end 16 DIP from the edge); never a hit
-            // target here — the window widens its drag band.
+            // separator track with a thumb at the list's right edge, only
+            // while rows overflow. AR4: the thumb is muted at rest and
+            // accent while hovered or dragged. Drawn over the rows' right
+            // inset margin (timestamps end 16 DIP from the edge); never a
+            // hit target here — the window widens its drag band.
             const float trackHeightDip = (y - searchHeight) / scale;
             // AP6: the track spans header bands as well as rows, so map the
             // thumb through the CONTENT (rows + headers) - a row-only
@@ -2802,10 +2930,21 @@ void Painter::draw(const PaletteView& view) {
                                             trackX + kScrollThumbWidthDip * scale, y),
                             scale, p.separator.Get());
                 const float thumbTop = searchHeight + thumb.offsetDip * scale;
-                fillRounded(p, D2D1::RectF(trackX, thumbTop,
-                                            trackX + kScrollThumbWidthDip * scale,
-                                            thumbTop + thumb.heightDip * scale),
-                            scale, p.accent.Get());
+                const D2D1_RECT_F thumbRect =
+                    D2D1::RectF(trackX, thumbTop,
+                                trackX + kScrollThumbWidthDip * scale,
+                                thumbTop + thumb.heightDip * scale);
+                // AR4: the thumb is a control, not the loudest accent on
+                // screen - muted at rest, accent while hovered or dragged.
+                // Hover uses the same forgiving 6 DIP band the press hit
+                // test widens the 4 DIP thumb to.
+                const D2D1_RECT_F thumbBand =
+                    D2D1::RectF(thumbRect.left - 6.0f * scale, thumbRect.top,
+                                thumbRect.right + 6.0f * scale, thumbRect.bottom);
+                const bool thumbHot =
+                    p.listThumbDragged || pointerIn(p, thumbBand);
+                fillRounded(p, thumbRect, scale,
+                            thumbHot ? p.accent.Get() : p.muted.Get());
                 // AH15: record the geometry so the window can drag it.
                 p.scrollThumb.shown = true;
                 p.scrollThumb.leftDip = trackX / scale;
@@ -2835,7 +2974,10 @@ void Painter::draw(const PaletteView& view) {
                        popup::commandBarHeightDip(textFactor) * scale, scale);
     }
     if (showDetails) {
-        drawDetailsPane(p, view.details, listWidth, 0.0f, paneWidth, height, scale);
+        // AR6: the pane starts below the search band (the AT Details node
+        // already modeled it that way, AE2) and fills the rest of the window.
+        drawDetailsPane(p, view.details, listWidth, searchHeight, paneWidth,
+                        height - searchHeight, scale);
     }
     if (view.menu.rows != nullptr) {
         // Menu open: the card takes the former list area, with the command
