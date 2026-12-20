@@ -904,3 +904,51 @@ TEST_CASE("muted stays derived from foreground while preserving contrast") {
     CHECK(p.muted != p.background);
     CHECK(contrastRatio(p.muted, p.background) >= kMinimumTextContrastRatio);
 }
+
+TEST_CASE("AT9 selection fill sources by ground and always reads") {
+    using tapir::render::kMinimumSelectionWashWeber;
+    using tapir::render::SelectionFill;
+    using tapir::render::selectionFill;
+    int index = 0;
+    for (const auto& name : tapir::themes::builtinPresetNames()) {
+        for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
+            CAPTURE(index);
+            const auto preset = tapir::themes::builtinPalette(name, mode);
+            REQUIRE(preset.has_value());
+            Settings::Theme theme;
+            theme.background = preset->background;
+            theme.foreground = preset->foreground;
+            theme.accent = preset->accent;
+            theme.muted = preset->muted;
+            theme.surface = preset->surface;
+            theme.selection = preset->selection;
+            theme.backdropOpacity = 1.0f;
+            const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+            const SelectionFill fill = selectionFill(palette, false);
+            // The painted wash lifts the ground's relative luminance by at
+            // least the documented minimum on every builtin preset/mode.
+            const Rgb painted = blendOver(fill.color, palette.background, fill.alpha);
+            const double ground = relativeLuminance(palette.background);
+            CHECK(std::abs(relativeLuminance(painted) - ground) / ground >=
+                  kMinimumSelectionWashWeber);
+            // Dark grounds keep the theme's selection hue; bright grounds
+            // cannot (their selection tokens sit almost on the background),
+            // so the contrast-guaranteed foreground supplies the tint.
+            if (mode == tapir::ThemeMode::Dark) {
+                CHECK(fill == SelectionFill{palette.selection, 0.10f});
+            } else {
+                CHECK(fill.color == palette.foreground);
+            }
+            ++index;
+        }
+    }
+    // A selection token identical to the background cannot carry the wash.
+    PaletteColors flat;
+    flat.background = rgb(236, 239, 244);
+    flat.foreground = rgb(46, 52, 64);
+    flat.selection = flat.background;
+    CHECK(selectionFill(flat, false).color == flat.foreground);
+    // High contrast keeps the solid system selection.
+    const PaletteColors hc = effectivePalette(Settings::Theme{}, true, highContrastWhite());
+    CHECK(selectionFill(hc, true) == SelectionFill{hc.selection, 1.0f});
+}

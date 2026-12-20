@@ -424,6 +424,24 @@ double contrastRatio(Rgb a, Rgb b) noexcept {
     return (lighter + 0.05) / (darker + 0.05);
 }
 
+SelectionFill selectionFill(const PaletteColors& palette, bool highContrast) noexcept {
+    if (highContrast) return {palette.selection, 1.0f};
+    constexpr float kCalmAlpha = 0.10f;
+    constexpr float kAlphaStep = 0.02f;
+    constexpr int kMaxRiseSteps = 5; // never beyond 0.20 - the wash stays calm
+    const double ground = std::max(relativeLuminance(palette.background), 1.0e-4);
+    const auto reads = [&](Rgb source, float alpha) {
+        const double painted = relativeLuminance(blend(source, palette.background, alpha));
+        return std::abs(painted - ground) / ground >= kMinimumSelectionWashWeber;
+    };
+    if (reads(palette.selection, kCalmAlpha)) return {palette.selection, kCalmAlpha};
+    for (int step = 0; step <= kMaxRiseSteps; ++step) {
+        const float alpha = kCalmAlpha + static_cast<float>(step) * kAlphaStep;
+        if (reads(palette.foreground, alpha)) return {palette.foreground, alpha};
+    }
+    return {palette.foreground, kCalmAlpha + kMaxRiseSteps * kAlphaStep};
+}
+
 Rgb readableOn(Rgb background, Rgb preferred, Rgb fallback) noexcept {
     if (contrastRatio(preferred, background) >= kMinimumTextContrastRatio) return preferred;
     if (contrastRatio(fallback, background) >= kMinimumTextContrastRatio) return fallback;

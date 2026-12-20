@@ -862,6 +862,9 @@ bool detailsFooterStacksColumns(float contentWidthDip) noexcept;
 // space/tab/CR/LF) — the details pane's "(empty)" condition, shared so
 // counts/labels agree for whitespace-only entries.
 bool isWhitespaceOnlyText(std::wstring_view text) noexcept;
+// AT6: the details footer's character count, singular at one ("1 char",
+// "2 chars", "0 chars") - the count itself is code points (AG8c).
+std::wstring charCountLabel(std::size_t count);
 // Y4: shared AT point-mapping bands for the MSAA and UIA point queries.
 // Search band (inside the list width) -> Search; a details-pane point
 // with a valid selection (menu closed) -> the selected row, whether or

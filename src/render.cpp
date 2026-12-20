@@ -401,7 +401,6 @@ bool recreateBrushes(Impl& p) {
     p.colors = effectivePalette(p.theme, p.highContrast);
     const PaletteColors& c = p.colors;
     const bool hc = p.highContrast;
-    const float selectionAlpha = hc ? 1.0f : 0.10f;
     const float hoverAlpha = hc ? 1.0f : 0.05f;
     const float borderAlpha = hc ? 1.0f : 0.10f;
     const float detailsBackgroundAlpha = hc ? 1.0f : 0.55f;
@@ -427,7 +426,11 @@ bool recreateBrushes(Impl& p) {
     ok = makeBrush(c.statusText, 1.0f, p.statusText) && ok;
     ok = makeBrush(c.failureText, 1.0f, p.failureText) && ok;
     ok = makeBrush(c.accent, 1.0f, p.accent) && ok;
-    ok = makeBrush(c.selection, selectionAlpha, p.selection) && ok;
+    // AT9: ground-aware selection fill (see selectionFill) - the selection
+    // token's 10% wash vanishes on the bright light presets, so there the
+    // foreground supplies a wash that reads; HC keeps the solid selection.
+    const SelectionFill selection = selectionFill(c, hc);
+    ok = makeBrush(selection.color, selection.alpha, p.selection) && ok;
     // AO10: a stronger wash for the selected query text (the row fill's
     // 0.10 alpha is imperceptible as a text highlight). HC keeps the
     // solid ground the dedicated HC path already draws.
@@ -466,7 +469,9 @@ bool createFormats(Impl& p) {
         !makeFormat(glyphFamily, 20.0f, DWRITE_FONT_WEIGHT_NORMAL, p.glyphFormat) ||
         !makeFormat(glyphFamily, 16.0f, DWRITE_FONT_WEIGHT_NORMAL, p.pinFormat) ||
         !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_MEDIUM, p.titleFormat) ||
-        !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.titleStrongFormat) ||
+        // AT4: matched runs need a non-hue cue that survives any pastel
+        // accent - bold against the medium body weight, not one semibold step.
+        !makeFormat(textFamily, 14.0f, DWRITE_FONT_WEIGHT_BOLD, p.titleStrongFormat) ||
         !makeFormat(textFamily, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.tileLetterFormat) ||
         !makeFormat(textFamily, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, p.subtitleFormat) ||
         // AQ6: the help list's wrapped explanation body (same 14pt tier as
@@ -699,9 +704,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                            : textWidth(p, tapir::util::TextFormatId::key, modeKey,
                                        80.0f * scale, capH * scale) +
                                  scaledTextBoxDip(12.0f, p.textScale) * scale;
-    // AJ11: the clear-query button is a square keycap-sized hit box after the
-    // pills/Tab chip; it participates in the AH12 yield chain (tab, clear,
-    // inactive, active) so the query field keeps its legible minimum.
+    // AJ11: the clear-query button is a square keycap-sized hit box drawn
+    // right after the query text, before the pills/Tab chip (AT8); it
+    // participates in the AH12 yield chain (tab, clear, inactive, active)
+    // so the query field keeps its legible minimum.
     const float clearBoxW = capH * scale;
     const float clearGapW = 8.0f * scale;
     // AD11: mode pills occupy FIXED slots (Apps left, Clipboard right)
@@ -978,6 +984,16 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                         p, placeholderFormat, parts.head, headBudget, height, true);
                     placeholderShown.append(kJoin);
                     placeholderShown.append(parts.tail);
+                } else {
+                    // AT1: the tail cannot share the row with any head - keep
+                    // the teaching hint alone (end-trimmed) instead of
+                    // character-trimming the whole chain, which used to drop
+                    // exactly the hint that has no other home in this state.
+                    // Below one ellipsis width the fit returns empty and the
+                    // full chain stays as the clipped fallback.
+                    std::wstring tailShown = fitToWidth(
+                        p, placeholderFormat, parts.tail, textW, height);
+                    if (!tailShown.empty()) placeholderShown = std::move(tailShown);
                 }
             }
         }
@@ -996,12 +1012,9 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         if (first > last) std::swap(first, last);
 
         if (p.highContrast && first != last) {
-            // AB9b: snap the HC substring offsets like the non-HC path
-            // (relX already snaps its positions; the substrs must agree).
-            first = popup::snapToCodePointBoundary(shownText, first);
-            last = popup::snapToCodePointBoundary(shownText, last);
             // AS5: a bidi range can paint right-to-left, so its x pair is
-            // normalized before it is used as a rectangle.
+            // normalized before it is used as a rectangle. relX snaps its
+            // indices to code-point boundaries itself (AB9b).
             const float xa = relX(first);
             const float xb = relX(last);
             const float x1 = std::min(xa, xb);
@@ -1010,14 +1023,17 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                         visibleText, baseX, 0.0f, textW - leadW, height);
             p.target->FillRectangle(D2D1::RectF(x1, lineTop, x2, lineBottom),
                                      p.selection.Get());
-            const std::size_t selStart = std::max(first, firstVisible);
-            const std::size_t selEnd = std::min(last, n);
-            if (selEnd > selStart) {
-                drawSegment(p, tapir::util::TextFormatId::text,
-                            p.selectionForeground.Get(),
-                            shownText.substr(selStart, selEnd - selStart), x1,
-                            0.0f, std::max(0.0f, x2 - x1), height);
-            }
+            // AT5: repaint the WHOLE visible line clipped to the wash, not
+            // the logical substring re-laid at x1 - a bidi run's visual
+            // order only survives in the full layout (the old repaint
+            // mirrored the selected glyphs against the wash).
+            p.target->PushAxisAlignedClip(
+                D2D1::RectF(x1, lineTop, x2, lineBottom),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            drawSegment(p, tapir::util::TextFormatId::text,
+                        p.selectionForeground.Get(), visibleText, baseX, 0.0f,
+                        textW - leadW, height);
+            p.target->PopAxisAlignedClip();
         } else {
             // AA7.11: paint the selection wash UNDER the glyphs (the
             // old order tinted the ink itself); the wash still reads
@@ -1070,7 +1086,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
 
     // AO18: the slot group starts at the 16 DIP right margin (slotX,
     // computed with the text box above); the text box was already shrunk
-    // so it never runs under the pills.
+    // so it never runs under the slot group.
     float x = slotX;
     const float pillTop = (height - pillH * scale) * 0.5f;
     // Remember the mode pills' rects for click-to-switch hit-testing. Only
@@ -1083,6 +1099,56 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // is reserved in slotW only beside pills (recomputeSearchSlots), so
     // the painter must advance by it only in that case.
     bool drewPill = false;
+    // AT8: the clear-query button draws immediately right of the query text,
+    // BEFORE the pill group - an x at the row's far right read as a
+    // window-close, ~200 DIP from the text it clears. Its AH12 yield rank
+    // (tab, clear, inactive, active) is unchanged, and the Tab chip stays
+    // the rightmost hint (the ui-spec diagram's order).
+    if (showClear) {
+        // AJ11: explicit clear affordance. A square outline with the
+        // multiplication-sign glyph reads as a button (unlike the passive
+        // Tab text), and clicking it runs the Esc ladder's clear step
+        // without hiding the popup.
+        x += clearGapW;
+        const float boxTop = (height - clearBoxW) * 0.5f;
+        const D2D1_RECT_F box =
+            D2D1::RectF(x, boxTop, x + clearBoxW, boxTop + clearBoxW);
+        // AS7: the cue follows the TESTED target - clearButtonAt accepts the
+        // 32 DIP expanded square around the drawn box (AP11), so hovering
+        // just outside the keycap-sized box must light it too instead of
+        // showing a hand over an unhighlighted control.
+        const popup::HitRect clearHit = popup::expandedHitRect(
+            x / scale, boxTop / scale, clearBoxW / scale, clearBoxW / scale,
+            32.0f);
+        const bool clearHovered = pointerIn(
+            p, D2D1::RectF(clearHit.left * scale, clearHit.top * scale,
+                          (clearHit.left + clearHit.width) * scale,
+                          (clearHit.top + clearHit.height) * scale));
+        if (clearHovered && !p.highContrast) {
+            fillRounded(p, box, clearBoxW * 0.25f, p.hover.Get());
+        }
+        // AR2: the box is chrome, not a second control tier - stroke the same
+        // border token the mode pills use (the glyph stays muted), so it no
+        // longer out-outlines everything else in the row. AR8: it firms up to
+        // the hover outline while the pointer is on it.
+        p.target->DrawRoundedRectangle(
+            D2D1::RoundedRect(box, clearBoxW * 0.25f, clearBoxW * 0.25f),
+            clearHovered ? p.hoverOutline.Get() : p.border.Get(), scale);
+        // AJ11/AO17: clear affordance on the icon font (the same glyph
+        // family as every other affordance), centered in its square box.
+        constexpr wchar_t kClearGlyph = 0xE894; // Segoe Fluent Icons "Clear"
+        const std::wstring_view clearGlyph(&kClearGlyph, 1);
+        const float markW = textWidth(p, tapir::util::TextFormatId::glyph, clearGlyph,
+                                      clearBoxW, clearBoxW);
+        drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(), clearGlyph,
+                    x + (clearBoxW - markW) * 0.5f, boxTop, clearBoxW, clearBoxW);
+        p.clearShown = true;
+        p.clearLeftDip = x / scale;
+        p.clearTopDip = boxTop / scale;
+        p.clearWidthDip = clearBoxW / scale;
+        p.clearHeightDip = clearBoxW / scale;
+        x += clearBoxW;
+    }
     if (modePair) {
         // AD11: fixed slots — Apps always left, Clipboard always right;
         // the active slot restyles in place on a mode switch. Hit rects
@@ -1202,50 +1268,6 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                     (height - capH * scale) * 0.5f, keyW, capH * scale);
         x += keyW;
     }
-    if (showClear) {
-        // AJ11: explicit clear affordance. A square outline with the
-        // multiplication-sign glyph reads as a button (unlike the passive
-        // Tab text), and clicking it runs the Esc ladder's clear step
-        // without hiding the popup.
-        x += clearGapW;
-        const float boxTop = (height - clearBoxW) * 0.5f;
-        const D2D1_RECT_F box =
-            D2D1::RectF(x, boxTop, x + clearBoxW, boxTop + clearBoxW);
-        // AS7: the cue follows the TESTED target - clearButtonAt accepts the
-        // 32 DIP expanded square around the drawn box (AP11), so hovering
-        // just outside the keycap-sized box must light it too instead of
-        // showing a hand over an unhighlighted control.
-        const popup::HitRect clearHit = popup::expandedHitRect(
-            x / scale, boxTop / scale, clearBoxW / scale, clearBoxW / scale,
-            32.0f);
-        const bool clearHovered = pointerIn(
-            p, D2D1::RectF(clearHit.left * scale, clearHit.top * scale,
-                          (clearHit.left + clearHit.width) * scale,
-                          (clearHit.top + clearHit.height) * scale));
-        if (clearHovered && !p.highContrast) {
-            fillRounded(p, box, clearBoxW * 0.25f, p.hover.Get());
-        }
-        // AR2: the box is chrome, not a second control tier - stroke the same
-        // border token the mode pills use (the glyph stays muted), so it no
-        // longer out-outlines everything else in the row. AR8: it firms up to
-        // the hover outline while the pointer is on it.
-        p.target->DrawRoundedRectangle(
-            D2D1::RoundedRect(box, clearBoxW * 0.25f, clearBoxW * 0.25f),
-            clearHovered ? p.hoverOutline.Get() : p.border.Get(), scale);
-        // AJ11/AO17: clear affordance on the icon font (the same glyph
-        // family as every other affordance), centered in its square box.
-        constexpr wchar_t kClearGlyph = 0xE894; // Segoe Fluent Icons "Clear"
-        const std::wstring_view clearGlyph(&kClearGlyph, 1);
-        const float markW = textWidth(p, tapir::util::TextFormatId::glyph, clearGlyph,
-                                      clearBoxW, clearBoxW);
-        drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(), clearGlyph,
-                    x + (clearBoxW - markW) * 0.5f, boxTop, clearBoxW, clearBoxW);
-        p.clearShown = true;
-        p.clearLeftDip = x / scale;
-        p.clearTopDip = boxTop / scale;
-        p.clearWidthDip = clearBoxW / scale;
-        p.clearHeightDip = clearBoxW / scale;
-    }
 }
 
 // fitToWidth is declared above (before drawSearchRow).
@@ -1319,7 +1341,7 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
     // left-to-right reorders bidi text (an RTL run's visual order is the
     // reverse of its logical order). Keep such titles in ONE layout: when
     // the whole title fits, matched runs become text ranges with their own
-    // drawing effect (accent brush) and weight (semibold, as titleStrong);
+    // drawing effect (accent brush) and weight (bold, as titleStrong, AT4);
     // otherwise the title draws once with the same tail fitting as a plain
     // final segment - never split, never reordered.
     if (popup::textHasRtl(row.title)) {
@@ -1353,7 +1375,7 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
                 const DWRITE_TEXT_RANGE range{static_cast<UINT32>(start),
                                               static_cast<UINT32>(end - start)};
                 layout->SetDrawingEffect(matchBrush, range);
-                layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range);
+                layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
                 runStart = end;
             }
             DWRITE_TEXT_METRICS metrics{};
@@ -1797,7 +1819,11 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                              p.detailsBackground.Get());
     p.target->FillRectangle(D2D1::RectF(x, y, x + scale, y + height), p.separator.Get());
 
-    const float pad = 16.0f * scale;
+    // AT7: the padding and the label gap scale with the text factor like the
+    // height floor reserves them (detailsPaneChromeDip), so the label band
+    // and footer never crowd the text at 1.5x-2x.
+    const float pad = scaledTextBoxDip(16.0f, p.textScale) * scale;
+    const float labelGap = scaledTextBoxDip(8.0f, p.textScale) * scale;
     const float contentX = x + pad;
     const float contentW = width - 2.0f * pad;
     const bool hasFooter = !view.footerType.empty() || !view.footerCharCount.empty() ||
@@ -1829,7 +1855,7 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
                  contentX, y + pad, contentW, labelH);
     p.target->PopAxisAlignedClip();
 
-    const float textY = y + pad + labelH + 8.0f * scale;
+    const float textY = y + pad + labelH + labelGap;
     const float textH = contentBottom - textY;
     DWRITE_TEXT_METRICS metrics{};
     bool hasMetrics = false;
@@ -1978,7 +2004,7 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
         // result list (right edge 4 DIP inside the pane, like the list's),
         // so the window's 16 DIP drag band is identical for both.
         const float trackX = x + width - 8.0f * scale;
-        const float trackTop = y + pad + labelH + 8.0f * scale;
+        const float trackTop = y + pad + labelH + labelGap;
         const float trackH = contentBottom - trackTop;
         if (trackH > 0.0f) {
             fillRounded(p, D2D1::RectF(trackX, trackTop,
@@ -2018,14 +2044,20 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
 
 void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
                      float x, float capY, float height, float scale,
-                     bool dimmed = false, bool subdued = false) {
+                     bool dimmed = false, bool subdued = false,
+                     bool emphasized = false) {
     // AF2: a dimmed cap (Delete at the caret end) draws in the ghost
     // token for both key and label - visible, but clearly inert.
     // AG3: a subdued cap (rank-1 contextual hints while a status sentence
     // is live) keeps its label but loses the key's full-weight foreground,
     // so the feedback moment reads destructive/undo/primary first.
-    ID2D1Brush* const keyBrush = dimmed ? p.ghostText.Get()
-                                       : (subdued ? p.muted.Get() : nullptr);
+    // AT3: the primary cap carries the one emphasis of the bar - its keycap
+    // text in the accent - so Enter no longer reads identical to every
+    // secondary cap. The label stays muted like the rest.
+    ID2D1Brush* const keyBrush =
+        emphasized ? p.accent.Get()
+                   : (dimmed ? p.ghostText.Get()
+                             : (subdued ? p.muted.Get() : nullptr));
     const float capW = keyCap(p, key, x, capY, scale, keyBrush);
     const std::wstring_view text = trimLeading(label);
     if (text.empty()) return;
@@ -2456,7 +2488,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                                 capY + capH * scale),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 storeCap(visibleLeft, clampedW, rightCaps[n].kind);
-                const float drawnCapW = keyCap(p, rightCaps[n].key, xLine1, capY, scale);
+                // AT3: the ellipsized branch is the primary by construction
+                // (ellipsizePrimary), so its surviving keycap keeps the
+                // accent emphasis.
+                const float drawnCapW =
+                    keyCap(p, rightCaps[n].key, xLine1, capY, scale, p.accent.Get());
                 if (!fitted.empty()) {
                     drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
                                  fitted,
@@ -2482,7 +2518,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                         // AG3: Shift+Enter (secondary copy path) recedes at
                         // feedback like the rank-1 left caps; primary,
                         // Actions and Help stay full weight.
-                        hasStatus && rightCaps[n].kind == 6);
+                        hasStatus && rightCaps[n].kind == 6,
+                        // AT3: the primary keycap keeps the bar's one
+                        // emphasis in every bar state.
+                        static_cast<int>(n) == primaryIdx);
         bool shownBelow = false;
         for (std::size_t j = 0; j < n; ++j) {
             shownBelow = shownBelow || j >= decision.rightCount || decision.rightShown[j];
@@ -3132,7 +3171,12 @@ void Painter::draw(const PaletteView& view) {
                 p.scrollThumb.visibleRows = view.rowCount;
             }
         }
-        drawCommandBar(p, view.commands, view.status, y, listWidth, barHeight, scale);
+        // AT2: the bar is the list column's footer, not the rows' tail -
+        // when the details pane makes the window taller than the list
+        // content, it anchors to the bottom instead of floating mid-window.
+        // In the ordinary case height - barHeight == y exactly.
+        const float barY = std::max(y, height - barHeight);
+        drawCommandBar(p, view.commands, view.status, barY, listWidth, barHeight, scale);
     } else if (statusOnlyLine) {
         // AO1: collapsed list, live sentence: one bar line carrying only the
         // status (no caps - the collapsed state never showed them).

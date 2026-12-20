@@ -1563,6 +1563,11 @@ bool isWhitespaceOnlyText(std::wstring_view text) noexcept {
   return true;
 }
 
+std::wstring charCountLabel(std::size_t count) {
+  if (count == 1) return L"1 char";
+  return std::to_wstring(count) + L" chars";
+}
+
 AtPointTarget atPointTarget(const AtPointBands& bands) noexcept {
   const float totalWidthDip = bands.listWidthDip + bands.paneWidthDip;
   // Outside the window on either edge (Y4b): Root, never a row/pane hit.

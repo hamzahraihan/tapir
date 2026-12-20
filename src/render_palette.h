@@ -126,6 +126,25 @@ PaletteColors effectivePalette(const Settings::Theme& theme,
 // Convenience overload querying current Windows high-contrast state.
 PaletteColors effectivePalette(const Settings::Theme& theme) noexcept;
 
+// The row/pill selection fill (AT9). A 10% wash of the configured selection
+// token reads on a dark ground but vanishes on a bright one - the builtin
+// light presets' selection colors sit almost on their backgrounds (nord-light
+// measures ~2 RGB units apart), leaving the 4 DIP pill to carry the state
+// alone. So the source is ground-aware: `selection` at the calm 0.10 alpha
+// while the wash lifts the background's relative luminance by at least
+// kMinimumSelectionWashWeber (Weber contrast: dark presets measure 7.8%-16.8%,
+// light presets 1.8%-4.4%), otherwise `foreground` - guaranteed at 4.6:1
+// against the background - at the same calm alpha, raised in small steps only
+// if a pathological custom palette still misses. High contrast keeps the solid
+// system selection.
+inline constexpr float kMinimumSelectionWashWeber = 0.05f;
+struct SelectionFill {
+    Rgb color;
+    float alpha;
+    bool operator==(const SelectionFill&) const = default;
+};
+SelectionFill selectionFill(const PaletteColors& palette, bool highContrast) noexcept;
+
 // WCAG 2.x relative-luminance contrast ratio in [1.0, 21.0].
 double contrastRatio(Rgb a, Rgb b) noexcept;
 

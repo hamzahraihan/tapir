@@ -1709,11 +1709,12 @@ void draw(AppState& app) {
             // its count reads 0 chars — label and count agree.
             // AG8c: count code points, not UTF-16 units - an astral
             // character is one visible char, not two.
-            footerCharCount = std::to_wstring(
-                                  popup::isWhitespaceOnlyText(entry->text)
-                                      ? std::size_t{0}
-                                      : app.detailsCodePointCount) +
-                              L" chars";
+            // AT6: a one-character entry reads "1 char", not "1 chars".
+            const std::size_t charCount =
+                popup::isWhitespaceOnlyText(entry->text)
+                    ? std::size_t{0}
+                    : app.detailsCodePointCount;
+            footerCharCount = popup::charCountLabel(charCount);
             view.details.footerCharCount = footerCharCount;
             // Absolute time, unlike the row's relative timestamp beside it:
             // the pane footer answers "when was this copied" at a glance.

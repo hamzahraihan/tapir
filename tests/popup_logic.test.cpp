@@ -1856,6 +1856,14 @@ TEST_CASE("Y7.5 whitespace-only text has no visible chars") {
     CHECK_FALSE(tapir::popup::isWhitespaceOnlyText(L"a"));
 }
 
+TEST_CASE("AT6 character count label is singular at one") {
+    using tapir::popup::charCountLabel;
+    CHECK_EQ(charCountLabel(0), L"0 chars"); // whitespace-only "(empty)"
+    CHECK_EQ(charCountLabel(1), L"1 char");
+    CHECK_EQ(charCountLabel(2), L"2 chars");
+    CHECK_EQ(charCountLabel(42), L"42 chars");
+}
+
 TEST_CASE("Y7.10 selection follows the same entry across a capture") {
     using tapir::popup::selectionFollowingCapture;
     const std::array<std::size_t, 3> before{10, 11, 12};
