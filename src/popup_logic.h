@@ -196,6 +196,23 @@ float menuRowHeightDip(float textScale) noexcept;
 // hit-testing and the viewport math must all share.
 float helpMenuRowHeightDip(float textScale) noexcept;
 float menuRowPitchDip(bool help, float textScale) noexcept;
+// AS1: one menu row's band height. A help group caption is structure, not a
+// two-line explanation: it takes the compact section-header pitch, while
+// explanation rows keep the two-line help pitch. Action menus are unchanged
+// (they have no caption rows and their action pitch is untouched).
+float menuRowBandDip(bool help, bool header, float textScale) noexcept;
+// AS1: total band height of `count` rows starting at absolute row `first`.
+// headerFlags[i] is row i's caption flag; missing entries read as false.
+float menuRowsHeightDip(std::span<const bool> headerFlags, bool help,
+                        float textScale, std::size_t first,
+                        std::size_t count) noexcept;
+// AS1: how many rows from `first` fit in `availableDip` at their own mixed
+// heights (at least one when rows exist, all when unbounded/degenerate).
+std::size_t menuVisibleMixedRowCount(float availableDip, float textScale,
+                                     bool help,
+                                     std::span<const bool> headerFlags,
+                                     std::size_t first,
+                                     std::size_t totalRows) noexcept;
 float menuTopGapDip(float textScale) noexcept;
 float menuRowPaddingDip(float textScale) noexcept;
 float menuCardPaddingDip(float textScale) noexcept;
@@ -217,6 +234,13 @@ float headerTextOffsetDip(float textScale) noexcept;
 // 18) and the result-row icon tile (base 32), scaled by the same factor.
 float detailsFooterBandDip(bool stacked, float textScale) noexcept;
 float detailsFooterBoxDip(float textScale) noexcept;
+// AS4: the details pane's fixed chrome below the search band (top pad,
+// label band, label gap, footer band when present, bottom pad) and the
+// minimum text viewport it may ask the window for (six body lines). The
+// popup lets the pane set a floor so a short result list cannot squeeze it
+// into chrome with two lines of text.
+float detailsPaneChromeDip(bool hasFooter, float textScale) noexcept;
+float detailsPaneMinTextHeightDip(float textScale) noexcept;
 float iconTileSizeDip(float textScale) noexcept;
 // Clear-all arm-and-confirm: the second invocation executes only while
 // still armed with the identical unpinned count (the caller disarms on
@@ -228,6 +252,19 @@ bool clearAllConfirmed(bool armed, std::size_t armedUnpinnedCount,
 // append it last). A quoted preview merely mentioning the literal tail
 // mid-string ("Copied \"notes (Ctrl+Z to undo) draft\"") is not a promise.
 bool statusPromisesUndo(std::wstring_view status) noexcept;
+// AS2: split a teaching hint at its LAST " · " separator. The tail is the
+// final hint (kept whole when the row narrows), the head everything before
+// the separator (fitted with the ellipsis). No separator: head is the whole
+// text and the tail is empty.
+struct HintSegments {
+    std::wstring_view head;
+    std::wstring_view tail;
+};
+HintSegments lastHintSegment(std::wstring_view text) noexcept;
+// AS5: whether the text contains a right-to-left script character. The title
+// painter keeps such text in ONE layout instead of splitting it into
+// repositioned left-to-right segments.
+bool textHasRtl(std::wstring_view text) noexcept;
 // What a clipboard capture (which invalidates the undo snapshot) must do
 // to a live status sentence/arm: clear a now-false undo promise, re-arm
 // the clear-all prompt at the fresh count, disarm it at zero, else keep.
@@ -664,6 +701,13 @@ struct ThumbContentLayout {
 ScrollThumbGeometry listScrollThumbInContent(
     std::size_t totalRows, std::size_t visibleRows, std::size_t scrollOffset,
     float trackHeightDip, const ThumbContentLayout& content) noexcept;
+// AS1: thumb geometry for a viewport of mixed-height rows given DIP heights:
+// the whole content, the visible slice and the content above the viewport
+// top. Only height/offset are meaningful (the menu thumb is not draggable).
+ScrollThumbGeometry scrollThumbForBands(float totalContentDip,
+                                        float visibleContentDip,
+                                        float offsetContentDip,
+                                        float trackHeightDip) noexcept;
 // AH15: inverse of listScrollThumb for a thumb drag - the first visible row
 // for a thumb top at `thumbTopDip` (relative to the track top), clamped to
 // the valid range. Returns 0 when there is no overflow or no track.
@@ -701,7 +745,15 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
                        // slice hit nothing, exactly like the AT rects;
                        // the default (unbounded) keeps older callers.
                        std::size_t visibleCount =
-                           static_cast<std::size_t>(-1)) noexcept;
+                           static_cast<std::size_t>(-1),
+                       // AS1: per-row caption flags; a caption row is
+                       // shorter than the explanation pitch, so hit bands
+                       // must walk the same mixed heights the painter does.
+                       // captionRowHeightDip is the caption's band
+                       // (sectionHeaderHeightDip at this text factor; 0
+                       // keeps the explanation pitch for older callers).
+                       std::span<const bool> headerFlags = {},
+                       float captionRowHeightDip = 0.0f) noexcept;
 // AD10: how many menu rows fit in `availableDip` of row band (floor,
 // at least 1 when rows exist, never more than the total). A degenerate
 // row height returns the total (no viewport constraint).
@@ -730,7 +782,9 @@ bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
 std::size_t menuVisibleCountFromBarLines(float workDip, float textScale,
                                          bool namesItem, float barLines,
                                          std::size_t totalRows,
-                                         bool help = false) noexcept;
+                                         bool help = false,
+                                         std::span<const bool> headerFlags = {},
+                                         std::size_t firstRow = 0) noexcept;
 // AN1/AM14: the menu highlight is offscreen for the bar's scroll cue -
 // menu open, a valid selection, and that selection outside the painted
 // slice. Pure counts only, so the bar builder can decide its primary

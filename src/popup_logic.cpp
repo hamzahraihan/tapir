@@ -359,6 +359,48 @@ float menuRowPitchDip(bool help, float textScale) noexcept {
     return help ? helpMenuRowHeightDip(textScale) : menuRowHeightDip(textScale);
 }
 
+float menuRowBandDip(bool help, bool header, float textScale) noexcept {
+  // AS1: a help group caption is a compact section label, not a wrapped
+  // two-line explanation - one shared height source for painter, viewport,
+  // hit-testing and AT rects.
+  return header ? sectionHeaderHeightDip(textScale)
+                : menuRowPitchDip(help, textScale);
+}
+
+float menuRowsHeightDip(std::span<const bool> headerFlags, bool help,
+                        float textScale, std::size_t first,
+                        std::size_t count) noexcept {
+  float total = 0.0f;
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::size_t row = first + i;
+    const bool header = row < headerFlags.size() && headerFlags[row];
+    total += menuRowBandDip(help, header, textScale);
+  }
+  return total;
+}
+
+std::size_t menuVisibleMixedRowCount(float availableDip, float textScale,
+                                     bool help,
+                                     std::span<const bool> headerFlags,
+                                     std::size_t first,
+                                     std::size_t totalRows) noexcept {
+  if (totalRows == 0 || first >= totalRows) return 0;
+  const std::size_t remaining = totalRows - first;
+  if (availableDip <= 0.0f) return 1;
+  float used = 0.0f;
+  std::size_t count = 0;
+  while (count < remaining) {
+    const std::size_t row = first + count;
+    const bool header = row < headerFlags.size() && headerFlags[row];
+    const float h = menuRowBandDip(help, header, textScale);
+    if (h <= 0.0f) return remaining; // degenerate height: no constraint
+    if (used + h > availableDip) break;
+    used += h;
+    ++count;
+  }
+  return count == 0 ? 1 : count;
+}
+
 float menuTopGapDip(float textScale) noexcept {
     return scaledHeightDip(8.0f, textScale);
 }
@@ -393,6 +435,21 @@ float detailsFooterBandDip(bool stacked, float textScale) noexcept {
 
 float detailsFooterBoxDip(float textScale) noexcept {
     return scaledHeightDip(18.0f, textScale);
+}
+
+float detailsPaneChromeDip(bool hasFooter, float textScale) noexcept {
+  // Mirrors drawDetailsPane: 16 DIP pad above and below, the 20 DIP label
+  // band, the 8 DIP gap under it, and the stacked footer band when drawn.
+  return scaledHeightDip(16.0f, textScale) +
+         scaledHeightDip(20.0f, textScale) +
+         scaledHeightDip(8.0f, textScale) +
+         (hasFooter ? detailsFooterBandDip(true, textScale) : 0.0f) +
+         scaledHeightDip(16.0f, textScale);
+}
+
+float detailsPaneMinTextHeightDip(float textScale) noexcept {
+  // Six 20 DIP body lines: enough to read a paragraph, not just a glimpse.
+  return scaledHeightDip(120.0f, textScale);
 }
 
 float iconTileSizeDip(float textScale) noexcept {
@@ -855,6 +912,33 @@ std::wstring_view statusRemedyTail(std::wstring_view status) noexcept {
   return status.substr(best);
 }
 
+HintSegments lastHintSegment(std::wstring_view text) noexcept {
+  constexpr std::wstring_view kSeparator = L" \u00B7 ";
+  const std::size_t at = text.rfind(kSeparator);
+  if (at == std::wstring_view::npos) return {text, {}};
+  return {text.substr(0, at), text.substr(at + kSeparator.size())};
+}
+
+bool textHasRtl(std::wstring_view text) noexcept {
+  // Code-unit ranges of the right-to-left scripts the UI can meet (Hebrew,
+  // Arabic and their presentation forms, Syriac, Thaana, NKo, Samaritan,
+  // Mandaic, and the supplementary RTL blocks). A code unit inside a
+  // surrogate pair still lands in its block's range, so no pair walking is
+  // needed for this coarse test.
+  const auto rtl = [](wchar_t c) noexcept {
+    const unsigned value = static_cast<unsigned>(c);
+    return (value >= 0x0590u && value <= 0x08FFu) ||
+           (value >= 0xFB1Du && value <= 0xFDFFu) ||
+           (value >= 0xFE70u && value <= 0xFEFFu) ||
+           (value >= 0x10800u && value <= 0x10FFFu) ||
+           (value >= 0x1E800u && value <= 0x1EFFFu);
+  };
+  for (const wchar_t c : text) {
+    if (rtl(c)) return true;
+  }
+  return false;
+}
+
 std::wstring statusFloorText(std::wstring_view status) {
   std::wstring text(statusFloorPrefix(status));
   const std::wstring_view tail = statusRemedyTail(status);
@@ -1150,6 +1234,25 @@ ScrollThumbGeometry listScrollThumbInContent(
   return geometry;
 }
 
+ScrollThumbGeometry scrollThumbForBands(float totalContentDip,
+                                        float visibleContentDip,
+                                        float offsetContentDip,
+                                        float trackHeightDip) noexcept {
+  constexpr float kMinThumbHeightDip = 8.0f;
+  if (totalContentDip <= 0.0f || visibleContentDip <= 0.0f ||
+      visibleContentDip >= totalContentDip || trackHeightDip <= 0.0f) {
+    return {};
+  }
+  const float maxTopDip = totalContentDip - visibleContentDip;
+  float height = trackHeightDip * (visibleContentDip / totalContentDip);
+  if (height < kMinThumbHeightDip) height = kMinThumbHeightDip;
+  if (height > trackHeightDip) height = trackHeightDip;
+  const float travelDip = trackHeightDip - height;
+  const float clampedTop = std::clamp(offsetContentDip, 0.0f, maxTopDip);
+  const float fraction = maxTopDip > 0.0f ? clampedTop / maxTopDip : 0.0f;
+  return ScrollThumbGeometry{true, travelDip * fraction, height};
+}
+
 std::size_t scrollOffsetForThumbTop(std::size_t totalRows, std::size_t visibleRows,
                                     float thumbTopDip, float trackHeightDip) noexcept {
   constexpr float kMinThumbHeightDip = 8.0f;
@@ -1218,7 +1321,9 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
                        float searchHeightDip, float menuRowHeightDip,
                        float headerHeightDip, float topGapDip,
                        float rowPaddingDip, std::size_t scrollOffset,
-                       std::size_t visibleCount) noexcept {
+                       std::size_t visibleCount,
+                       std::span<const bool> headerFlags,
+                       float captionRowHeightDip) noexcept {
   constexpr float kMenuLeftDip = 16.0f;
   constexpr float kMenuCardSidePaddingDip = 32.0f;
   constexpr float kMenuRowInsetDip = 4.0f;
@@ -1238,12 +1343,20 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
   const float top = searchHeightDip + topGapDip + headerHeightDip + rowPaddingDip;
   const std::size_t painted =
       visibleCount < rowCount ? visibleCount : rowCount;
+  float rowTop = top;
   for (std::size_t i = 0; i < painted; ++i) {
-    const float rowTop = top + static_cast<float>(i) * menuRowHeightDip;
-    if (yDip >= rowTop && yDip < rowTop + menuRowHeightDip - kMenuRowBottomInsetDip) {
-      const std::size_t absolute = scrollOffset + i;
+    const std::size_t absolute = scrollOffset + i;
+    // AS1: each row's band comes from the shared height source (a caption is
+    // compact), so a point maps to the row actually painted under it.
+    const bool header =
+        absolute < headerFlags.size() && headerFlags[absolute];
+    const float h = header && captionRowHeightDip > 0.0f
+                        ? captionRowHeightDip
+                        : menuRowHeightDip;
+    if (yDip >= rowTop && yDip < rowTop + h - kMenuRowBottomInsetDip) {
       return absolute < rowCount ? static_cast<int>(absolute) : -1;
     }
+    rowTop += h;
   }
   return -1;
 }
@@ -1296,18 +1409,19 @@ bool menuSelectionInViewport(std::size_t selected, std::size_t scrollOffset,
 std::size_t menuVisibleCountFromBarLines(float workDip, float textScale,
                                          bool namesItem, float barLines,
                                          std::size_t totalRows,
-                                         bool help) noexcept {
-  // AQ6: help rows are two action rows tall (wrapped explanations), so the
-  // viewport math uses the same pitch the painter and hit-testing do.
-  const float rowHeight = menuRowPitchDip(help, textScale);
+                                         bool help,
+                                         std::span<const bool> headerFlags,
+                                         std::size_t firstRow) noexcept {
+  // AS1: mixed row heights (help captions are compact), all from the one
+  // menuRowHeightDip source the painter and hit-testing use.
   const float fixed = searchRowHeightDip(textScale) + menuTopGapDip(textScale) +
                       (namesItem ? sectionHeaderHeightDip(textScale) : 0.0f) +
                       menuCardPaddingDip(textScale) +
                       commandBarHeightDip(textScale) * barLines;
-  const float available =
-      workDip > 0.0f ? std::max(0.0f, workDip - fixed)
-                     : static_cast<float>(totalRows) * rowHeight;
-  return menuVisibleRowCount(available, rowHeight, totalRows);
+  if (workDip <= 0.0f) return totalRows;
+  const float available = std::max(0.0f, workDip - fixed);
+  return menuVisibleMixedRowCount(available, textScale, help, headerFlags,
+                                  firstRow, totalRows);
 }
 
 bool menuSelectionOffscreen(bool menuOpen, std::size_t totalRows,

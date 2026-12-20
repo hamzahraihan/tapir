@@ -566,6 +566,7 @@ struct CommandBarBuild {
     std::wstring hoveredPrimaryLabel;
     std::wstring hoveredDeleteLabel;
     std::wstring hoveredPinLabel;
+    std::wstring hoveredShiftEnterLabel;
     bool wrapped = false;
     // Z2: identity of this exact bar (caps/status/width) for matching a
     // painter-measured wrap verdict back to a later build.
@@ -618,9 +619,33 @@ int monitorWorkWidthDip(const AppState& app) noexcept {
     return scale > 0.0f ? static_cast<int>(widthPx / scale) : 0;
 }
 
+// AS1: caption flags for the menu's absolute row order, from the same items
+// the painter receives (a help group caption is a HelpHeader action).
+struct MenuHeaderFlags {
+    std::array<bool, popup::kMaxMoreActions> storage{};
+    std::size_t count = 0;
+    std::span<const bool> span() const noexcept {
+        return {storage.data(), count};
+    }
+};
+
+MenuHeaderFlags menuHeaderFlags(const AppState& app) noexcept {
+    MenuHeaderFlags flags;
+    flags.count = std::min<std::size_t>(app.moreCount, flags.storage.size());
+    for (std::size_t i = 0; i < flags.count; ++i) {
+        flags.storage[i] =
+            app.moreItems[i].action == popup::MoreAction::HelpHeader;
+    }
+    return flags;
+}
+
 std::size_t menuVisibleCountFor(const AppState& app,
                                 std::size_t totalRows) noexcept {
     const float scale = render::textScaleFactor();
+    // AS1: the mixed row heights (help captions are compact) come from the
+    // same flags the painter builds from the same items.
+    const MenuHeaderFlags headerFlags = menuHeaderFlags(app);
+    const std::span<const bool> flags = headerFlags.span();
     // AN1: re-entrancy guard mirroring fittingRowCount below. This count
     // feeds desiredHeightDip/draw/hit-testing, and buildCommandBar (called
     // here for the bar-lines estimate) used to call straight back in for
@@ -637,7 +662,7 @@ std::size_t menuVisibleCountFor(const AppState& app,
             static_cast<float>(monitorWorkHeightDip(app)), scale,
             moreMenuNamesItem(app),
             1.0f + (!app.statusText.empty() ? 1.0f : 0.0f), totalRows,
-            app.moreMenuHelp);
+            app.moreMenuHelp, flags, app.moreScrollOffset);
     }
     struct MenuVisibleGuard {
         bool& flag;
@@ -657,7 +682,26 @@ std::size_t menuVisibleCountFor(const AppState& app,
     }
     return popup::menuVisibleCountFromBarLines(
         static_cast<float>(monitorWorkHeightDip(app)), scale,
-        moreMenuNamesItem(app), barLines, totalRows, app.moreMenuHelp);
+        moreMenuNamesItem(app), barLines, totalRows, app.moreMenuHelp, flags,
+        app.moreScrollOffset);
+}
+
+// AS1: the one menu hit-test the pointer and accessibility paths share, so
+// the mixed caption/explanation heights, the naming band and the painted
+// viewport bound can never drift between the cursor, hover, click and the
+// two AT point queries. Returns the absolute row or -1.
+int menuRowAtPoint(const AppState& app, float xDip, float yDip) noexcept {
+    const details_layout::Widths widths = popupWidths(app);
+    const MenuHeaderFlags flags = menuHeaderFlags(app);
+    const float scale = render::textScaleFactor();
+    const float caption = popup::sectionHeaderHeightDip(scale);
+    return popup::moreMenuRowAtPoint(
+        xDip, yDip, static_cast<float>(widths.listDip), app.moreCount,
+        popup::searchRowHeightDip(scale),
+        popup::menuRowPitchDip(app.moreMenuHelp, scale),
+        moreMenuNamesItem(app) ? caption : 0.0f, popup::menuTopGapDip(scale),
+        popup::menuRowPaddingDip(scale), app.moreScrollOffset,
+        menuVisibleCountFor(app, app.moreCount), flags.span(), caption);
 }
 
 // AE3: how many result rows fit the monitor work area once the fixed
@@ -732,23 +776,42 @@ int desiredHeightDip(const AppState& app) noexcept {
         // scroll into view (wheel over the menu, selection keys).
         const std::size_t total = app.moreCount > 0 ? app.moreCount : 1;
         const std::size_t visible = menuVisibleCountFor(app, total);
+        // AS1: mixed row heights (help captions are compact) from the one
+        // shared source the painter, hit-testing and AT rects use.
+        const MenuHeaderFlags flags = menuHeaderFlags(app);
         const int height = static_cast<int>(
             searchHeight + popup::menuTopGapDip(scale) +
             (moreMenuNamesItem(app) ? headerBand : 0.0f) +
-            static_cast<float>(visible) *
-                popup::menuRowPitchDip(app.moreMenuHelp, scale) +
+            popup::menuRowsHeightDip(flags.span(), app.moreMenuHelp, scale,
+                                     app.moreScrollOffset, visible) +
             popup::menuCardPaddingDip(scale) +
             commandBarHeight * barLines(false));
         return popup::clampToWorkAreaDip(height, monitorWorkHeightDip(app));
     }
     const bool listVisible = popup::listVisible(
         app.settings.window.compact, app.appsMode, app.text.value());
+    // AS4: the details pane participates in the window height. Its text
+    // viewport has a floor (six body lines) over the fixed chrome, so a
+    // short result list can no longer squeeze the pane it opened into
+    // mostly chrome with two lines of text. The footer band is reserved
+    // whenever a pane is shown (an entry is displayed in every case the
+    // floor matters); the whole height still clamps to the work area.
+    const bool paneShown = popupWidths(app).paneDip > 0 && app.resultCount > 0;
+    const float paneFloor =
+        paneShown
+            ? popup::detailsPaneMinTextHeightDip(scale) +
+                  popup::detailsPaneChromeDip(true, scale)
+            : 0.0f;
+    const auto withPaneFloor = [&](float areaDip) {
+        return popup::clampToWorkAreaDip(
+            static_cast<int>(searchHeight + std::max(areaDip, paneFloor)),
+            monitorWorkHeightDip(app));
+    };
     if (!listVisible) {
         // AO1: a live status sentence owns one command-bar line under the
         // search row even in the compact collapsed state (the painter draws
         // it there), so Esc's dismiss step has a visible target.
-        return static_cast<int>(searchHeight +
-                                (app.statusText.empty() ? 0.0f : commandBarHeight));
+        return withPaneFloor(app.statusText.empty() ? 0.0f : commandBarHeight);
     }
     // AE3: rows are the work-area-fitting count (draw/hit-test agree);
     // the empty state still occupies one row.
@@ -762,14 +825,12 @@ int desiredHeightDip(const AppState& app) noexcept {
     // below the command bar.
     const int headerCount =
         rows > 0 ? sectionHeaderCountForRows(app, static_cast<std::size_t>(rows)) : 0;
-    return popup::clampToWorkAreaDip(
-        static_cast<int>(searchHeight +
-                         static_cast<float>(headerCount) * headerBand +
-                         static_cast<float>(shown) * resultHeight +
-                         commandBarHeight *
-                             barLines(popup::needsEmptyState(listVisible,
-                                                               app.resultCount))),
-        monitorWorkHeightDip(app));
+    // AS4: the pane floor rides the same clamp as the list area.
+    return withPaneFloor(
+        static_cast<float>(headerCount) * headerBand +
+        static_cast<float>(shown) * resultHeight +
+        commandBarHeight *
+            barLines(popup::needsEmptyState(listVisible, app.resultCount)));
 }
 
 int maxHeightDip(const AppState& app) noexcept {
@@ -998,13 +1059,14 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
     // (scroll-first + scrolledToMenuItem, AM14), so a one-line estimate
     // miss at the boundary can only misname the cue for a frame, never
     // execute an undrawn action.
+    const MenuHeaderFlags menuFlags = menuHeaderFlags(app);
     const bool menuSelectionOffscreen = popup::menuSelectionOffscreen(
         app.moreMenuOpen, app.moreCount, app.moreSelected, app.moreScrollOffset,
         popup::menuVisibleCountFromBarLines(
             static_cast<float>(monitorWorkHeightDip(app)),
             render::textScaleFactor(), moreMenuNamesItem(app),
             1.0f + (!app.statusText.empty() ? 1.0f : 0.0f), app.moreCount,
-            app.moreMenuHelp));
+            app.moreMenuHelp, menuFlags.span(), app.moreScrollOffset));
     build.view.primaryLabel =
         escPrimary
             ? popup::escCapLabel(app.moreMenuOpen, !app.statusText.empty(),
@@ -1105,6 +1167,17 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
             ? (selectionOffscreen ? std::wstring_view(L" Scroll to entry")
                                   : std::wstring_view(L" Copy"))
             : L"";
+    // AS6: Copy acts on the same hovered entry as the primary/Del/Pin caps
+    // (its click runs activateSelected(..., capActionTargetIndex)), so it
+    // carries the same drawn `(hovered)` proof while it does. Details is
+    // deliberately exempt: it toggles the pane globally (the row only
+    // gates availability), so it never claims to act on that row - see
+    // docs/ui-spec.md.
+    if (actingHovered && !build.view.shiftEnterKey.empty()) {
+        build.hoveredShiftEnterLabel =
+            popup::hoveredCapLabel(build.view.shiftEnterLabel, true);
+        build.view.shiftEnterLabel = build.hoveredShiftEnterLabel;
+    }
     // The undo cap shows while a snapshot exists, except while the More
     // menu is open (the bar there is Esc Close). Under bar load its
     // rank-3 yield wraps the bar so it flows to line 2 (AA1
@@ -3670,11 +3743,7 @@ public:
             return S_OK;
         }
         if (kind_ == Node::Menu) {
-            const details_layout::Widths widths = popupWidths(app_);
-            const int item = popup::moreMenuRowAtPoint(
-                xDip, yDip, static_cast<float>(widths.listDip), app_.moreCount,
-                popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor()),
-                moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app_.moreScrollOffset, menuVisibleCountFor(app_, app_.moreCount));
+            const int item = menuRowAtPoint(app_, xDip, yDip);
             if (item >= 0) {
                 pvarChild->lVal = item + 1;
                 return S_OK;
@@ -4043,18 +4112,7 @@ public:
                 } else if (target != popup::AtPointTarget::Root) {
                     if (AccessibleNode* second = root->secondSlotObject()) {
                     if (app_.moreMenuOpen) {
-                        const details_layout::Widths widths = popupWidths(app_);
-                        const int item = popup::moreMenuRowAtPoint(
-                            xDip, yDip, static_cast<float>(widths.listDip),
-                            app_.moreCount,
-                            popup::searchRowHeightDip(render::textScaleFactor()),
-                            popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor()),
-                            moreMenuNamesItem(app_)
-                                ? popup::sectionHeaderHeightDip(render::textScaleFactor())
-                                : 0.0f,
-                            popup::menuTopGapDip(render::textScaleFactor()),
-                            popup::menuRowPaddingDip(render::textScaleFactor()),
-                            app_.moreScrollOffset, menuVisibleCountFor(app_, app_.moreCount));
+                        const int item = menuRowAtPoint(app_, xDip, yDip);
                         // X9: the Menu container fallback is gated to
                         // the menu card rect. Points below/outside the
                         // card (command bar, window edges) stay on the
@@ -4791,20 +4849,25 @@ private:
         }
         case Node::Menu: {
             // AD10: the card spans the visible viewport rows only.
+            const float textScale = render::textScaleFactor();
             const int rows =
                 app_.moreCount > 0
                     ? static_cast<int>(menuVisibleCountFor(app_, app_.moreCount))
                     : 1;
-            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) +
-                                 popup::menuTopGapDip(render::textScaleFactor());
+            const MenuHeaderFlags flags = menuHeaderFlags(app_);
+            const float topDip = popup::searchRowHeightDip(textScale) +
+                                 popup::menuTopGapDip(textScale);
             *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth =
                 static_cast<long>(std::lround((listW - 32.0f) * scale));
+            // AS1: the card is as tall as its mixed-height rows really are.
             *pcyHeight = static_cast<long>(std::lround(
-                ((moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f) +
-                 static_cast<float>(rows) * popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor()) +
-                 popup::menuCardPaddingDip(render::textScaleFactor())) *
+                ((moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(textScale) : 0.0f) +
+                 popup::menuRowsHeightDip(flags.span(), app_.moreMenuHelp, textScale,
+                                          app_.moreScrollOffset,
+                                          static_cast<std::size_t>(rows)) +
+                 popup::menuCardPaddingDip(textScale)) *
                 scale));
             return true;
         }
@@ -4817,20 +4880,29 @@ private:
                 menuVisibleCountFor(app_, app_.moreCount)) {
                 return false;
             }
-            const float topDip = popup::searchRowHeightDip(render::textScaleFactor()) +
-                                 popup::menuTopGapDip(render::textScaleFactor()) +
-                                 (moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(render::textScaleFactor())
+            const float textScale = render::textScaleFactor();
+            const MenuHeaderFlags flags = menuHeaderFlags(app_);
+            const float topDip = popup::searchRowHeightDip(textScale) +
+                                 popup::menuTopGapDip(textScale) +
+                                 (moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(textScale)
                                                           : 0.0f) +
-                                 popup::menuRowPaddingDip(render::textScaleFactor()) +
-                                 static_cast<float>(index_ - app_.moreScrollOffset) * popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor());
+                                 popup::menuRowPaddingDip(textScale) +
+                                 // AS1: mixed heights above this row.
+                                 popup::menuRowsHeightDip(flags.span(), app_.moreMenuHelp,
+                                                          textScale, app_.moreScrollOffset,
+                                                          index_ - app_.moreScrollOffset);
             // Same rect hit-testing uses (popup::moreMenuRowAtPoint): card
             // left inset by the 4-DIP row inset, width minus both insets.
             *pxLeft = origin.x + static_cast<long>(std::lround(20.0f * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
             *pcxWidth =
                 static_cast<long>(std::lround(((listW - 32.0f) - 8.0f) * scale));
-            *pcyHeight =
-                static_cast<long>(std::lround(popup::menuRowPitchDip(app_.moreMenuHelp, render::textScaleFactor()) * scale));
+            *pcyHeight = static_cast<long>(std::lround(
+                popup::menuRowBandDip(
+                    app_.moreMenuHelp,
+                    app_.moreItems[index_].action == popup::MoreAction::HelpHeader,
+                    textScale) *
+                scale));
             return true;
         }
         case Node::Details: {
@@ -6853,17 +6925,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 hand = app->gfx->painter->capAt(xDip, yDip) >= 0;
             }
             if (!hand && app->moreMenuOpen) {
-                const details_layout::Widths widths = popupWidths(*app);
-                const int menuRow = popup::moreMenuRowAtPoint(
-                           xDip, yDip, static_cast<float>(widths.listDip),
-                           app->moreCount, popup::searchRowHeightDip(render::textScaleFactor()),
-                           popup::menuRowPitchDip(app->moreMenuHelp, render::textScaleFactor()),
-                           moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor())
-                                                   : 0.0f,
-                           popup::menuTopGapDip(render::textScaleFactor()),
-                           popup::menuRowPaddingDip(render::textScaleFactor()),
-                           app->moreScrollOffset,
-                            menuVisibleCountFor(*app, app->moreCount));
+                const int menuRow = menuRowAtPoint(*app, xDip, yDip);
                 // AG8e: a group caption is not clickable, so no hand.
                 hand = menuRow >= 0 && menuRow < static_cast<int>(app->moreCount) &&
                        popup::menuRowSelectable(app->moreItems[static_cast<std::size_t>(menuRow)]);
@@ -6937,11 +6999,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float scale = static_cast<float>(app->dpi) / 96.0f;
             const float xDip = static_cast<float>(GET_X_LPARAM(lParam)) / scale;
             const float yDip = static_cast<float>(GET_Y_LPARAM(lParam)) / scale;
-            const details_layout::Widths widths = popupWidths(*app);
-            const int item = popup::moreMenuRowAtPoint(
-                xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowPitchDip(app->moreMenuHelp, render::textScaleFactor()),
-                moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset, menuVisibleCountFor(*app, app->moreCount));
+            const int item = menuRowAtPoint(*app, xDip, yDip);
             if (item >= 0 && static_cast<std::size_t>(item) != app->moreSelected &&
                 static_cast<std::size_t>(item) < app->moreCount &&
                 // AG8e: captions never take the highlight.
@@ -7116,11 +7174,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 }
             }
             if (app->moreMenuOpen) {
-                const details_layout::Widths widths = popupWidths(*app);
-                const int menuRow = popup::moreMenuRowAtPoint(
-                    xDip, yDip, static_cast<float>(widths.listDip), app->moreCount,
-                    popup::searchRowHeightDip(render::textScaleFactor()), popup::menuRowPitchDip(app->moreMenuHelp, render::textScaleFactor()),
-                    moreMenuNamesItem(*app) ? popup::sectionHeaderHeightDip(render::textScaleFactor()) : 0.0f, popup::menuTopGapDip(render::textScaleFactor()), popup::menuRowPaddingDip(render::textScaleFactor()), app->moreScrollOffset, menuVisibleCountFor(*app, app->moreCount));
+                const int menuRow = menuRowAtPoint(*app, xDip, yDip);
                 if (menuRow >= 0) {
                     // AG8e: clicking a group caption is inert (no
                     // selection move, no action) - same bounded slice.

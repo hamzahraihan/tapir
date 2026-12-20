@@ -641,6 +641,12 @@ void drawPinGlyph(Impl& p, float x, float y, float width, float height,
                               brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
 }
 
+// fitToWidth is defined below with the command bar; the search-row
+// placeholder fit (AS2) and drawHighlightedTitle's mode-0 segments (Y7.11)
+// already need its word-boundary fit.
+std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view text,
+                        float maxW, float h, bool wordBoundary = false);
+
 void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const float width = view.widthDip * scale;
     const float height = view.heightDip * scale;
@@ -863,7 +869,34 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const auto relX = [&](std::size_t idx) {
         idx = popup::snapToCodePointBoundary(shownText, idx);
         if (idx <= firstVisible) return baseX;
-        // Fast path (text fits): the cached prefix measure, as before.
+        const float drawnW = std::max(0.0f, textW - leadW);
+        // AS5: take the x from the DRAWN layout's own hit test instead of
+        // summing logical prefix widths - a bidi run reverses visual order,
+        // so prefix arithmetic puts the caret (and the selection wash) on
+        // the wrong side of the text.
+        const CachedLayout* drawn =
+            (textFormat != nullptr && !visibleText.empty() && drawnW > 0.0f)
+                ? layoutFor(p, tapir::util::TextFormatId::text, visibleText,
+                            drawnW, height, true)
+                : nullptr;
+        if (drawn != nullptr && drawn->layout != nullptr) {
+            const std::size_t local = idx - firstVisible;
+            FLOAT px = 0.0f;
+            FLOAT py = 0.0f;
+            DWRITE_HIT_TEST_METRICS metric{};
+            if (local >= visibleText.size()) {
+                if (SUCCEEDED(drawn->layout->HitTestTextPosition(
+                        static_cast<UINT32>(visibleText.size() - 1), TRUE, &px,
+                        &py, &metric))) {
+                    return baseX + px;
+                }
+            } else if (SUCCEEDED(drawn->layout->HitTestTextPosition(
+                           static_cast<UINT32>(local), FALSE, &px, &py,
+                           &metric))) {
+                return baseX + px;
+            }
+        }
+        // Fallback (no layout): the old logical-prefix measure.
         if (firstVisible == 0) {
             return textX + measurePrefix(p, tapir::util::TextFormatId::text, shownText,
                                          textW, height, idx);
@@ -871,7 +904,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         return baseX + std::min(
                            searchWidthOf(shownText.substr(firstVisible,
                                                           idx - firstVisible)),
-                           textW - leadW);
+                           drawnW);
     };
 
     // AP2: the caret, the selection wash and the IME underline span the text
@@ -919,8 +952,37 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     p.caretPointValid = true;
 
     if (shownText.empty()) {
-        drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(), view.placeholder,
-                     textX, 0.0f, textW, height);
+        // AS2: the compact placeholder is a chain of hints - fit it tail-aware
+        // like the status sentence, so the LAST hint (after the final " · ")
+        // survives at narrow widths instead of being the first thing trimmed.
+        std::wstring placeholderShown(view.placeholder);
+        IDWriteTextFormat* placeholderFormat =
+            formatFor(p, tapir::util::TextFormatId::placeholder);
+        if (!view.placeholder.empty() && placeholderFormat != nullptr &&
+            textW > 0.0f &&
+            textWidthCustom(p, placeholderFormat, view.placeholder,
+                            10000.0f * scale, height) > textW) {
+            const popup::HintSegments parts =
+                popup::lastHintSegment(view.placeholder);
+            if (!parts.tail.empty()) {
+                constexpr std::wstring_view kJoin = L" \u00B7 ";
+                const float tailW = textWidthCustom(
+                    p, placeholderFormat, parts.tail, 10000.0f * scale, height);
+                const float joinW = textWidthCustom(
+                    p, placeholderFormat, kJoin, 10000.0f * scale, height);
+                const float placeholderEllipsisW = textWidthCustom(
+                    p, placeholderFormat, L"\u2026", 10000.0f * scale, height);
+                const float headBudget = textW - tailW - joinW;
+                if (headBudget >= placeholderEllipsisW) {
+                    placeholderShown = fitToWidth(
+                        p, placeholderFormat, parts.head, headBudget, height, true);
+                    placeholderShown.append(kJoin);
+                    placeholderShown.append(parts.tail);
+                }
+            }
+        }
+        drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(),
+                    placeholderShown, textX, 0.0f, textW, height);
     } else {
         // AP13: the leading ellipsis marking a scrolled-off prefix.
         if (leadW > 0.0f) {
@@ -938,34 +1000,34 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             // (relX already snaps its positions; the substrs must agree).
             first = popup::snapToCodePointBoundary(shownText, first);
             last = popup::snapToCodePointBoundary(shownText, last);
-            const float x1 = relX(first);
-            const float x2 = relX(last);
-            if (first > firstVisible) {
-                drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
-                             visibleText.substr(0, first - firstVisible), baseX, 0.0f,
-                             std::max(0.0f, x1 - baseX), height);
-            }
+            // AS5: a bidi range can paint right-to-left, so its x pair is
+            // normalized before it is used as a rectangle.
+            const float xa = relX(first);
+            const float xb = relX(last);
+            const float x1 = std::min(xa, xb);
+            const float x2 = std::max(xa, xb);
+            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
+                        visibleText, baseX, 0.0f, textW - leadW, height);
             p.target->FillRectangle(D2D1::RectF(x1, lineTop, x2, lineBottom),
                                      p.selection.Get());
             const std::size_t selStart = std::max(first, firstVisible);
-            if (last > selStart) {
-                drawSegment(p, tapir::util::TextFormatId::text, p.selectionForeground.Get(),
-                             shownText.substr(selStart, last - selStart), x1, 0.0f,
-                             std::max(0.0f, x2 - x1), height);
-            }
-            const std::size_t afterStart = std::max(last, firstVisible);
-            if (afterStart < n) {
-                drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
-                             shownText.substr(afterStart), relX(afterStart), 0.0f,
-                             std::max(0.0f, textX + textW - relX(afterStart)), height);
+            const std::size_t selEnd = std::min(last, n);
+            if (selEnd > selStart) {
+                drawSegment(p, tapir::util::TextFormatId::text,
+                            p.selectionForeground.Get(),
+                            shownText.substr(selStart, selEnd - selStart), x1,
+                            0.0f, std::max(0.0f, x2 - x1), height);
             }
         } else {
             // AA7.11: paint the selection wash UNDER the glyphs (the
             // old order tinted the ink itself); the wash still reads
             // as the highlight behind the selected text.
             if (first != last) {
-                const float x1 = relX(first);
-                const float x2 = relX(last);
+                // AS5: normalize the bidi range's visual extent.
+                const float xa = relX(first);
+                const float xb = relX(last);
+                const float x1 = std::min(xa, xb);
+                const float x2 = std::max(xa, xb);
                 // AO10: the dedicated text-selection wash (0.35), not the
                 // 0.10 row-fill brush, so the selected query reads as
                 // selected before a replace/delete. AP2: the wash spans the
@@ -979,8 +1041,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         if (composing && compositionEnd > compositionStart) {
             // AI9: underline the composition run (the drawn text shows it
             // inline; the IME's own composition window is suppressed).
-            const float x1 = relX(std::max(compositionStart, firstVisible));
-            const float x2 = relX(compositionEnd);
+            const float xa = relX(std::max(compositionStart, firstVisible));
+            const float xb = relX(compositionEnd);
+            // AS5: normalize the bidi run's visual extent.
+            const float x1 = std::min(xa, xb);
+            const float x2 = std::max(xa, xb);
             if (x2 > x1) {
                 p.target->FillRectangle(
                     D2D1::RectF(x1, lineBottom - 2.0f * scale, x2, lineBottom),
@@ -1055,9 +1120,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                 ID2D1Brush* pillTextBrush =
                     p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
                 fillRounded(p, pill, pillH * 0.5f * scale, p.selection.Get());
-                if (hoverWash) {
-                    fillRounded(p, pill, pillH * 0.5f * scale, p.hover.Get());
-                } else if (hovered) {
+                // AS9: the active pill already sits on the selection wash -
+                // stacking the hover wash on it read as a colour wobble, not
+                // a state. Hover is the outline in every mode (as HC always
+                // drew it); the inactive pill keeps its wash + outline.
+                if (hovered) {
                     p.target->DrawRoundedRectangle(
                         D2D1::RoundedRect(pill, pillH * 0.5f * scale,
                                           pillH * 0.5f * scale),
@@ -1089,17 +1156,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             ID2D1Brush* pillTextBrush =
                 p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
             fillRounded(p, pill, pillH * 0.5f * scale, p.selection.Get());
-            // AR8: hover cue, as on the paired pills (HC: outline only).
-            if (pointerIn(p, pill)) {
-                if (p.highContrast) {
-                    p.target->DrawRoundedRectangle(
-                        D2D1::RoundedRect(pill, pillH * 0.5f * scale,
-                                          pillH * 0.5f * scale),
-                        p.hoverOutline.Get(), scale);
-                } else {
-                    fillRounded(p, pill, pillH * 0.5f * scale, p.hover.Get());
-                }
-            }
+            // AS3: this lone Actions/Help pill is a label, not a control -
+            // no hit rect is stored for it (modePillAt only knows the Apps/
+            // Clipboard pair), so it must not light up under the pointer
+            // like the clickable pair does. The cue lives only on pills that
+            // are real targets.
             drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush, active,
                               x + pillInset, pillTop, activeW - 2.0f * pillInset,
                               pillH * scale, false);
@@ -1150,7 +1211,17 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         const float boxTop = (height - clearBoxW) * 0.5f;
         const D2D1_RECT_F box =
             D2D1::RectF(x, boxTop, x + clearBoxW, boxTop + clearBoxW);
-        const bool clearHovered = pointerIn(p, box);
+        // AS7: the cue follows the TESTED target - clearButtonAt accepts the
+        // 32 DIP expanded square around the drawn box (AP11), so hovering
+        // just outside the keycap-sized box must light it too instead of
+        // showing a hand over an unhighlighted control.
+        const popup::HitRect clearHit = popup::expandedHitRect(
+            x / scale, boxTop / scale, clearBoxW / scale, clearBoxW / scale,
+            32.0f);
+        const bool clearHovered = pointerIn(
+            p, D2D1::RectF(clearHit.left * scale, clearHit.top * scale,
+                          (clearHit.left + clearHit.width) * scale,
+                          (clearHit.top + clearHit.height) * scale));
         if (clearHovered && !p.highContrast) {
             fillRounded(p, box, clearBoxW * 0.25f, p.hover.Get());
         }
@@ -1177,10 +1248,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
 }
 
-// fitToWidth is defined below with the command bar; drawHighlightedTitle's
-// mode-0 segments (Y7.11) already need its word-boundary fit.
-std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view text,
-                        float maxW, float h, bool wordBoundary);
+// fitToWidth is declared above (before drawSearchRow).
 
 float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
                             float maxW, float h, bool highContrast) {
@@ -1247,6 +1315,60 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
             }
         }
     };
+    // AS5: splitting a title into logical-order segments and painting them
+    // left-to-right reorders bidi text (an RTL run's visual order is the
+    // reverse of its logical order). Keep such titles in ONE layout: when
+    // the whole title fits, matched runs become text ranges with their own
+    // drawing effect (accent brush) and weight (semibold, as titleStrong);
+    // otherwise the title draws once with the same tail fitting as a plain
+    // final segment - never split, never reordered.
+    if (popup::textHasRtl(row.title)) {
+        IDWriteTextFormat* format =
+            formatFor(p, tapir::util::TextFormatId::title);
+        const float fullW =
+            format != nullptr
+                ? textWidthCustom(p, format, row.title, 10000.0f, h)
+                : 0.0f;
+        ComPtr<IDWriteTextLayout> layout;
+        if (format != nullptr && maxW > 0.0f && fullW <= maxW &&
+            SUCCEEDED(p.write->CreateTextLayout(
+                row.title.data(), static_cast<UINT32>(row.title.size()),
+                format, maxW, h, &layout)) &&
+            layout) {
+            std::size_t runStart = 0;
+            for (std::size_t i = 0; i < row.matchedCount; ++i) {
+                const std::size_t match = popup::snapToCodePointBoundary(
+                    row.title, row.matched[i]);
+                if (match >= row.title.size()) continue;
+                std::size_t end = popup::nextCodePointBoundary(row.title, match);
+                while (i + 1 < row.matchedCount) {
+                    const std::size_t next = popup::snapToCodePointBoundary(
+                        row.title, row.matched[i + 1]);
+                    if (next > end) break;
+                    end = std::max(end, popup::nextCodePointBoundary(row.title, next));
+                    ++i;
+                }
+                const std::size_t start = std::max(match, runStart);
+                if (end <= start) continue;
+                const DWRITE_TEXT_RANGE range{static_cast<UINT32>(start),
+                                              static_cast<UINT32>(end - start)};
+                layout->SetDrawingEffect(matchBrush, range);
+                layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range);
+                runStart = end;
+            }
+            DWRITE_TEXT_METRICS metrics{};
+            if (SUCCEEDED(layout->GetMetrics(&metrics)) &&
+                metrics.widthIncludingTrailingWhitespace <= maxW + 0.5f) {
+                p.target->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(),
+                                          bodyBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                return std::min(metrics.widthIncludingTrailingWhitespace, maxW);
+            }
+        }
+        const int tailMode =
+            row.tailEllipsis ? 1 : (row.simpleTailEllipsis ? 2 : 0);
+        drawPart(tapir::util::TextFormatId::title, bodyBrush, row.title, tailMode);
+        return used;
+    }
     // viaAlias sets matchedCount to 0, so alias matches draw a plain title.
     // AO11: scoring indices are UTF-16 code units and can point inside a
     // surrogate pair. Snap each to its code-point start and coalesce
@@ -1463,7 +1585,18 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
     // AR8: every cap is clickable but looked identical under the pointer -
     // give a hovered keycap the row-hover wash and its soft outline (the
     // cue follows the keycap; the label beside it is plain text).
-    if (pointerIn(p, capRect)) {
+    // AS7: the hover cue follows the STORED hit rect (the whole cap block,
+    // keycap + label, as clipped), not the keycap-only box: the hand and the
+    // click already cover the block, so hovering its label half must light
+    // the same extent. storeCap runs immediately before every keyCap call.
+    D2D1_RECT_F cueRect = capRect;
+    if (p.capCount > 0) {
+        const Impl::CapHit& hit = p.caps[p.capCount - 1];
+        cueRect = D2D1::RectF(hit.left * scale, hit.top * scale,
+                             (hit.left + hit.width) * scale,
+                             (hit.top + hit.height) * scale);
+    }
+    if (pointerIn(p, cueRect)) {
         fillRounded(p, capRect, 4.0f * scale, p.hover.Get());
         p.target->DrawRoundedRectangle(
             D2D1::RoundedRect(capRect, 4.0f * scale, 4.0f * scale),
@@ -1480,9 +1613,10 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
 // menu is open); the search-height top when nothing was drawn.
 float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) {
     const float factor = p.textScale;
-    // AQ6: help rows wrap, so they are two action rows tall - the same pitch
-    // the viewport count, hit-testing and window height use.
-    const float rowHeight = popup::menuRowPitchDip(menu.help, factor) * scale;
+    // AQ6: help rows wrap, so they are two action rows tall.
+    // AS1: captions are compact section headers instead - per-row heights
+    // from the one shared source (popup::menuRowHeightDip) that the viewport
+    // count, hit-testing and AT rects consume too.
     const float rowPad = popup::menuRowPaddingDip(factor);
     const float cardPad = popup::menuCardPaddingDip(factor);
     const float menuWidth = width - 32.0f * scale;
@@ -1503,6 +1637,18 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                                 menu.rowCount - firstRow)
                      : menu.rowCount - firstRow);
     const std::size_t count = visibleCount;
+    // AS1: caption flags for the absolute row order (the one row property the
+    // mixed-height sums need).
+    std::array<bool, popup::kMaxMoreActions> headerFlags{};
+    const std::size_t flagCount = std::min(menu.rowCount, headerFlags.size());
+    for (std::size_t i = 0; i < flagCount; ++i) {
+        headerFlags[i] = menu.rows[i].header;
+    }
+    const std::span<const bool> flags(headerFlags.data(), flagCount);
+    const float plainPitchDip = popup::menuRowPitchDip(menu.help, factor);
+    const float visibleBandDip =
+        empty ? plainPitchDip
+              : popup::menuRowsHeightDip(flags, menu.help, factor, firstRow, count);
     const float x = 16.0f * scale;
     // AQ13: the text column's insets scale with the text factor like every
     // band in the menu (the list header indent does); the card's own 16/32
@@ -1514,7 +1660,7 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
     const float headerHeight =
         menu.itemLabel.empty() ? 0.0f : popup::sectionHeaderHeightDip(factor) * scale;
     const float menuHeight =
-        headerHeight + static_cast<float>(count) * rowHeight + cardPad * scale;
+        headerHeight + visibleBandDip * scale + cardPad * scale;
     const D2D1_RECT_F card = D2D1::RectF(x, y, x + menuWidth, y + menuHeight);
     fillRounded(p, card, 8.0f * scale, p.surface.Get());
     // AG8f: the card outline is chrome, not text - use the subtle border
@@ -1534,14 +1680,19 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                            headerHeight - rowPad * scale);
     }
 
+    float rowY = y + headerHeight + rowPad * scale;
     for (std::size_t i = 0; i < count; ++i) {
-        const float rowY =
-            y + headerHeight + rowPad * scale + static_cast<float>(i) * rowHeight;
-        const D2D1_RECT_F row = D2D1::RectF(x + 4.0f * scale, rowY,
-                                             x + menuWidth - 4.0f * scale,
-                                             rowY + rowHeight - 2.0f * scale);
         const bool selected = !empty && menu.rows[firstRow + i].selected;
         const bool headerRow = !empty && menu.rows[firstRow + i].header;
+        // AS1: the row's own band - captions are compact, explanations keep
+        // the two-line help pitch (the same source as the viewport count).
+        const float rowBandDip =
+            empty ? plainPitchDip
+                  : popup::menuRowBandDip(menu.help, headerRow, factor);
+        const float rowBand = rowBandDip * scale;
+        const D2D1_RECT_F row = D2D1::RectF(x + 4.0f * scale, rowY,
+                                             x + menuWidth - 4.0f * scale,
+                                             rowY + rowBand - 2.0f * scale);
         if (headerRow) {
             // AG8e: group caption - section-style muted text, no row
             // chrome, no selection, sits a touch lower to separate groups.
@@ -1549,7 +1700,8 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                                menu.rows[firstRow + i].label, x + textInset * scale,
                                rowY + 4.0f * scale,
                                menuWidth - (textInset + textTrailing) * scale,
-                               rowHeight - 6.0f * scale);
+                               rowBand - 6.0f * scale);
+            rowY += rowBand;
             continue;
         }
         if (selected && !menu.help) {
@@ -1591,12 +1743,13 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
             drawSegmentCustom(p, p.helpFormat.Get(), labelBrush, label,
                               x + textInset * scale, rowY,
                               menuWidth - (textInset + textTrailing) * scale,
-                              rowHeight - 2.0f * scale);
+                              rowBand - 2.0f * scale);
         } else {
             drawSegment(p, labelFormat, labelBrush, label, x + textInset * scale, rowY,
                         menuWidth - (textInset + textTrailing) * scale,
-                        rowHeight - 2.0f * scale);
+                        rowBand - 2.0f * scale);
         }
+        rowY += rowBand;
     }
     // AO8: the card is a scrolling viewport when the work-area cap hides rows;
     // the list's 4 DIP track + thumb at the card's right edge is the overflow
@@ -1604,13 +1757,20 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
     // non-draggable menu thumb at the calm muted rest weight).
     {
         const float trackTop = y + headerHeight + rowPad * scale;
-        const float trackHeightDip =
-            popup::menuRowPitchDip(menu.help, factor) * static_cast<float>(count);
-        const popup::ScrollThumbGeometry thumb = popup::listScrollThumb(
-            menu.rowCount, count, firstRow, trackHeightDip);
+        // AS1: the thumb maps mixed row heights - visible band against the
+        // whole band, offset by the rows above the viewport.
+        const float totalBandDip =
+            empty ? plainPitchDip
+                  : popup::menuRowsHeightDip(flags, menu.help, factor, 0,
+                                             menu.rowCount);
+        const float offsetBandDip =
+            empty ? 0.0f
+                  : popup::menuRowsHeightDip(flags, menu.help, factor, 0, firstRow);
+        const popup::ScrollThumbGeometry thumb = popup::scrollThumbForBands(
+            totalBandDip, visibleBandDip, offsetBandDip, visibleBandDip);
         if (thumb.show) {
             const float trackX = x + menuWidth - 8.0f * scale;
-            const float trackBottom = trackTop + trackHeightDip * scale;
+            const float trackBottom = trackTop + visibleBandDip * scale;
             fillRounded(p, D2D1::RectF(trackX, trackTop,
                                         trackX + kScrollThumbWidthDip * scale,
                                         trackBottom), scale, p.separator.Get());
@@ -1888,7 +2048,7 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
 // only, X11) the fitted prefix backs off to its last space where one
 // exists, so the ellipsis does not land mid-word ("Delet…").
 std::wstring fitToWidth(Impl& p, IDWriteTextFormat* format, std::wstring_view text,
-                        float maxW, float h, bool wordBoundary = false) {
+                        float maxW, float h, bool wordBoundary) {
     const float wide = 10000.0f;
     if (textWidthCustom(p, format, text, wide, h) <= maxW) return std::wstring(text);
     std::size_t lo = 0;
@@ -1957,7 +2117,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     const float barMargin = popup::commandBarMarginDip(p.textScale) * scale; // AB8
     float left = barMargin;
     if (bar.showFilter && bar.filterGlyph != 0) {
-        drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(),
+        // AS8: the funnel only shows while a filter is active, so it carries
+        // the same accent emphasis as the search-row mode glyph (the word
+        // below stays muted - one state, one accent, no second signal).
+        drawSegment(p, tapir::util::TextFormatId::glyph, p.accent.Get(),
                      std::wstring_view(&bar.filterGlyph, 1), left, y,
                      popup::funnelGlyphBoxDip(p.textScale) * scale, singleH);
         left += popup::funnelAdvanceDip(p.textScale) * scale;
@@ -2376,7 +2539,11 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
             }
             if (haveShown && !shown.empty()) {
                 // ✕-prefixed sentences are failures: corrected accent token.
-                const bool failure = shown.front() == L'\u2715';
+                // AS10: the class comes from the ORIGINAL sentence - the
+                // fitted text can lose its ✕ when the remedy tail survives
+                // but the head budget does not, and a failure must not turn
+                // into a plain notice exactly when it is hardest to read.
+                const bool failure = status.front() == L'\u2715';
                 ID2D1Brush* statusBrush =
                     failure ? p.failureText.Get() : p.statusText.Get();
                 const CachedLayout* laid = customLayout(p, statusFormat, shown,
@@ -2492,29 +2659,30 @@ int Painter::caretIndexAt(float xDip, float yDip) const {
     // guarantees the suffix fits; this keeps the inverse honest if a click
     // lands on the last painted pixel).
     const float suffixDip = std::max(0.0f, p.caretTextWDip - p.caretLeadDip);
+    if (suffixDip <= 0.0f) return static_cast<int>(lo);
     const float clickDip = std::min(relDip, suffixDip);
-    // Binary search: largest index whose painted prefix (from the
-    // caret window start) fits within the click offset — the inverse
-    // of drawSearchRow's relX, with the same text metrics.
+    // AS5: map the click through the DRAWN layout's own hit test instead of
+    // a prefix-width binary search - bidi runs reverse visual order, so
+    // prefix arithmetic maps clicks to the wrong index in RTL text.
     Impl& mp = const_cast<Impl&>(p);
     IDWriteTextFormat* textFormat =
         formatFor(mp, tapir::util::TextFormatId::text);
     if (textFormat == nullptr) return static_cast<int>(lo);
+    const std::wstring_view visible = text.substr(lo);
     const float h = p.caretSearchHeightDip;
-    const auto widthOf = [&](std::size_t from, std::size_t count) {
-        return textWidthCustom(mp, textFormat, text.substr(from, count),
-                               10000.0f, h);
-    };
-    std::size_t first = lo, last = text.size();
-    while (first < last) {
-        const std::size_t mid = first + (last - first + 1) / 2;
-        if (widthOf(lo, mid - lo) <= clickDip) {
-            first = mid;
-        } else {
-            last = mid - 1;
-        }
+    const CachedLayout* drawn =
+        layoutFor(mp, tapir::util::TextFormatId::text, visible, suffixDip, h, true);
+    if (drawn == nullptr || drawn->layout == nullptr) return static_cast<int>(lo);
+    BOOL trailingHit = FALSE;
+    BOOL inside = FALSE;
+    DWRITE_HIT_TEST_METRICS hit{};
+    if (FAILED(drawn->layout->HitTestPoint(clickDip, h * 0.5f, &trailingHit,
+                                          &inside, &hit))) {
+        return static_cast<int>(lo);
     }
-    return static_cast<int>(popup::snapToCodePointBoundary(text, first));
+    const std::size_t index =
+        lo + hit.textPosition + (trailingHit ? hit.length : 0);
+    return static_cast<int>(popup::snapToCodePointBoundary(text, index));
 }
 
 Painter::CaretPointInfo Painter::imeCaretPoint() const {

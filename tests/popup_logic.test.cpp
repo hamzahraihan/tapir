@@ -543,6 +543,117 @@ TEST_CASE("band heights scale with the text factor and are identical at 1.0") {
     }
 }
 
+TEST_CASE("AS1 help captions use the compact section pitch") {
+    using tapir::popup::menuRowBandDip;
+    using tapir::popup::menuRowsHeightDip;
+    // A caption is structure, not a two-line explanation.
+    CHECK_EQ(menuRowBandDip(true, true, 1.0f), 28.0f);
+    CHECK_EQ(menuRowBandDip(true, false, 1.0f), 72.0f);
+    CHECK_EQ(menuRowBandDip(false, false, 1.0f), 36.0f);
+    for (float f = 1.0f; f <= 2.0f; f += 0.25f) {
+        CHECK(menuRowBandDip(true, true, f) <
+              menuRowBandDip(true, false, f));
+    }
+    const std::array<bool, 4> flags{false, true, false, false};
+    CHECK_EQ(menuRowsHeightDip(flags, true, 1.0f, 0, 4), 244.0f); // 72+28+72+72
+    CHECK_EQ(menuRowsHeightDip(flags, true, 1.0f, 1, 2), 100.0f); // 28+72
+    // Missing flags read as explanation rows.
+    CHECK_EQ(menuRowsHeightDip({}, true, 1.0f, 0, 2), 144.0f);
+    CHECK_EQ(menuRowsHeightDip(flags, true, 1.0f, 3, 1), 72.0f); // past the end
+}
+
+TEST_CASE("AS1 mixed menu viewport counts captions at their own height") {
+    using tapir::popup::menuVisibleMixedRowCount;
+    // Rows: caption 28, explanation 72, explanation 72, caption 28, ...
+    const std::array<bool, 6> flags{true, false, false, true, false, false};
+    // 28 + 72 + 72 = 172 fits in 171? No - three rows need 172.
+    CHECK_EQ(menuVisibleMixedRowCount(171.0f, 1.0f, true, flags, 0, 6), 2U);
+    CHECK_EQ(menuVisibleMixedRowCount(172.0f, 1.0f, true, flags, 0, 6), 3U);
+    // Same rows at the uniform explanation pitch fit fewer.
+    CHECK_EQ(menuVisibleMixedRowCount(172.0f, 1.0f, true, {}, 0, 6), 2U);
+    // Starting on an explanation row skips the first caption's saving.
+    CHECK_EQ(menuVisibleMixedRowCount(172.0f, 1.0f, true, flags, 1, 6), 3U);
+    // Never invisible, never past the end.
+    CHECK_EQ(menuVisibleMixedRowCount(0.0f, 1.0f, true, flags, 0, 6), 1U);
+    CHECK_EQ(menuVisibleMixedRowCount(200.0f, 1.0f, true, flags, 0, 0), 0U);
+    CHECK_EQ(menuVisibleMixedRowCount(200.0f, 1.0f, true, flags, 5, 6), 1U);
+}
+
+TEST_CASE("AS1 menu hit-testing follows mixed caption heights") {
+    constexpr float search = 62.0f;
+    constexpr float pitch = 72.0f;
+    constexpr float caption = 28.0f;
+    const std::array<bool, 3> flags{true, false, false};
+    const float top = search + 8.0f + 6.0f; // top gap + row padding
+    // Caption band is compact: row 1 starts after 28, not 72.
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, top + 10.0f, 680.0f, 3, search, pitch,
+                                0.0f, 8.0f, 6.0f, 0, 3, flags, caption),
+             0);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, top + caption + 10.0f, 680.0f, 3, search,
+                                pitch, 0.0f, 8.0f, 6.0f, 0, 3, flags, caption),
+             1);
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, top + caption + pitch + 10.0f, 680.0f, 3,
+                                search, pitch, 0.0f, 8.0f, 6.0f, 0, 3, flags,
+                                caption),
+             2);
+    // Without the flags the same point lands on the caption row instead.
+    CHECK_EQ(moreMenuRowAtPoint(30.0f, top + caption + 10.0f, 680.0f, 3, search,
+                                pitch),
+             0);
+}
+
+TEST_CASE("AS1 band thumb maps mixed-height content") {
+    using tapir::popup::scrollThumbForBands;
+    CHECK_FALSE(scrollThumbForBands(100.0f, 100.0f, 0.0f, 100.0f).show);
+    CHECK_FALSE(scrollThumbForBands(0.0f, 100.0f, 0.0f, 100.0f).show);
+    const auto top = scrollThumbForBands(200.0f, 100.0f, 0.0f, 100.0f);
+    CHECK(top.show);
+    CHECK_EQ(top.heightDip, doctest::Approx(50.0f));
+    CHECK_EQ(top.offsetDip, doctest::Approx(0.0f));
+    const auto bottom = scrollThumbForBands(200.0f, 100.0f, 100.0f, 100.0f);
+    CHECK_EQ(bottom.offsetDip, doctest::Approx(50.0f));
+    // Offset past the maximum clamps to the track end.
+    CHECK_EQ(scrollThumbForBands(200.0f, 100.0f, 500.0f, 100.0f).offsetDip,
+             doctest::Approx(50.0f));
+    // Minimum thumb height for very tall content.
+    CHECK_EQ(scrollThumbForBands(10000.0f, 100.0f, 0.0f, 100.0f).heightDip,
+             doctest::Approx(8.0f));
+}
+
+TEST_CASE("AS2 hint split keeps the last teaching segment") {
+    using tapir::popup::lastHintSegment;
+    const auto three = lastHintSegment(
+        L"Search apps... \u00B7 Tab: clipboard \u00B7 Ctrl+K: actions");
+    CHECK_EQ(three.head, L"Search apps... \u00B7 Tab: clipboard");
+    CHECK_EQ(three.tail, L"Ctrl+K: actions");
+    const auto two = lastHintSegment(L"Search apps... \u00B7 Tab: clipboard");
+    CHECK_EQ(two.head, L"Search apps...");
+    CHECK_EQ(two.tail, L"Tab: clipboard");
+    const auto one = lastHintSegment(L"Search apps...");
+    CHECK_EQ(one.head, L"Search apps...");
+    CHECK(one.tail.empty());
+    CHECK(lastHintSegment(L"").tail.empty());
+}
+
+TEST_CASE("AS5 RTL detection keeps bidi text in one layout") {
+    using tapir::popup::textHasRtl;
+    CHECK_FALSE(textHasRtl(L""));
+    CHECK_FALSE(textHasRtl(L"Visual Studio Code"));
+    CHECK(textHasRtl(L"\u05E9\u05DC\u05D5\u05DD"));          // Hebrew
+    CHECK(textHasRtl(L"\u0645\u0631\u062D\u0628\u0627"));    // Arabic
+    CHECK(textHasRtl(L"notes \u05E9\u05DC\u05D5\u05DD draft"));
+}
+
+TEST_CASE("AS4 details pane asks for a real text viewport") {
+    using tapir::popup::detailsPaneChromeDip;
+    using tapir::popup::detailsPaneMinTextHeightDip;
+    CHECK_EQ(detailsPaneChromeDip(false, 1.0f), 60.0f); // 16+20+8+16
+    CHECK_EQ(detailsPaneChromeDip(true, 1.0f), 104.0f); // + stacked footer 44
+    CHECK_EQ(detailsPaneMinTextHeightDip(1.0f), 120.0f);
+    CHECK(detailsPaneMinTextHeightDip(1.5f) >
+          detailsPaneMinTextHeightDip(1.0f));
+}
+
 TEST_CASE("decideBarLayout yields left caps in rank order before touching the right segment") {
     using tapir::popup::BarCapText;
     const std::array<BarCapText, 3> left{BarCapText{L"Del", L" Delete", 2},
