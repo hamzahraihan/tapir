@@ -491,10 +491,13 @@ std::size_t caretWindowStart(std::wstring_view text, std::size_t caretAt,
 
 // One command-bar cap block's texts for the wrap estimator below.
 // `yieldRank` mirrors the renderer's measured precedence net: when the
-// CAPS alone overflow their line, Pin/Details/Complete yield first as
-// a group (rank 1, AF5), then Del (rank 2), then Undo (rank 3); rank 0
-// caps never yield. A status sentence never triggers a yield (AE6: it
-// owns its own line below the caps).
+// CAPS alone overflow their line, left caps yield by rank - Pin/Details/
+// Complete first as a group (rank 1, AF5), then Del (rank 2), then Undo
+// (rank 3). Right caps use the same field: the primary is rank 0 and never
+// yields, Help yields first (1, it is documentation), then Shift+Enter (2),
+// then Actions (3) - so a secondary cap can never outlive the primary's
+// verb at the width floor (AW3). A status sentence never triggers a yield
+// (AE6: it owns its own line below the caps).
 struct BarCapText {
     std::wstring_view key;
     std::wstring_view label;
@@ -540,8 +543,9 @@ float wrapSafetyMarginDip(float textScale) noexcept;
 // order mirrors the renderer precedence: Pin/Details/Complete (rank 1
 // group, AF5 — contextual/non-destructive caps yield before the
 // destructive Del and the undo cap), Del (2), Undo (3), then —
-// unwrapped only — secondary right caps in
-// order. The primary is never hidden: when the caps alone still
+// unwrapped only — right caps by their own yield ranks (Help, then
+// Shift+Enter, then Actions; the primary never yields). The primary is
+// never hidden: when the caps alone still
 // overflow after every yield, it ellipsizes. The status allocation is
 // its wanted width clamped to the bar width on its own line (the
 // renderer middle-shortens it there, remedy tail kept — W1/X3).
@@ -595,7 +599,13 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   // popup_logic.cpp, the bar builder in
                                   // window.cpp, the painter in render.cpp);
                                   // the factor-1.0 unit tests pass 16.0f.
-                                  float rightReserveDip) noexcept;
+                                  float rightReserveDip,
+                                  // AW8: the inter-cap gap (base 12 DIP,
+                                  // commandCapGapDip at the caller's factor).
+                                  // Required for the same reason as the right
+                                  // reserve: a fixed 12 at a scaled factor
+                                  // under-budgets the caps line.
+                                  float capGapDip) noexcept;
 // Z2: whether a (measured or estimated) decision needs the second caps
 // line: any left cap yielded off caps line 1 or a right cap is hidden.
 // AO9: an ellipsized primary does NOT count - it shrinks on line 1 and
@@ -996,6 +1006,23 @@ inline constexpr float kResultRowRightInsetDip = 16.0f;
 
 PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip,
                           float textScale = 1.0f) noexcept;
+
+// AW1: left edge of the pin marker when it shares the title line with the
+// timestamp (it sits one title gap left of the stamp, AU13), or 0 when that
+// would leave the title less than the same 32 DIP x textScale minimal run
+// the stamp and the pin each keep alone. The pin is the marker, not content:
+// it drops rather than crushing the title below its floor.
+float pinLeftBesideStampDip(float stampLeftDip, float markerWidthDip,
+                            float titleLeftDip, float textScale) noexcept;
+
+// AW8: inter-control gaps that must follow the text factor like the pills,
+// keycaps and insets they sit between (rounded to whole DIP like every other
+// scaled band; identical to the bases at factor 1.0). controlGapDip is the
+// search row's 8 DIP gap (clear box / pills / Tab hint, and the funnel
+// glyph-to-word gap); commandCapGapDip is the command bar's 12 DIP cap gap
+// shared by the wrap decision, the bar builder and the painter.
+float controlGapDip(float textScale) noexcept;
+float commandCapGapDip(float textScale) noexcept;
 int interpolateHeight(int fromDip, int toDip, float progress) noexcept;
 bool motionAllowed(bool configAnimations, bool clientAreaAnimations) noexcept;
 

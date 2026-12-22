@@ -675,7 +675,7 @@ TEST_CASE("decideBarLayout yields left caps in rank order before touching the ri
     // status no longer competes with caps for line 1; it gets its own
     // line (barLines = status 1 + caps 1) and its full wanted width.
     const BarLayoutDecision d =
-        decideBarLayout(680.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true, 16.0f);
+        decideBarLayout(680.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true, 16.0f, 12.0f);
     REQUIRE_EQ(d.leftCount, 3U);
     CHECK(d.leftShown[1]); // Pin stays home
     CHECK(d.leftShown[0]); // Del stays home
@@ -700,7 +700,7 @@ TEST_CASE("decideBarLayout ellipsizes the primary but never hides it or bare-ell
     // the caps line (avail 54) — Actions stays, the primary never needs
     // to ellipsize, and the status (own line) keeps its whole 300.
     const BarLayoutDecision d =
-        decideBarLayout(400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 200.0f, true, 16.0f);
+        decideBarLayout(400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 200.0f, true, 16.0f, 12.0f);
     CHECK_FALSE(d.leftShown[0]);
     CHECK(d.rightShown[1]); // Actions stays: the Del yield was enough
     CHECK(d.rightShown[0]);       // primary never hidden
@@ -799,7 +799,7 @@ TEST_CASE("decideBarLayout wrapped mode anchors right caps and flows left caps t
     // AE6: wrapped caps alone fit (avail 38), so no cap flows anywhere;
     // right caps anchor as before and the status owns its line.
     const BarLayoutDecision d =
-        decideBarLayout(680.0f, true, 16.0f, left, leftW, right, rightW, 250.0f, 60.0f, true, 16.0f);
+        decideBarLayout(680.0f, true, 16.0f, left, leftW, right, rightW, 250.0f, 60.0f, true, 16.0f, 12.0f);
     CHECK(d.rightShown[0]);
     CHECK(d.rightShown[1]);
     CHECK(d.leftShown[1]); // Pin stays home in every state
@@ -819,13 +819,80 @@ TEST_CASE("AO9 an ellipsized primary alone keeps the bar on one caps line") {
                                           BarCapText{L"Ctrl+K", L" Actions"}};
     const std::array<float, 2> rightW{300.0f, 120.0f};
     const BarLayoutDecision d = decideBarLayout(
-        320.0f, true, 16.0f, {}, {}, right, rightW, 0.0f, 0.0f, false, 16.0f);
+        320.0f, true, 16.0f, {}, {}, right, rightW, 0.0f, 0.0f, false, 16.0f, 12.0f);
     CHECK(d.primaryEllipsized);
     CHECK_FALSE(d.leftCapYielded);
     CHECK(d.rightShown[0]);
     CHECK(d.rightShown[1]);
     CHECK_FALSE(tapir::popup::barLayoutNeedsWrap(d));
     CHECK_EQ(d.barLines, 1);
+}
+
+TEST_CASE("AW3 right caps yield by rank: Help, then Shift+Enter, then Actions") {
+    using tapir::popup::BarCapText;
+    // Builder order with explicit right ranks: primary 0 (never yields),
+    // Shift+Enter 2, Actions 3, Help 1.
+    const std::array<BarCapText, 4> right{
+        BarCapText{L"Enter", L" Open", 0},
+        BarCapText{L"Shift+Enter", L" Copy", 2},
+        BarCapText{L"Ctrl+K", L" Actions", 3},
+        BarCapText{L"F1", L" Help", 1}};
+    const std::array<float, 4> rightW{100.0f, 120.0f, 100.0f, 80.0f};
+    // available = width - 16 reserve - 12 gap - 16 leading - rightExtent.
+    // All four blocks + three gaps = 436: 480 is the exact fit.
+    const BarLayoutDecision fits = decideBarLayout(
+        480.0f, false, 16.0f, {}, {}, right, rightW, 0.0f, 0.0f, false, 16.0f, 12.0f);
+    CHECK(fits.rightShown[0]);
+    CHECK(fits.rightShown[1]);
+    CHECK(fits.rightShown[2]);
+    CHECK(fits.rightShown[3]);
+    CHECK_FALSE(fits.primaryEllipsized);
+    // 24 DIP short: Help (rank 1) gives way first, not the Shift+Enter cap
+    // the old array-order loop hid first.
+    const BarLayoutDecision helpGone = decideBarLayout(
+        456.0f, false, 16.0f, {}, {}, right, rightW, 0.0f, 0.0f, false, 16.0f, 12.0f);
+    CHECK_FALSE(helpGone.rightShown[3]);
+    CHECK(helpGone.rightShown[1]);
+    CHECK(helpGone.rightShown[2]);
+    // Narrower: Shift+Enter follows; Actions stays while it can.
+    const BarLayoutDecision shiftGone = decideBarLayout(
+        320.0f, false, 16.0f, {}, {}, right, rightW, 0.0f, 0.0f, false, 16.0f, 12.0f);
+    CHECK_FALSE(shiftGone.rightShown[3]);
+    CHECK_FALSE(shiftGone.rightShown[1]);
+    CHECK(shiftGone.rightShown[2]);
+    // No room for any secondary: all yield, the primary only ellipsizes.
+    const BarLayoutDecision bare = decideBarLayout(
+        120.0f, false, 16.0f, {}, {}, right, rightW, 0.0f, 0.0f, false, 16.0f, 12.0f);
+    CHECK_FALSE(bare.rightShown[3]);
+    CHECK_FALSE(bare.rightShown[1]);
+    CHECK_FALSE(bare.rightShown[2]);
+    CHECK(bare.rightShown[0]);
+    CHECK(bare.primaryEllipsized);
+}
+
+TEST_CASE("AW8 command gaps scale with the text factor and feed the decision") {
+    CHECK_EQ(tapir::popup::controlGapDip(1.0f), 8.0f);
+    CHECK_EQ(tapir::popup::controlGapDip(1.5f), 12.0f);
+    CHECK_EQ(tapir::popup::controlGapDip(2.0f), 16.0f);
+    CHECK_EQ(tapir::popup::commandCapGapDip(1.0f), 12.0f);
+    CHECK_EQ(tapir::popup::commandCapGapDip(1.5f), 18.0f);
+    CHECK_EQ(tapir::popup::commandCapGapDip(2.0f), 24.0f);
+    using tapir::popup::BarCapText;
+    const std::array<BarCapText, 1> left{BarCapText{L"Del", L" Delete", 2}};
+    const std::array<float, 1> leftW{50.0f};
+    const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
+    const std::array<float, 1> rightW{100.0f};
+    // 206 = 16 margin + 12 gap + 16 leading + 50 cap + 12 gap + 100 cap:
+    // exact fit.
+    const BarLayoutDecision at1 = decideBarLayout(
+        206.0f, false, 16.0f, left, leftW, right, rightW, 0.0f, 0.0f, false, 16.0f, 12.0f);
+    CHECK(at1.leftShown[0]);
+    CHECK_FALSE(at1.primaryEllipsized);
+    // The same width with the 2x cap gap (24) overflows by 24, so Del yields
+    // - the decision spends exactly the gap the painter draws.
+    const BarLayoutDecision at2 = decideBarLayout(
+        206.0f, false, 16.0f, left, leftW, right, rightW, 0.0f, 0.0f, false, 16.0f, 24.0f);
+    CHECK_FALSE(at2.leftShown[0]);
 }
 
 TEST_CASE("details footer and tile heights scale with the text factor") {
@@ -1491,7 +1558,7 @@ TEST_CASE("W1 ordinary delete at 680 keeps the remedy tail whole (Y2 wrap-on-yie
     CHECK(floorW < statusW);
     const BarLayoutDecision d = decideBarLayout(
         680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), false, 16.0f, left, leftW,
-        right, rightW, statusW, floorW, true, 16.0f);
+        right, rightW, statusW, floorW, true, 16.0f, 12.0f);
     CHECK_FALSE(d.statusEllipsized);
     CHECK_FALSE(d.primaryEllipsized);
     CHECK_EQ(d.statusAllocatedDip, doctest::Approx(statusW));
@@ -1528,7 +1595,7 @@ TEST_CASE("W1 triple state at 680 wraps with the tail protected or Undo on line 
     // tail), or the Undo cap flowed to line 2 where it is still visible.
     const BarLayoutDecision d = decideBarLayout(
         680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), true, 16.0f, left, leftW,
-        right, rightW, statusW, floorW, true, 16.0f);
+        right, rightW, statusW, floorW, true, 16.0f, 12.0f);
     const bool tailProtectedOnLine1 = d.statusAllocatedDip >= floorW;
     const bool undoVisibleOnLine2 = !d.leftShown[2]; // Undo yielded off line 1
     const bool either = tailProtectedOnLine1 || undoVisibleOnLine2;
@@ -1554,7 +1621,7 @@ TEST_CASE("W1/W9 narrow widths never return negative allocations or hide the pri
     // and ellipsizes the primary instead of hiding it.
     const BarLayoutDecision tiny = decideBarLayout(
         120.0f, false, 16.0f, onlyLeft, onlyLeftW, right,
-        std::array<float, 2>{90.0f, 80.0f}, statusW, floorW, true, 16.0f);
+        std::array<float, 2>{90.0f, 80.0f}, statusW, floorW, true, 16.0f, 12.0f);
     CHECK(tiny.statusAllocatedDip >= 0.0f);
     // AE6: the own-line allocation is the full (tiny) width, clamped.
     CHECK_EQ(tiny.statusAllocatedDip, doctest::Approx(120.0f));
@@ -1565,7 +1632,7 @@ TEST_CASE("W1/W9 narrow widths never return negative allocations or hide the pri
     // negative allocation.
     const BarLayoutDecision bogus = decideBarLayout(
         200.0f, false, 16.0f, onlyLeft, onlyLeftW, right,
-        std::array<float, 2>{90.0f, 80.0f}, 100.0f, -50.0f, true, 16.0f);
+        std::array<float, 2>{90.0f, 80.0f}, 100.0f, -50.0f, true, 16.0f, 12.0f);
     CHECK(bogus.statusAllocatedDip >= 0.0f);
     CHECK(left.size() == 3U);
 }
@@ -1709,6 +1776,20 @@ TEST_CASE("AR9 timestamp column caps at a minimal title run and never starts lef
     // Degenerate inputs never produce a negative column.
     const auto degenerate = timestampColumnLayout(100.0f, 90.0f, -5.0f, 1.0f);
     CHECK_EQ(degenerate.widthDip, 0.0f);
+}
+
+TEST_CASE("AW1 pin beside the stamp yields instead of crushing the title") {
+    using tapir::popup::pinLeftBesideStampDip;
+    constexpr float titleLeft = 68.0f;
+    // Room to spare: the pin sits 8 DIP left of the stamp.
+    CHECK_EQ(pinLeftBesideStampDip(300.0f, 16.0f, titleLeft, 1.0f),
+             doctest::Approx(276.0f));
+    // Tight at 2x: the stamp already capped itself at the title floor, so
+    // the 32 DIP pin would leave only 24 DIP of title - it drops instead.
+    CHECK_EQ(pinLeftBesideStampDip(140.0f, 32.0f, titleLeft, 2.0f), 0.0f);
+    // Exactly the floor (64 DIP at 2x) keeps the pin.
+    CHECK_EQ(pinLeftBesideStampDip(180.0f, 32.0f, titleLeft, 2.0f),
+             doctest::Approx(140.0f));
 }
 
 TEST_CASE("Y1 untailed status fit backs off to a word boundary") {
@@ -1954,7 +2035,7 @@ TEST_CASE("Z5 ordinary-delete estimate trigger: unwrapped decision yields a left
     const BarLayoutDecision d = decideBarLayout(
         680.0f - tapir::popup::wrapSafetyMarginDip(1.0f), false, 16.0f, left, leftW,
         right, rightW, tapir::popup::estimatedStatusWidthDip(sentence, 1.0f),
-        tapir::popup::estimatedStatusFloorDip(sentence, 1.0f), true, 16.0f);
+        tapir::popup::estimatedStatusFloorDip(sentence, 1.0f), true, 16.0f, 12.0f);
     CHECK(d.leftCapYielded); // builder drops Shift+Enter here; left caps wrap (AA1)
 }
 
@@ -2148,7 +2229,7 @@ TEST_CASE("AB3 rank-1 caps yield as a group so Details flows to line 2 with Pin"
     // GROUP yields together (Pin + Details), so neither is orphaned
     // split across lines — regardless of any status sentence.
     const BarLayoutDecision d = decideBarLayout(
-        300.0f, false, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
+        300.0f, false, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f, 12.0f);
     CHECK_FALSE(d.leftShown[1]); // Pin
     CHECK_FALSE(d.leftShown[2]); // Details flows with it
     CHECK(d.leftShown[0]);       // Del (rank 2) stays
@@ -2247,14 +2328,14 @@ TEST_CASE("AC6 wrapped line 2 order is fixed by yield rank across states") {
     // AE6: homes are driven by WIDTH (caps-only overflow), never by the
     // status sentence. State A (500 wide): only the rank-1 group yields.
     const BarLayoutDecision a = decideBarLayout(
-        500.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
+        500.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f, 12.0f);
     REQUIRE_EQ(a.line2Count, 3U);
     CHECK_EQ(a.line2Order[0], 1U); // Pin
     CHECK_EQ(a.line2Order[1], 3U); // Complete (same rank: builder order)
     CHECK_EQ(a.line2Order[2], 5U); // Details
     // State B (320 wide): rank 1, then Del yields (Undo still fits).
     const BarLayoutDecision b = decideBarLayout(
-        320.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
+        320.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f, 12.0f);
     REQUIRE_EQ(b.line2Count, 4U);
     // Rank order, not builder order: Pin, Complete, Details, Del.
     CHECK_EQ(b.line2Order[0], 1U);
@@ -2299,10 +2380,10 @@ TEST_CASE("AC11 B(h) bar right reserve is a caller-scaled margin") {
     // its line). A 16 DIP reserve fits (avail 462); a 640 DIP reserve
     // overflows caps-only (avail -162) and Del yields by rank.
     const BarLayoutDecision small = decideBarLayout(
-        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 16.0f);
+        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 16.0f, 12.0f);
     CHECK(small.leftShown[0]);
     const BarLayoutDecision large = decideBarLayout(
-        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 640.0f);
+        680.0f, false, 16.0f, left, leftW, right, rightW, 380.0f, 60.0f, true, 640.0f, 12.0f);
     CHECK_FALSE(large.leftShown[0]);
 }
 
@@ -2406,9 +2487,9 @@ TEST_CASE("AE6 line-2 membership and order are stable across status presence") {
     const std::array<BarCapText, 1> right{BarCapText{L"Enter", L" Paste"}};
     const std::array<float, 1> rightW{100.0f};
     const BarLayoutDecision shorty = decideBarLayout(
-        500.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f);
+        500.0f, true, 16.0f, left, leftW, right, rightW, 200.0f, 60.0f, true, 16.0f, 12.0f);
     const BarLayoutDecision longy = decideBarLayout(
-        320.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f);
+        320.0f, true, 16.0f, left, leftW, right, rightW, 400.0f, 60.0f, true, 16.0f, 12.0f);
     REQUIRE_EQ(shorty.line2Count, 3U);
     REQUIRE_EQ(longy.line2Count, 4U);
     // The heavier state's line 2 starts with the lighter state's whole
@@ -2471,9 +2552,9 @@ TEST_CASE("AE6 status presence never changes cap homes") {
     // Same width, with vs without a status sentence: identical caps
     // placement; only barLines/statusOwnLine differ.
     const BarLayoutDecision noStatus = decideBarLayout(
-        400.0f, false, 16.0f, left, leftW, right, rightW, 0.0f, 0.0f, false, 16.0f);
+        400.0f, false, 16.0f, left, leftW, right, rightW, 0.0f, 0.0f, false, 16.0f, 12.0f);
     const BarLayoutDecision withStatus = decideBarLayout(
-        400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true, 16.0f);
+        400.0f, false, 16.0f, left, leftW, right, rightW, 300.0f, 60.0f, true, 16.0f, 12.0f);
     for (std::size_t i = 0; i < 3; ++i) {
         CHECK_EQ(noStatus.leftShown[i], withStatus.leftShown[i]);
     }

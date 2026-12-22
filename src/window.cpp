@@ -1264,19 +1264,21 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         const auto rebuildRightCaps = [&]() {
             rightCount = 0;
             const auto addRight = [&](std::wstring_view key, std::wstring_view label,
-                                      std::size_t field) {
+                                      int yieldRank, std::size_t field) {
                 if (!key.empty()) {
                     rightField[rightCount] = field;
-                    rightCaps[rightCount++] = {key, label};
+                    rightCaps[rightCount++] = {key, label, yieldRank};
                 }
             };
-            addRight(build.view.primaryKey, build.view.primaryLabel, 0);
-            addRight(build.view.shiftEnterKey, build.view.shiftEnterLabel, 1);
+            // AW3: right yield ranks - Help first, then Shift+Enter, then
+            // Actions; the primary is rank 0 and never yields.
+            addRight(build.view.primaryKey, build.view.primaryLabel, 0, 0);
+            addRight(build.view.shiftEnterKey, build.view.shiftEnterLabel, 2, 1);
             if (build.view.showMore) {
-                addRight(build.view.moreKey, build.view.moreLabel, 2);
+                addRight(build.view.moreKey, build.view.moreLabel, 3, 2);
             }
             // AF8: field 3 = Help (F1 cap, kind 10), next to Actions.
-            addRight(build.view.helpKey, build.view.helpLabel, 3);
+            addRight(build.view.helpKey, build.view.helpLabel, 1, 3);
         };
         rebuildRightCaps();
         // The funnel word always draws beside the glyph (U8), at any width.
@@ -1288,7 +1290,8 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
         const float effectiveW = listW;
         float leading = popup::commandBarMarginDip(factor);
         if (build.view.showFilter) {
-            leading += popup::funnelAdvanceDip(factor) + 22.1f * factor + 8.0f;
+            leading += popup::funnelAdvanceDip(factor) + 22.1f * factor +
+                       popup::controlGapDip(factor);
         }
         const auto estimatedWidths = [&](std::span<const popup::BarCapText> caps,
                                          std::array<float, popup::kMaxBarCaps>& out) {
@@ -1391,7 +1394,8 @@ CommandBarBuild buildCommandBar(const AppState& app, bool showEmptyState) {
                 std::span<const float>(rightW.data(), rightCount),
                 hasStatus ? popup::estimatedStatusWidthDip(app.statusText, factor) : 0.0f,
                 hasStatus ? popup::estimatedStatusFloorDip(app.statusText, factor) : 0.0f,
-                hasStatus, popup::commandBarMarginDip(factor));
+                hasStatus, popup::commandBarMarginDip(factor),
+                popup::commandCapGapDip(factor));
             for (std::size_t i = 0; i < decision.leftCount; ++i) {
                 build.leftShownByField[leftField[i]] = decision.leftShown[i];
             }

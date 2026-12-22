@@ -154,6 +154,12 @@ SelectionFill selectionFill(const PaletteColors& palette, bool highContrast) noe
 // WCAG 2.x relative-luminance contrast ratio in [1.0, 21.0].
 double contrastRatio(Rgb a, Rgb b) noexcept;
 
+// AW7: whether the emphasized primary cap keeps the accent key text - true
+// only while the accent out-contrasts the muted secondary keys on the same
+// keycap ground. In light presets a dark accent can read lighter than muted,
+// inverting the hierarchy; the caller falls back to foreground there.
+bool accentOutContrastsMuted(Rgb accent, Rgb muted, Rgb ground) noexcept;
+
 // Return `preferred` when it reads on `background`, else `fallback`, else a
 // black/white color with the strongest available contrast.
 Rgb readableOn(Rgb background, Rgb preferred, Rgb fallback) noexcept;

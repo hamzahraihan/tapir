@@ -987,7 +987,8 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
                                   std::span<const BarCapText> rightCaps,
                                   std::span<const float> rightWidthsDip,
                                   float statusWidthDip, float statusFloorDip,
-                                  bool hasStatus, float rightReserveDip) noexcept {
+                                  bool hasStatus, float rightReserveDip,
+                                  float capGapDip) noexcept {
   // Non-negative guarantee (W9): a bogus caller floor/width can never
   // produce a negative allocation; the tail-aware floor the caller passes
   // is granted whole in the fallback below (primary ellipsizes for it).
@@ -1002,20 +1003,20 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
   const auto available = [&]() {
     float leftExtent = leadingWidthDip;
     for (std::size_t i = 0; i < decision.leftCount; ++i) {
-      if (decision.leftShown[i]) leftExtent += capWidthAt(leftWidthsDip, i) + 12.0f;
+      if (decision.leftShown[i]) leftExtent += capWidthAt(leftWidthsDip, i) + capGapDip;
     }
     float rightExtent = 0.0f;
     std::size_t shownRight = 0;
     for (std::size_t i = 0; i < decision.rightCount; ++i) {
       if (!decision.rightShown[i]) continue;
-      if (shownRight > 0) rightExtent += 12.0f;
+      if (shownRight > 0) rightExtent += capGapDip;
       rightExtent += capWidthAt(rightWidthsDip, i);
       ++shownRight;
     }
     // AC11 B(h): the right reserve is the caller's scaled command-bar
     // margin (base 16 DIP), not a fixed 16 — the painter's right edge
     // sits at that same scaled margin.
-    return listWidthDip - std::max(0.0f, rightReserveDip) - 12.0f - leftExtent -
+    return listWidthDip - std::max(0.0f, rightReserveDip) - capGapDip - leftExtent -
            rightExtent;
   };
 
@@ -1037,8 +1038,19 @@ BarLayoutDecision decideBarLayout(float listWidthDip, bool wrapped,
     }
   }
   if (!wrapped) {
-    for (std::size_t i = 1; i < decision.rightCount; ++i) {
-      if (available() < 0.0f) decision.rightShown[i] = false;
+    // AW3: right caps yield by explicit rank, not array order - Help gives
+    // way first (it is documentation), then Shift+Enter, then Actions, so
+    // the primary's verb survives instead of a secondary cap outliving it
+    // at the width floor. Rank 0 (the primary) never yields.
+    for (int rank = 1; rank <= 3 && available() < 0.0f; ++rank) {
+      for (std::size_t i = 1; i < decision.rightCount; ++i) {
+        if (rightCaps[i].yieldRank == rank) decision.rightShown[i] = false;
+      }
+    }
+    // Unranked callers keep the old array-order fallback; production
+    // always ranks its right caps.
+    for (std::size_t i = 1; i < decision.rightCount && available() < 0.0f; ++i) {
+      if (rightCaps[i].yieldRank == 0) decision.rightShown[i] = false;
     }
   }
   // Y2: record any left-cap yield so the estimator can wrap on it.
@@ -1097,7 +1109,9 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
     leading += funnelAdvanceDip(textScale);
     if (funnelLabelShown) {
       // The literal "filter" measured 22.1 DIP at 11pt (lowercase, narrow).
-      leading += 22.1f * textScale + 8.0f;
+      // AW8: the glyph-to-word gap follows the same scaled control gap the
+      // painter uses.
+      leading += 22.1f * textScale + controlGapDip(textScale);
     }
   }
   std::array<float, kMaxBarCaps> leftWidths{};
@@ -1125,7 +1139,8 @@ bool commandBarWraps(float listWidthDip, float textScale, bool funnelShown,
                                              rightCaps.size() < kMaxBarCaps ? rightCaps.size()
                                                                              : kMaxBarCaps),
                       statusW, floorW, false,
-                      commandBarMarginDip(textScale));
+                      commandBarMarginDip(textScale),
+                      commandCapGapDip(textScale));
   // Y2 wrap-on-yield + Z2: the shared needs-wrap verdict (a yielded left
   // cap flows to line 2 when wrapped, so wrap instead of vanishing
   // unwrapped on one line).
@@ -1544,6 +1559,22 @@ float commandBarMarginDip(float textScale) noexcept {
   return scaledHeightDip(16.0f, textScale);
 }
 
+float controlGapDip(float textScale) noexcept {
+  // AW8: the one gap between neighbouring search-row controls (clear box,
+  // pills, Tab hint) and between the funnel glyph and its spelled-out word.
+  // The pill insets and keycap paddings beside it already scale, so a fixed
+  // 8 DIP left the controls touching at 2x.
+  return scaledHeightDip(8.0f, textScale);
+}
+
+float commandCapGapDip(float textScale) noexcept {
+  // AW8: the inter-cap gap of the command bar. The shared decision and every
+  // painter advance must use this one value - a fixed 12 DIP at a scaled
+  // factor under-budgeted the bar, so the wrap verdict stopped matching the
+  // drawn caps.
+  return scaledHeightDip(12.0f, textScale);
+}
+
 float pillMeasureBoxDip(float textScale) noexcept {
   return scaledHeightDip(120.0f, textScale);
 }
@@ -1767,6 +1798,20 @@ PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip,
   const float titleRight = left - kTitleGapDip;
   if (titleRight < titleLeftDip + kMinTitleWidthDip) return {};
   return {left, kMarkerSizeDip, titleRight};
+}
+
+float pinLeftBesideStampDip(float stampLeftDip, float markerWidthDip,
+                            float titleLeftDip, float textScale) noexcept {
+  // AW1: when the pin shares the title line with the timestamp (AU13) it
+  // sits just left of it. The stamp's own cap and the pin's floor each pass
+  // alone, but together (320 DIP at 2x text) they could leave the title a
+  // single glyph. The pin is the marker, not content: when the title run
+  // before it would fall below the same 32 DIP * factor minimum, it drops
+  // (returns 0) instead of crushing the title.
+  constexpr float kTitleGapDip = 8.0f;
+  const float left = stampLeftDip - kTitleGapDip - markerWidthDip;
+  if (left - kTitleGapDip - titleLeftDip < 32.0f * textScale) return 0.0f;
+  return left;
 }
 
 int interpolateHeight(int fromDip, int toDip, float progress) noexcept {

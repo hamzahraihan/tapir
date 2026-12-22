@@ -746,6 +746,21 @@ TEST_CASE("readableOn prefers readable colors then uses a high contrast fallback
     CHECK(readableOn(white, gray, gray) == black);  // neither works, strongest fallback
 }
 
+TEST_CASE("AW7 the primary cap keeps its accent only while it out-contrasts muted") {
+    using tapir::render::accentOutContrastsMuted;
+    const Rgb lightGround = rgb(255, 255, 255);
+    // A strong accent beats a mid gray on the light ground: accent stays.
+    CHECK(accentOutContrastsMuted(rgb(0, 0, 0), rgb(120, 120, 120), lightGround));
+    // Nord-light's dark accent measures below muted on white: foreground.
+    CHECK_FALSE(
+        accentOutContrastsMuted(rgb(94, 129, 172), rgb(76, 86, 106), lightGround));
+    // On a dark ground the bright accent wins.
+    CHECK(accentOutContrastsMuted(rgb(136, 192, 208), rgb(120, 120, 120),
+                                  rgb(20, 20, 20)));
+    // A tie keeps the accent - never demote the emphasis without cause.
+    CHECK(accentOutContrastsMuted(rgb(76, 86, 106), rgb(76, 86, 106), lightGround));
+}
+
 TEST_CASE("ghost text sits between muted and foreground, status text is foreground") {
     // Default catppuccin-dark shaped theme (see the preservation test above):
     // muted and foreground need no correction there.

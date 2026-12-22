@@ -457,4 +457,13 @@ Rgb readableOn(Rgb background, Rgb preferred, Rgb fallback) noexcept {
     return contrastingBlackWhite(background);
 }
 
+bool accentOutContrastsMuted(Rgb accent, Rgb muted, Rgb ground) noexcept {
+    // AW7: the primary cap's accent is the bar's one emphasis only while it
+    // reads stronger than the muted secondary keys on the same keycap
+    // ground. A dark accent on a light preset can measure below muted and
+    // invert the hierarchy; the caller then keeps foreground (the strongest
+    // text token) instead of a weaker "emphasis".
+    return contrastRatio(accent, ground) >= contrastRatio(muted, ground);
+}
+
 } // namespace tapir::render

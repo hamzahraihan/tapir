@@ -744,7 +744,9 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // so the query field keeps its legible minimum.
     const float clearBoxW = capH * scale;
     // AU5: one gap between neighbouring search-row controls (clear/pills/Tab).
-    const float gapW = 8.0f * scale;
+    // AW8: scaled with the text factor like the pill insets and keycap
+    // paddings it sits between (identical at factor 1.0).
+    const float gapW = popup::controlGapDip(p.textScale) * scale;
     // AD11: mode pills occupy FIXED slots (Apps left, Clipboard right)
     // in both modes, so a mode switch restyles a slot instead of
     // swapping pill positions. Slot widths measure each label in the
@@ -816,7 +818,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         // AU2: the clear button paints beside the query (not in the slot
         // group), so its box comes out of the text's paint width too - the
         // query never runs under it. Its slot width above is unchanged.
-        return textW - (showClear ? clearBoxW + gapW : 0.0f);
+        // AW10: a full gap on top of the box, matching where the clear
+        // button anchors (one gap right of the painted text) - reserving
+        // only the box let the last glyph and the caret touch it.
+        return textW - (showClear ? clearBoxW + 2.0f * gapW : 0.0f);
     };
     const auto starved = [&]() {
         // AP9: the 48 DIP floor is text, so it scales with the text factor
@@ -1311,17 +1316,15 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         }
     } else {
         if (showActivePill) {
-            const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + activeW,
-                                                 pillTop + pillH * scale);
-            ID2D1Brush* pillTextBrush =
-                p.highContrast ? p.selectionForeground.Get() : p.accent.Get();
-            fillRounded(p, pill, pillH * 0.5f * scale, p.selection.Get());
-            // AS3: this lone Actions/Help pill is a label, not a control -
-            // no hit rect is stored for it (modePillAt only knows the Apps/
-            // Clipboard pair), so it must not light up under the pointer
-            // like the clickable pair does. The cue lives only on pills that
-            // are real targets.
-            drawSegmentCustom(p, p.modeFormat.Get(), pillTextBrush, active,
+            // AS3/AW9: this lone Actions/Help pill only names the menu
+            // context while the menu is open - it is a label, not a control
+            // (no hit rect is stored; modePillAt knows only the Apps/
+            // Clipboard pair and the click handler gates pills off while the
+            // menu is open). Draw it like the passive Tab hint: muted text
+            // with no selection wash that would promise a click. The pair
+            // above keeps the wash + accent active-tab idiom because it
+            // really toggles.
+            drawSegmentCustom(p, p.modeFormat.Get(), p.muted.Get(), active,
                               x + pillInset, pillTop, activeW - 2.0f * pillInset,
                               pillH * scale, false);
             drewPill = true;
@@ -1380,11 +1383,20 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
     // trimming (Link/Path), 2 simple measured prefix+ellipsis (X2,
     // Text/Code — DirectWrite trimming does not engage under NO_WRAP,
     // so the fit is measured here like fitToWidth does for the status).
+    // AW6: whether the last part had to trim (and so already drew an
+    // ellipsis) - the bare-ellipsis fallback below must not stack a second
+    // marker on top of it.
+    bool lastPartTrimmed = false;
     const auto drawPart = [&](tapir::util::TextFormatId id, ID2D1Brush* brush,
                                std::wstring_view part, int tailMode) {
+        lastPartTrimmed = false;
         const float remaining = std::max(0.0f, maxW - used);
         if (tailMode == 1) {
-            used += drawSegmentCustom(p, formatFor(p, id), brush, part, x + used, y,
+            IDWriteTextFormat* format = formatFor(p, id);
+            lastPartTrimmed =
+                format != nullptr &&
+                textWidthCustom(p, format, part, 10000.0f, h) > remaining;
+            used += drawSegmentCustom(p, format, brush, part, x + used, y,
                                        remaining, h, true, delimiter);
         } else if (tailMode == 2) {
             IDWriteTextFormat* format = formatFor(p, id);
@@ -1415,6 +1427,7 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
             lo = popup::snapToCodePointBoundary(part, lo);
             std::wstring fitted(part.substr(0, lo));
             fitted.push_back(L'\u2026');
+            lastPartTrimmed = true;
             used += drawSegmentCustom(p, format, brush, fitted, x + used, y,
                                        remaining, h, false);
         } else {
@@ -1429,54 +1442,79 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
             } else {
                 const std::wstring fitted = fitToWidth(p, format, part, remaining,
                                                        h, true);
+                lastPartTrimmed = !fitted.empty();
                 used += drawSegment(p, id, brush, fitted, x + used, y, remaining, h);
             }
         }
     };
     // AS5: splitting a title into logical-order segments and painting them
     // left-to-right reorders bidi text (an RTL run's visual order is the
-    // reverse of its logical order). Keep such titles in ONE layout: when
-    // the whole title fits, matched runs become text ranges with their own
-    // drawing effect (accent brush) and weight (bold, as titleStrong, AT4);
-    // otherwise the title draws once with the same tail fitting as a plain
-    // final segment - never split, never reordered.
+    // reverse of its logical order). Such a title draws as ONE layout at any
+    // width: matched runs become text ranges with their own drawing effect
+    // (accent brush) and weight (bold, as titleStrong, AT4) while the whole
+    // title fits; an overflowing title draws the same single layout trimmed
+    // with an ellipsis and no ranges (AW2: a range effect cannot follow bidi
+    // reordering, but the text is never repainted as reordered segments).
+    //
+    // AW5: the same one-layout draw serves LTR titles with matched runs that
+    // fit, so kerning and ligatures survive across a run boundary; only the
+    // truncating LTR case keeps segmentation (its per-segment tail fitting is
+    // what preserves a path/URL tail).
+    const auto forEachMatchRun = [&](auto&& fn) {
+        // AO11: scoring indices are UTF-16 code units and can point inside a
+        // surrogate pair. Snap each to its code-point start and coalesce
+        // adjacent matches into one strong run, so a pair (or base + mark)
+        // matched on several units draws whole, once, instead of as isolated
+        // surrogates or detached marks.
+        std::size_t runStart = 0;
+        for (std::size_t i = 0; i < row.matchedCount; ++i) {
+            const std::size_t match =
+                popup::snapToCodePointBoundary(row.title, row.matched[i]);
+            if (match >= row.title.size()) continue;
+            std::size_t end = popup::nextCodePointBoundary(row.title, match);
+            while (i + 1 < row.matchedCount) {
+                const std::size_t next =
+                    popup::snapToCodePointBoundary(row.title, row.matched[i + 1]);
+                if (next > end) break;
+                end = std::max(end, popup::nextCodePointBoundary(row.title, next));
+                ++i;
+            }
+            const std::size_t start = std::max(match, runStart);
+            if (end <= start) continue;
+            fn(start, end);
+            runStart = end;
+        }
+    };
+    const auto applyMatchRanges = [&](IDWriteTextLayout* layout) {
+        forEachMatchRun([&](std::size_t start, std::size_t end) {
+            const DWRITE_TEXT_RANGE range{static_cast<UINT32>(start),
+                                          static_cast<UINT32>(end - start)};
+            layout->SetDrawingEffect(matchBrush, range);
+            layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+        });
+    };
+    IDWriteTextFormat* const titleFormat =
+        formatFor(p, tapir::util::TextFormatId::title);
     if (popup::textHasRtl(row.title)) {
-        IDWriteTextFormat* format =
-            formatFor(p, tapir::util::TextFormatId::title);
-        const float fullW =
-            format != nullptr
-                ? textWidthCustom(p, format, row.title, 10000.0f, h)
-                : 0.0f;
         ComPtr<IDWriteTextLayout> layout;
-        if (format != nullptr && maxW > 0.0f && fullW <= maxW &&
+        if (titleFormat != nullptr && maxW > 0.0f &&
             SUCCEEDED(p.write->CreateTextLayout(
                 row.title.data(), static_cast<UINT32>(row.title.size()),
-                format, maxW, h, &layout)) &&
+                titleFormat, maxW, h, &layout)) &&
             layout) {
-            std::size_t runStart = 0;
-            for (std::size_t i = 0; i < row.matchedCount; ++i) {
-                const std::size_t match = popup::snapToCodePointBoundary(
-                    row.title, row.matched[i]);
-                if (match >= row.title.size()) continue;
-                std::size_t end = popup::nextCodePointBoundary(row.title, match);
-                while (i + 1 < row.matchedCount) {
-                    const std::size_t next = popup::snapToCodePointBoundary(
-                        row.title, row.matched[i + 1]);
-                    if (next > end) break;
-                    end = std::max(end, popup::nextCodePointBoundary(row.title, next));
-                    ++i;
-                }
-                const std::size_t start = std::max(match, runStart);
-                if (end <= start) continue;
-                const DWRITE_TEXT_RANGE range{static_cast<UINT32>(start),
-                                              static_cast<UINT32>(end - start)};
-                layout->SetDrawingEffect(matchBrush, range);
-                layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
-                runStart = end;
-            }
             DWRITE_TEXT_METRICS metrics{};
-            if (SUCCEEDED(layout->GetMetrics(&metrics)) &&
-                metrics.widthIncludingTrailingWhitespace <= maxW + 0.5f) {
+            if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                const bool fits =
+                    metrics.widthIncludingTrailingWhitespace <= maxW + 0.5f;
+                if (fits) {
+                    applyMatchRanges(layout.Get());
+                } else {
+                    DWRITE_TRIMMING trimming{};
+                    trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
+                    layout->SetTrimming(&trimming,
+                                        trimmingSignFor(p, titleFormat));
+                }
+                layout->SetMaxWidth(maxW);
                 p.target->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(),
                                           bodyBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 return std::min(metrics.widthIncludingTrailingWhitespace, maxW);
@@ -1487,12 +1525,27 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
         drawPart(tapir::util::TextFormatId::title, bodyBrush, row.title, tailMode);
         return used;
     }
+    // AW5: a matched LTR title that fits draws once with ranges; plain titles
+    // keep the cached single-layout path below (no per-frame layout churn).
+    if (row.matchedCount > 0 && titleFormat != nullptr && maxW > 0.0f) {
+        ComPtr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(p.write->CreateTextLayout(
+                row.title.data(), static_cast<UINT32>(row.title.size()),
+                titleFormat, maxW, h, &layout)) &&
+            layout) {
+            DWRITE_TEXT_METRICS metrics{};
+            if (SUCCEEDED(layout->GetMetrics(&metrics)) &&
+                metrics.widthIncludingTrailingWhitespace <= maxW + 0.5f) {
+                applyMatchRanges(layout.Get());
+                p.target->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(),
+                                          bodyBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                return std::min(metrics.widthIncludingTrailingWhitespace, maxW);
+            }
+        }
+    }
     // viaAlias sets matchedCount to 0, so alias matches draw a plain title.
-    // AO11: scoring indices are UTF-16 code units and can point inside a
-    // surrogate pair. Snap each to its code-point start and coalesce
-    // adjacent matches into one strong run, so a pair (or base + mark)
-    // matched on several units draws whole, once, instead of as isolated
-    // surrogates or detached marks.
+    // The truncating case still segments (see AW5 above); the coalescing
+    // rule matches forEachMatchRun.
     for (std::size_t i = 0; i < row.matchedCount && used < maxW; ++i) {
         const std::size_t match =
             popup::snapToCodePointBoundary(row.title, row.matched[i]);
@@ -1523,14 +1576,15 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
             // skipping it hid the rest of the title with no truncation
             // marker. Draw a bare ellipsis in the last ellipsis width of the
             // row so the cut always shows (below one ellipsis width there is
-            // nothing to draw, W9).
+            // nothing to draw, W9). AW6: only when the last run did not
+            // already trim to its own ellipsis - never two markers.
             IDWriteTextFormat* format =
                 formatFor(p, tapir::util::TextFormatId::title);
             const float ellipsisW =
                 format != nullptr
                     ? textWidthCustom(p, format, L"\u2026", 10000.0f, h)
                     : 0.0f;
-            if (ellipsisW > 0.0f && ellipsisW <= maxW) {
+            if (!lastPartTrimmed && ellipsisW > 0.0f && ellipsisW <= maxW) {
                 drawSegmentCustom(p, format, bodyBrush, L"\u2026",
                                   x + maxW - ellipsisW, y, ellipsisW, h, false);
             }
@@ -1662,19 +1716,27 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
             // just left of it instead of pushing the stamp 16 DIP off the
             // shared right rail - a mixed list used to end its timestamps on
             // two rails. Without a title-line stamp the marker keeps the
-            // right-inset slot.
+            // right-inset slot. AW1: beside the stamp, the pin still owes the
+            // title its minimal run - pinLeftBesideStampDip returns 0 (drop)
+            // when the stamp's cap and the pin together would crush it.
             const float pinLeftDip =
                 stampOnTitle && stamp.widthDip > 0.0f
-                    ? stamp.xDip - 8.0f - marker.width
+                    ? popup::pinLeftBesideStampDip(stamp.xDip, marker.width,
+                                                   titleLeftDip, factor)
                     : marker.left;
-            ID2D1Brush* pinBrush =
-                highContrast
-                    ? (row.selected ? p.selectionForeground.Get() : p.foreground.Get())
-                    : p.accent.Get();
-            drawPinGlyph(p, pinLeftDip * scale, titleY,
-                         marker.width * scale,
-                         popup::pinGlyphHeightDip(factor) * scale, scale, pinBrush);
-            titleW = std::max(1.0f, (pinLeftDip - 8.0f - titleLeftDip) * scale);
+            if (pinLeftDip > 0.0f) {
+                ID2D1Brush* pinBrush =
+                    highContrast
+                        ? (row.selected ? p.selectionForeground.Get()
+                                        : p.foreground.Get())
+                        : p.accent.Get();
+                drawPinGlyph(p, pinLeftDip * scale, titleY,
+                             marker.width * scale,
+                             popup::pinGlyphHeightDip(factor) * scale, scale,
+                             pinBrush);
+                titleW =
+                    std::max(1.0f, (pinLeftDip - 8.0f - titleLeftDip) * scale);
+            }
         }
     }
     if (stampOnTitle) {
@@ -1890,7 +1952,8 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
                            p.muted.Get());
         }
         const std::wstring_view label =
-            empty ? L"No actions" : menu.rows[firstRow + i].label;
+            empty ? (menu.help ? L"No matching help" : L"No actions")
+                  : menu.rows[firstRow + i].label;
         // AV5: the empty menu message keeps the action rows' 14pt tier - an
         // 11pt subtitle made it read as a different kind of text.
         const tapir::util::TextFormatId labelFormat = tapir::util::TextFormatId::title;
@@ -2198,11 +2261,18 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
     // while a status is live the rank-1 contextual hints keep that step.
     // AT3: the primary cap carries the one emphasis of the bar - its keycap
     // text in the accent - so Enter no longer reads identical to every
-    // secondary cap. The label stays muted like the rest.
+    // secondary cap. The label stays muted like the rest. AW7: the accent is
+    // only an emphasis while it out-contrasts the muted secondary keys on
+    // the keycap ground; in light presets a dark accent can measure below
+    // muted, so foreground (the strongest text token) takes over there.
     ID2D1Brush* const keyBrush =
-        emphasized ? p.accent.Get()
-                   : (dimmed ? p.disabledText.Get()
-                             : (subdued ? p.muted.Get() : nullptr));
+        emphasized
+            ? (tapir::render::accentOutContrastsMuted(
+                       p.colors.accent, p.colors.muted, p.colors.surface)
+                   ? p.accent.Get()
+                   : p.foreground.Get())
+            : (dimmed ? p.disabledText.Get()
+                      : (subdued ? p.muted.Get() : nullptr));
     const float capW = keyCap(p, key, x, capY, scale, keyBrush, emphasized);
     const std::wstring_view text = trimLeading(label);
     if (text.empty()) return;
@@ -2292,6 +2362,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     const float capY = y + (singleH - capH * scale) * 0.5f;
     const float capY2 = y + singleH + (singleH - capH * scale) * 0.5f;
     const float barMargin = popup::commandBarMarginDip(p.textScale) * scale; // AB8
+    // AW8: the inter-cap gap follows the text factor like the cap paddings;
+    // the same value feeds decideBarLayout and every advance below, so the
+    // wrap verdict matches the drawn bar.
+    const float capGap = popup::commandCapGapDip(p.textScale) * scale;
     float left = barMargin;
     if (bar.showFilter && bar.filterGlyph != 0) {
         // AS8: the funnel only shows while a filter is active, so it carries
@@ -2308,7 +2382,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                                             L"filter", 100.0f * scale, singleH);
             drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), L"filter",
                          left, y, labelW + scale, singleH);
-            left += labelW + 8.0f * scale;
+            left += labelW + popup::controlGapDip(p.textScale) * scale;
         }
     }
     const auto blockWidth = [&](std::wstring_view key, std::wstring_view label) {
@@ -2392,21 +2466,25 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     std::array<float, 4> rightWidthsPx{};
     std::size_t rightCount = 0;
     int primaryIdx = -1;
-    const auto addRight = [&](std::wstring_view key, std::wstring_view label, int kind) {
+    const auto addRight = [&](std::wstring_view key, std::wstring_view label,
+                              int yieldRank, int kind) {
         if (!key.empty()) {
             if (primaryIdx < 0 && kind == 1) primaryIdx = static_cast<int>(rightCount);
-            rightTexts[rightCount] = {key, label};
+            rightTexts[rightCount] = {key, label, yieldRank};
             rightCaps[rightCount] = {key, label, kind};
             rightWidthsPx[rightCount] = blockWidth(key, label);
             ++rightCount;
         }
     };
-    addRight(bar.primaryKey, bar.primaryLabel, 1);
-    addRight(bar.shiftEnterKey, bar.shiftEnterLabel, 6);
-    if (bar.showMore) addRight(bar.moreKey, bar.moreLabel, 2);
+    // AW3: right caps yield by rank (Help, then Shift+Enter, then Actions)
+    // so the primary's verb survives at the width floor; the primary is
+    // rank 0 and never yields.
+    addRight(bar.primaryKey, bar.primaryLabel, 0, 1);
+    addRight(bar.shiftEnterKey, bar.shiftEnterLabel, 2, 6);
+    if (bar.showMore) addRight(bar.moreKey, bar.moreLabel, 3, 2);
     // AF8: the "?" Help cap sits next to Actions (drawn to its right);
     // its key is empty while the menu is open, so it stays out then.
-    addRight(bar.helpKey, bar.helpLabel, 10);
+    addRight(bar.helpKey, bar.helpLabel, 1, 10);
 
     const auto toDip = [&](std::span<const float> widthsPx) {
         // Block widths excluding inter-cap gaps, in DIP (see the helper).
@@ -2424,7 +2502,8 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         std::span<const float>(leftDip.data(), leftCount),
         std::span<const popup::BarCapText>(rightTexts.data(), rightCount),
         std::span<const float>(rightDip.data(), rightCount), statusW / scale,
-        statusFloorW / scale, hasStatus, popup::commandBarMarginDip(p.textScale));
+        statusFloorW / scale, hasStatus, popup::commandBarMarginDip(p.textScale),
+        popup::commandCapGapDip(p.textScale));
     // Z2: record this MEASURED verdict for the window's height feedback.
     p.drawnBarWrapped = popup::barLayoutNeedsWrap(decision) ? 1 : 0;
 
@@ -2454,7 +2533,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         for (std::size_t i = 0; i < leftCount; ++i) {
             if (!leftDrawn[i]) continue;
             leftX[i] = cursor;
-            cursor += leftDrawW[i] + 12.0f * scale;
+            cursor += leftDrawW[i] + capGap;
         }
         return cursor;
     };
@@ -2482,16 +2561,16 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 (i < decision.rightCount && !decision.rightShown[i])) {
                 continue;
             }
-            if (anyOther) otherExtent += 12.0f * scale;
+            if (anyOther) otherExtent += capGap;
             otherExtent += rightWidthsPx[i];
             anyOther = true;
         }
-        if (anyOther) otherExtent += 12.0f * scale; // gap after the primary
+        if (anyOther) otherExtent += capGap; // gap after the primary
         // AC11 B(h): the right reserve is the scaled bar margin, the
         // same edge the decision reserved and the caps anchor to. AE6:
         // no status term — the sentence is on its own line below.
         primaryAvailPx =
-            width - barMargin - 12.0f * scale - leftLine1End - otherExtent;
+            width - barMargin - capGap - leftLine1End - otherExtent;
         // AJ12: the primary is never hidden. When the wrapped right segment
         // cannot hold even its keycap beside the secondary caps, this draw
         // gives the secondary caps up instead of squeezing the primary to
@@ -2505,7 +2584,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         if (primaryAvailPx < minPrimaryPx && anyOther) {
             dropSecondaryRight = true;
             p.secondaryRightDropped = true;
-            primaryAvailPx = width - barMargin - 12.0f * scale - leftLine1End;
+            primaryAvailPx = width - barMargin - capGap - leftLine1End;
         }
         // AQ9: still below the minimum - the never-yielding confirm cap gives
         // up its label (its keycap and hit rect stay; the armed status
@@ -2522,7 +2601,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 leftLabel[i] = false;
                 leftLine1End = layoutLeftLine1();
                 primaryAvailPx =
-                    width - barMargin - 12.0f * scale - leftLine1End;
+                    width - barMargin - capGap - leftLine1End;
                 break;
             }
         }
@@ -2597,7 +2676,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                     p.target->PopAxisAlignedClip();
                 }
             }
-            left2 += bw + 12.0f * scale;
+            left2 += bw + capGap;
         }
     }
 
@@ -2679,7 +2758,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 shownBelow = shownBelow || j >= decision.rightCount ||
                              decision.rightShown[j];
             }
-            if (shownBelow) xLine1 -= 12.0f * scale;
+            if (shownBelow) xLine1 -= capGap;
             continue;
         }
         const float bw = rightWidthsPx[n];
@@ -2702,7 +2781,7 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         for (std::size_t j = 0; j < n; ++j) {
             shownBelow = shownBelow || j >= decision.rightCount || decision.rightShown[j];
         }
-        if (shownBelow) xLine1 -= 12.0f * scale;
+        if (shownBelow) xLine1 -= capGap;
     }
     // AE6: the status sentence owns the line BELOW the caps lines when
     // present, with the full bar width (minus margins) to itself — caps
@@ -3115,7 +3194,10 @@ void Painter::draw(const PaletteView& view) {
     }
 
     drawSearchRow(p, view.search, scale);
-    if (listVisible || showDetails) {
+    // AW11: the More menu is content below the search band too - with the
+    // menu open the list is hidden, but the band still needs its rule (the
+    // old condition dropped it exactly in the Actions/Help state).
+    if (listVisible || showDetails || view.menu.rows != nullptr) {
         // AP7: the spec's rule between the search row and the results
         // (docs/ui-spec.md 4.1 diagram) - one separator-weight line at the
         // search band's bottom edge, the same token the details pane's
