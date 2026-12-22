@@ -455,7 +455,10 @@ std::uint64_t RelativeTimeMsToNextChange(std::uint64_t filetime,
 }
 
 std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime) {
-  if (filetime == 0) return {};
+  // AV8: one rule for a missing stamp on both surfaces - the row's
+  // RelativeTime already says "just now", so the pane footer says it too
+  // instead of going blank for the same entry.
+  if (filetime == 0) return L"just now";
   const auto toLocal = [](std::uint64_t ticks, SYSTEMTIME& out) {
     const FILETIME ft{static_cast<DWORD>(ticks & 0xffffffffull),
                       static_cast<DWORD>(ticks >> 32)};

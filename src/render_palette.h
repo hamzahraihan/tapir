@@ -56,10 +56,16 @@ struct PaletteColors {
     // Text drawn on top of `selection`. In non-high-contrast mode this matches
     // `foreground`; in high contrast it comes from COLOR_HIGHLIGHTTEXT.
     Rgb selectionForeground;
-    // Ghost completion text: midway between the corrected `muted` and
-    // `foreground`, so it reads as completion, dimmer than typed foreground.
-    // In high contrast it is the same color as `muted`.
+    // Ghost completion text: the corrected `muted` held at 85% with only a
+    // 15% step toward `foreground`, so it reads as a suggestion rather than
+    // typed text (AV1). Floored at the corrected contrast ratio on the
+    // search-row ground. In high contrast it is the same color as `muted`.
     Rgb ghostText;
+    // Disabled cap text (a dimmed Delete cap that would no-op, AV2): the
+    // corrected `muted` stepped halfway to the background, drawn for BOTH the
+    // keycap and the label of an inert cap. Distinct from `ghostText`, which
+    // is a completion, not a disabled state.
+    Rgb disabledText;
     // Status sentence text: the full-strength corrected `foreground`.
     Rgb statusText;
     // Failure-sentence text (AA7.2): for the builtin presets (and HC

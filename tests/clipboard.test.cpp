@@ -547,7 +547,10 @@ TEST_CASE("clipboard: relative time labels are stable for known tick deltas") {
   CHECK(RelativeTime(now - 1 * 60 * 60 * tick, now) == L"1 hour ago");
   CHECK(RelativeTime(now - 3 * 24 * 60 * 60 * tick, now) == L"3 days ago");
   CHECK(RelativeTime(now - 1 * 24 * 60 * 60 * tick, now) == L"1 day ago");
-  CHECK(tapir::clipboard::AbsoluteTime(0, now).empty());
+  // AV8: one rule for a missing stamp on both surfaces - the row's relative
+  // label and the footer's absolute label agree.
+  CHECK(tapir::clipboard::AbsoluteTime(0, now) == L"just now");
+  CHECK(tapir::clipboard::AbsoluteTime(0, now) == RelativeTime(0, now));
   // Same instant formats as local 12-hour time with AM/PM (AA7.11),
   // whatever the machine timezone.
   const std::wstring sameDay = tapir::clipboard::AbsoluteTime(now, now);

@@ -523,6 +523,14 @@ TEST_CASE("band heights scale with the text factor and are identical at 1.0") {
     CHECK_EQ(pillHeightDip(1.0f), 24.0f);
     CHECK_EQ(pinGlyphHeightDip(1.0f), 20.0f);
     CHECK_EQ(emptyLabelHeightDip(1.0f), 20.0f);
+    // AV6: the caret (1 DIP) and IME underline (2 DIP) follow the text factor,
+    // rounded to whole DIP (never a hairline beside enlarged glyphs).
+    CHECK_EQ(tapir::popup::textStrokeDip(1.0f, 1.0f), 1.0f);
+    CHECK_EQ(tapir::popup::textStrokeDip(1.0f, 1.5f), 2.0f);
+    CHECK_EQ(tapir::popup::textStrokeDip(1.0f, 2.0f), 2.0f);
+    CHECK_EQ(tapir::popup::textStrokeDip(2.0f, 1.0f), 2.0f);
+    CHECK_EQ(tapir::popup::textStrokeDip(2.0f, 1.5f), 3.0f);
+    CHECK_EQ(tapir::popup::textStrokeDip(2.0f, 2.0f), 4.0f);
     CHECK_EQ(menuTopGapDip(1.0f), 8.0f);
     CHECK_EQ(menuRowPaddingDip(1.0f), 6.0f);
     CHECK_EQ(menuCardPaddingDip(1.0f), 12.0f);

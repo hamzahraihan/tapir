@@ -161,16 +161,17 @@ Rgb correctedForeground(Rgb foreground, std::span<const Rgb> backgrounds) noexce
     return contrastingBlackWhite(backgrounds[0]);
 }
 
-// Ghost completion text derives as a blend of the corrected muted toward
-// the foreground, but a blend of two passing colors can still dip below
-// the corrected floor on the background (the only ground ghost text draws
-// on — the search row). Keep the derived blend verbatim when it clears
-// the floor on every ground in `backgrounds` (Z3 adds the worst-case
-// backdrop blends below 1.0); otherwise walk it toward the foreground
-// only as far as the floor demands (the foreground itself clears those
-// grounds, so the walk always terminates there at the latest).
+// Ghost completion text derives as the corrected muted held at 85% with a
+// 15% step toward the foreground (AV1: the old 65/35 blend sat ~11 RGB units
+// from typed text and read as typed text itself), but a blend of two passing
+// colors can still dip below the corrected floor on the background (the only
+// ground ghost text draws on - the search row). Keep the derived blend
+// verbatim when it clears the floor on every ground in `backgrounds` (Z3 adds
+// the worst-case backdrop blends below 1.0); otherwise walk it toward the
+// foreground only as far as the floor demands (the foreground itself clears
+// those grounds, so the walk always terminates there at the latest).
 Rgb flooredGhostText(Rgb muted, Rgb foreground, std::span<const Rgb> backgrounds) noexcept {
-    constexpr double kDerivedMutedWeight = 0.65;
+    constexpr double kDerivedMutedWeight = 0.85;
     Rgb candidate = blend(muted, foreground, kDerivedMutedWeight);
     if (passesTextContrast(candidate, backgrounds, kCorrectedTextContrastRatio)) return candidate;
     constexpr int kSteps = 100;
@@ -320,8 +321,8 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         palette.accent = correctedTextColor(
             palette.foreground,
             std::span<const Rgb>(accentSurfaces.data(), accentCount), palette.accent);
-        // Ghost completion reads as a step from the corrected muted toward
-        // the foreground (0.35 foreground share — clearly dimmer than typed
+        // Ghost completion reads as the corrected muted held at 85% (only a
+        // 15% step toward the foreground, AV1 - clearly dimmer than typed
         // text), floored at the corrected ratio on the background so a
         // custom theme's derived blend cannot dip under it; the status
         // sentence is full-strength foreground. Both derive from the
@@ -337,6 +338,11 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
         palette.ghostText = flooredGhostText(
             palette.muted, palette.foreground,
             std::span<const Rgb>(ghostSurfaces.data(), ghostCount));
+        // AV2: an inert (dimmed) cap draws in this token for key AND label -
+        // the corrected muted stepped halfway to the ground so it reads below
+        // every live cap. Deliberately below the text floor: disabled
+        // controls are exempt from the contrast minimum.
+        palette.disabledText = blend(palette.muted, palette.background, 0.5);
         palette.statusText = palette.foreground;
         // AA7.2: failures draw in a token DISTINCT from the accent —
         // the corrected accent shifted toward a failure red, then run
@@ -411,6 +417,9 @@ PaletteColors effectivePalette(const Settings::Theme& theme, bool highContrast,
     // Consistent with the muted/foreground mappings above: ghost text takes
     // the HC muted derivative, status text the full-strength foreground.
     palette.ghostText = palette.muted;
+    // AV2: no extra dimming in high contrast - HC favors legibility, and the
+    // dimmed state is also spoken and behaviorally a no-op.
+    palette.disabledText = palette.muted;
     palette.statusText = palette.foreground;
     palette.failureText = palette.accent;
     return palette;

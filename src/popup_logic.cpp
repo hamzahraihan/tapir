@@ -429,6 +429,13 @@ float emptyLabelHeightDip(float textScale) noexcept {
     return scaledHeightDip(20.0f, textScale);
 }
 
+// AV6: caret and IME composition underline thickness (bases 1 and 2 DIP)
+// follow the text tiers like the glyphs, so an enlarged query keeps a
+// proportional caret instead of a hairline. Rounded to whole DIP, floored at 1.
+float textStrokeDip(float baseDip, float textScale) noexcept {
+    return std::max(1.0f, std::round(baseDip * textScale));
+}
+
 float detailsFooterBandDip(bool stacked, float textScale) noexcept {
     return scaledHeightDip(stacked ? 44.0f : 24.0f, textScale);
 }

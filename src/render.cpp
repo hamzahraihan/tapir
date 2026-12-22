@@ -124,6 +124,9 @@ struct Painter::Impl {
     ComPtr<ID2D1SolidColorBrush> foreground;
     ComPtr<ID2D1SolidColorBrush> muted;
     ComPtr<ID2D1SolidColorBrush> ghostText;
+    // AV2: inert-cap text (key and label of a dimmed cap), distinct from the
+    // ghost completion token.
+    ComPtr<ID2D1SolidColorBrush> disabledText;
     ComPtr<ID2D1SolidColorBrush> statusText;
     ComPtr<ID2D1SolidColorBrush> failureText;
     ComPtr<ID2D1SolidColorBrush> accent;
@@ -162,6 +165,11 @@ struct Painter::Impl {
     // hue) separates them from failure sentences, which stay semibold.
     ComPtr<IDWriteTextFormat> statusNoticeFormat;
     float textScale = 1.0f;
+    // AV4: distance from the middle of a centered line box to its baseline
+    // for the title and stamp formats (from DWRITE_LINE_METRICS), so the
+    // timestamp shares the title's baseline instead of its box center.
+    float titleBaselineFromCenter = 0.0f;
+    float labelBaselineFromCenter = 0.0f;
     // AR4/AR8: the pointer position (px, client coordinates) of the frame
     // being drawn, or negative when the pointer is outside/unknown. Hover
     // cues for caps, mode pills, the clear button and the scroll thumbs
@@ -424,6 +432,7 @@ bool recreateBrushes(Impl& p) {
     ok = makeBrush(c.foreground, 1.0f, p.foreground) && ok;
     ok = makeBrush(c.muted, 1.0f, p.muted) && ok;
     ok = makeBrush(c.ghostText, 1.0f, p.ghostText) && ok;
+    ok = makeBrush(c.disabledText, 1.0f, p.disabledText) && ok;
     ok = makeBrush(c.statusText, 1.0f, p.statusText) && ok;
     ok = makeBrush(c.failureText, 1.0f, p.failureText) && ok;
     ok = makeBrush(c.accent, 1.0f, p.accent) && ok;
@@ -446,6 +455,24 @@ bool recreateBrushes(Impl& p) {
     ok = makeBrush(c.muted, separatorAlpha, p.separator) && ok;
     ok = makeBrush(keyColor, 1.0f, p.key) && ok;
     return ok;
+}
+
+// AV4: with paragraph alignment CENTER a single line sits at
+// (boxH - lineH) / 2 from the box top, so its baseline is boxH / 2 +
+// (baseline - lineH / 2). The parenthesized term is all a caller needs to
+// align two different formats on one baseline, and it does not depend on
+// the box height.
+float baselineFromCenter(IDWriteFactory* write, IDWriteTextFormat* format) {
+    if (write == nullptr || format == nullptr) return 0.0f;
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(write->CreateTextLayout(L"Ag", 2, format, 1024.0f, 1024.0f, &layout)) ||
+        !layout) {
+        return 0.0f;
+    }
+    DWRITE_LINE_METRICS line{};
+    UINT32 count = 0;
+    if (FAILED(layout->GetLineMetrics(&line, 1, &count)) || count == 0) return 0.0f;
+    return line.baseline - line.height * 0.5f;
 }
 
 bool createFormats(Impl& p) {
@@ -525,6 +552,11 @@ bool createFormats(Impl& p) {
     // own format's size).
     p.trimSigns = {};
     p.trimSignCount = 0;
+    // AV4: the timestamp is a smaller format in a shorter box; its box center
+    // coincides with the title's but its baseline does not. Cache both
+    // baselines' offset from their box centers so the row can align them.
+    p.titleBaselineFromCenter = baselineFromCenter(p.write.Get(), p.titleFormat.Get());
+    p.labelBaselineFromCenter = baselineFromCenter(p.write.Get(), p.labelFormat.Get());
     return true;
 }
 
@@ -964,6 +996,12 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     }
     const float lineTop = (height - lineHeight) * 0.5f;
     const float lineBottom = lineTop + lineHeight;
+    // AV6: the caret and the IME composition underline belong to the text,
+    // so both follow the text-size factor (rounded to whole DIP) like the
+    // glyphs - a hairline caret beside 2x text was a low-vision regression.
+    const float caretW = popup::textStrokeDip(1.0f, p.textScale) * scale;
+    const float compositionUnderlineH =
+        popup::textStrokeDip(2.0f, p.textScale) * scale;
 
     // AE4: remember the painted text geometry so a click in the query
     // field can be mapped back to a caret index with the same metrics.
@@ -1094,7 +1132,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             const float x2 = std::max(xa, xb);
             if (x2 > x1) {
                 p.target->FillRectangle(
-                    D2D1::RectF(x1, lineBottom - 2.0f * scale, x2, lineBottom),
+                    D2D1::RectF(x1, lineBottom - compositionUnderlineH, x2, lineBottom),
                     p.accent.Get());
             }
         }
@@ -1107,16 +1145,17 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         // AU2: while the clear button is shown it owns the space after the
         // ghost, so the ghost is capped to end one gap before its rightmost
         // possible spot - the two never overlap.
-        float ghostMaxW = std::max(0.0f, textX + textPaintW - caretX - scale);
+        float ghostMaxW = std::max(0.0f, textX + textPaintW - caretX - caretW);
         if (showClear) {
             ghostMaxW = std::min(
                 ghostMaxW, std::max(0.0f, slotX - gapW - clearBoxW - gapW -
-                                             caretX - scale));
+                                             caretX - caretW));
         }
         // AU8: start the ghost one caret width right of the caret itself, so
         // the caret no longer paints over the completion's first glyph.
+        // AV6: the caret width follows the text factor.
         ghostDrawnW = drawSegment(p, tapir::util::TextFormatId::text,
-                                  p.ghostText.Get(), view.ghost, caretX + scale,
+                                  p.ghostText.Get(), view.ghost, caretX + caretW,
                                   0.0f, ghostMaxW, height);
     }
 
@@ -1125,7 +1164,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     if (view.focused && view.caretVisible) {
         const float caretX = relX(caretAt);
         p.target->FillRectangle(D2D1::RectF(caretX, lineTop,
-                                             caretX + scale, lineBottom),
+                                             caretX + caretW, lineBottom),
                                  p.accent.Get());
     }
 
@@ -1474,10 +1513,28 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
                  row.title.substr(match, end - match), 0);
         pos = end;
     }
-    if (pos < row.title.size() && used < maxW) {
+    if (pos < row.title.size()) {
         const int tailMode = row.tailEllipsis ? 1 : (row.simpleTailEllipsis ? 2 : 0);
-        drawPart(tapir::util::TextFormatId::title, bodyBrush,
-                 row.title.substr(pos), tailMode);
+        if (used < maxW) {
+            drawPart(tapir::util::TextFormatId::title, bodyBrush,
+                     row.title.substr(pos), tailMode);
+        } else {
+            // AV7: an exact-fit run leaves no budget for the tail, and
+            // skipping it hid the rest of the title with no truncation
+            // marker. Draw a bare ellipsis in the last ellipsis width of the
+            // row so the cut always shows (below one ellipsis width there is
+            // nothing to draw, W9).
+            IDWriteTextFormat* format =
+                formatFor(p, tapir::util::TextFormatId::title);
+            const float ellipsisW =
+                format != nullptr
+                    ? textWidthCustom(p, format, L"\u2026", 10000.0f, h)
+                    : 0.0f;
+            if (ellipsisW > 0.0f && ellipsisW <= maxW) {
+                drawSegmentCustom(p, format, bodyBrush, L"\u2026",
+                                  x + maxW - ellipsisW, y, ellipsisW, h, false);
+            }
+        }
     }
     return used;
 }
@@ -1636,11 +1693,14 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     const bool onHighlight = highContrast && row.selected;
     ID2D1Brush* mutedBrush = onHighlight ? p.selectionForeground.Get() : p.muted.Get();
     if (hasStamp) {
-        // No subtitle: the timestamp rides the title baseline (centered in
-        // the title box) instead of a phantom second line.
+        // No subtitle: the timestamp rides the title baseline (AV4: measured
+        // from DWRITE_LINE_METRICS - the two boxes share a center but not a
+        // baseline, 11pt vs 14pt) instead of a phantom second line.
         const float stampY =
-            row.subtitle.empty() ? titleY + scaledTextBoxDip(2.0f, factor) * scale
-                                 : y + subOffsetY * scale;
+            row.subtitle.empty()
+                ? titleY + (titleBoxH - subBoxH) * 0.5f * scale +
+                      (p.titleBaselineFromCenter - p.labelBaselineFromCenter) * scale
+                : y + subOffsetY * scale;
         if (stamp.widthDip > 0.0f) {
             drawSegment(p, tapir::util::TextFormatId::label, mutedBrush,
                         row.timestampLabel, stamp.xDip * scale, stampY,
@@ -1831,8 +1891,9 @@ float drawMoreMenu(Impl& p, const MoreMenuView& menu, float width, float scale) 
         }
         const std::wstring_view label =
             empty ? L"No actions" : menu.rows[firstRow + i].label;
-        const tapir::util::TextFormatId labelFormat =
-            empty ? tapir::util::TextFormatId::subtitle : tapir::util::TextFormatId::title;
+        // AV5: the empty menu message keeps the action rows' 14pt tier - an
+        // 11pt subtitle made it read as a different kind of text.
+        const tapir::util::TextFormatId labelFormat = tapir::util::TextFormatId::title;
         ID2D1Brush* labelBrush =
             selected && p.highContrast ? p.selectionForeground.Get() : p.foreground.Get();
         if (menu.help) {
@@ -2128,17 +2189,19 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
                      float x, float capY, float height, float scale,
                      bool dimmed = false, bool subdued = false,
                      bool emphasized = false) {
-    // AF2: a dimmed cap (Delete at the caret end) draws in the ghost
-    // token for both key and label - visible, but clearly inert.
-    // AG3: a subdued cap (rank-1 contextual hints while a status sentence
-    // is live) keeps its label but loses the key's full-weight foreground,
-    // so the feedback moment reads destructive/undo/primary first.
+    // AF2/AV2: a dimmed cap (Delete at the caret end) draws in the dedicated
+    // disabled token for both key and label - visible, but clearly inert,
+    // and never the ghost completion token (which means "suggestion").
+    // AG3: a subdued cap (the secondary-cap step) keeps its label but loses
+    // the key's full-weight foreground, so the primary and Actions read
+    // first. AV3: at rest every cap but the primary and Actions is subdued;
+    // while a status is live the rank-1 contextual hints keep that step.
     // AT3: the primary cap carries the one emphasis of the bar - its keycap
     // text in the accent - so Enter no longer reads identical to every
     // secondary cap. The label stays muted like the rest.
     ID2D1Brush* const keyBrush =
         emphasized ? p.accent.Get()
-                   : (dimmed ? p.ghostText.Get()
+                   : (dimmed ? p.disabledText.Get()
                              : (subdued ? p.muted.Get() : nullptr));
     const float capW = keyCap(p, key, x, capY, scale, keyBrush, emphasized);
     const std::wstring_view text = trimLeading(label);
@@ -2150,7 +2213,7 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
     // blockWidth's measure - a fixed 6 DIP drew the label inside the space
     // the hit rect and wrap decision had budgeted at 2x.
     drawSegment(p, tapir::util::TextFormatId::label,
-                dimmed ? p.ghostText.Get() : p.muted.Get(), text,
+                dimmed ? p.disabledText.Get() : p.muted.Get(), text,
                  x + capW + scaledTextBoxDip(6.0f, p.textScale) * scale, capY,
                  labelW + scale, popup::keycapHeightDip(p.textScale) * scale);
 }
@@ -2467,13 +2530,16 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
     for (std::size_t i = 0; i < leftCount; ++i) {
         if (!leftDrawn[i]) continue;
         storeCap(leftX[i], leftDrawW[i], leftCaps[i].kind);
-        // AG3: while feedback is on screen, the rank-1 contextual caps
-        // (Pin/Complete/Details) recede to muted keys - the destructive
-        // Del, the undo cap and the primary keep full weight. No
-        // layout, label, hit-test or spoken change.
-        const bool subdued = hasStatus &&
-            (leftCaps[i].kind == 4 || leftCaps[i].kind == 7 ||
-             leftCaps[i].kind == 9);
+        // AG3/AV3: the secondary-cap step. At rest every left cap is
+        // secondary (the primary sits on the right), so all their keys
+        // recede to muted and the bar reads primary > Actions > the rest.
+        // While feedback is on screen the rank-1 contextual caps
+        // (Pin/Complete/Details) keep that step and the destructive Del,
+        // the undo cap and the confirm cap regain full weight. No layout,
+        // label, hit-test or spoken change.
+        const bool subdued =
+            !hasStatus || leftCaps[i].kind == 4 || leftCaps[i].kind == 7 ||
+            leftCaps[i].kind == 9;
         drawActionBlock(p, leftCaps[i].key,
                         leftLabel[i] ? leftCaps[i].label : std::wstring_view{},
                         leftX[i], capY, singleH, scale,
@@ -2525,9 +2591,9 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                     drawActionBlock(p, leftCaps[i].key, label, left2, capY2,
                                     singleH, scale,
                                     bar.deleteDimmed && leftCaps[i].kind == 3,
-                                    hasStatus && (leftCaps[i].kind == 4 ||
-                                                  leftCaps[i].kind == 7 ||
-                                                  leftCaps[i].kind == 9));
+                                    !hasStatus || leftCaps[i].kind == 4 ||
+                                        leftCaps[i].kind == 7 ||
+                                        leftCaps[i].kind == 9);
                     p.target->PopAxisAlignedClip();
                 }
             }
@@ -2621,10 +2687,14 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
         storeCap(xLine1, bw, rightCaps[n].kind);
         drawActionBlock(p, rightCaps[n].key, rightCaps[n].label, xLine1, capY, singleH,
                         scale, false,
-                        // AG3: Shift+Enter (secondary copy path) recedes at
-                        // feedback like the rank-1 left caps; primary,
-                        // Actions and Help stay full weight.
-                        hasStatus && rightCaps[n].kind == 6,
+                        // AG3/AV3: the secondary-cap step. At rest
+                        // Shift+Enter and Help are secondary (the primary
+                        // and Actions keep full weight); during feedback
+                        // AG3 keeps its own set - only Shift+Enter recedes,
+                        // Help stays full as the spec says.
+                        hasStatus
+                            ? rightCaps[n].kind == 6
+                            : (rightCaps[n].kind != 1 && rightCaps[n].kind != 2),
                         // AT3: the primary keycap keeps the bar's one
                         // emphasis in every bar state.
                         static_cast<int>(n) == primaryIdx);

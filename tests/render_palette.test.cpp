@@ -357,8 +357,8 @@ TEST_CASE("AP1 the query-selection wash is a corrected foreground ground") {
 
 TEST_CASE("ghost text stays at the corrected floor on every preset, derived verbatim") {
     // Ghost completion draws only in the search row, on the background.
-    // Every preset's derived blend (0.65 muted) already clears 4.6:1 there
-    // (worst 5.846:1), so the floor must return it unchanged.
+    // Every preset's derived blend (0.85 muted, AV1) already clears 4.6:1
+    // there, so the floor must return it unchanged.
     int index = 0;
     for (const auto& name : tapir::themes::builtinPresetNames()) {
         for (tapir::ThemeMode mode : {tapir::ThemeMode::Dark, tapir::ThemeMode::Light}) {
@@ -376,7 +376,7 @@ TEST_CASE("ghost text stays at the corrected floor on every preset, derived verb
 
             const PaletteColors palette =
                 effectivePalette(theme, false, highContrastBlack());
-            CHECK(palette.ghostText == blendOver(palette.muted, palette.foreground, 0.65));
+            CHECK(palette.ghostText == blendOver(palette.muted, palette.foreground, 0.85));
             checkCorrectedReadable(palette.ghostText, palette.background,
                                    "preset ghost on background");
             ++index;
@@ -386,7 +386,7 @@ TEST_CASE("ghost text stays at the corrected floor on every preset, derived verb
 
 TEST_CASE("ghost text is walked toward the foreground when the derived blend fails the floor") {
     // Custom theme: corrected muted and foreground each clear the
-    // background, but their 0.65 blend (90,187,174) lands at 4.32:1 there.
+    // background, but their 0.85 blend still fails it.
     Settings::Theme theme;
     theme.background = rgb(54, 72, 42);
     theme.foreground = rgb(232, 137, 154);
@@ -397,7 +397,7 @@ TEST_CASE("ghost text is walked toward the foreground when the derived blend fai
     theme.backdropOpacity = 1.0f; // solid-span floor walk (see above)
 
     const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
-    const Rgb derived = blendOver(palette.muted, palette.foreground, 0.65);
+    const Rgb derived = blendOver(palette.muted, palette.foreground, 0.85);
     REQUIRE(contrastRatio(derived, palette.background) < kCorrectedTextContrastRatio);
     CHECK(palette.ghostText != derived);
     checkCorrectedReadable(palette.ghostText, palette.background, "floored ghost on background");
@@ -765,9 +765,9 @@ TEST_CASE("ghost text sits between muted and foreground, status text is foregrou
     const double foregroundLuminance = relativeLuminance(palette.foreground);
     CHECK(ghostLuminance > mutedLuminance);
     CHECK(ghostLuminance < foregroundLuminance);
-    // Exactly a 0.65-muted / 0.35-foreground blend: dimmer than midway, so
-    // the ghost reads as completion rather than typed text.
-    CHECK(palette.ghostText == blendOver(palette.foreground, palette.muted, 0.35));
+    // Exactly a 0.85-muted / 0.15-foreground blend (AV1): a step off muted,
+    // so the ghost reads as a suggestion rather than typed text.
+    CHECK(palette.ghostText == blendOver(palette.foreground, palette.muted, 0.15));
 }
 
 TEST_CASE("ghost text clears the corrected contrast floor on every preset") {
@@ -794,6 +794,29 @@ TEST_CASE("ghost and status tokens map consistently in high contrast") {
     const PaletteColors palette = effectivePalette(Settings::Theme{}, true, highContrastBlack());
     CHECK(palette.ghostText == palette.muted);
     CHECK(palette.statusText == palette.foreground);
+}
+
+TEST_CASE("disabled cap text steps muted halfway to the ground, never the ghost") {
+    // AV2: a dimmed cap draws in a dedicated disabled token for key AND
+    // label - the muted color stepped toward the ground, distinct from the
+    // ghost completion token.
+    Settings::Theme theme;
+    theme.background = rgb(0x2b, 0x2b, 0x2b);
+    theme.foreground = rgb(0xcd, 0xd6, 0xf4);
+    theme.accent = rgb(0xcb, 0xa6, 0xf7);
+    theme.muted = rgb(0xa6, 0xad, 0xc8);
+    theme.surface = rgb(0x31, 0x32, 0x44);
+    theme.selection = rgb(0xcb, 0xa6, 0xf7);
+    const PaletteColors palette = effectivePalette(theme, false, highContrastBlack());
+    CHECK(palette.disabledText == blendOver(palette.background, palette.muted, 0.5));
+    CHECK(palette.disabledText != palette.ghostText);
+    // On a dark ground it recedes below muted (the dimmest cap text).
+    CHECK(relativeLuminance(palette.disabledText) <
+          relativeLuminance(palette.muted));
+    // High contrast keeps the muted derivative: no extra dimming.
+    const PaletteColors hc =
+        effectivePalette(Settings::Theme{}, true, highContrastBlack());
+    CHECK(hc.disabledText == hc.muted);
 }
 
 TEST_CASE("Z3 backdrop opacity floor keeps the 4.6 correction at every opacity") {

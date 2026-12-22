@@ -220,6 +220,10 @@ float keycapHeightDip(float textScale) noexcept;
 float pillHeightDip(float textScale) noexcept;
 float pinGlyphHeightDip(float textScale) noexcept;
 float emptyLabelHeightDip(float textScale) noexcept;
+// AV6: caret and IME composition underline thickness (bases 1 and 2 DIP):
+// they follow the text tiers like the glyphs, rounded to whole DIP and
+// floored at 1, so a 2x query keeps a proportional caret, not a hairline.
+float textStrokeDip(float baseDip, float textScale) noexcept;
 // Glyph boxes/offsets that scale with the text tier (bases 20/20/6 DIP,
 // identical at factor 1.0): the search-row glyph box, the command-bar
 // funnel box and the section-header text offset (W10).

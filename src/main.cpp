@@ -145,12 +145,30 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         app.appIndex = std::make_unique<tapir::index::Index>();
         app.appIndex->LoadDemo();
         app.clipboard = std::make_unique<tapir::clipboard::History>(app.settings.history);
-        app.clipboard->Push(L"curl https://example.com -o data.bin");
-        app.clipboard->Push(L"git rebase -i HEAD~3");
-        app.clipboard->Push(L"#include <vector>");
-        app.clipboard->Push(L"SELECT * FROM users WHERE active = 1");
-        app.clipboard->Push(L"const auto x = std::make_optional(42);");
-        app.clipboard->Push(L"https://github.com/hamzahraihan/tapir");
+        // AV8: real ages (oldest pushed first; the list shows newest first)
+        // so captures exercise the word-scale timestamp and the details
+        // footer's copied-time column instead of every row reading
+        // "just now" from the zero default: 5 min, 45 min, 2 h, 3 d, 12 d
+        // and 2 months.
+        FILETIME demoNow{};
+        ::GetSystemTimeAsFileTime(&demoNow);
+        const std::uint64_t demoNowTicks =
+            (static_cast<std::uint64_t>(demoNow.dwHighDateTime) << 32) |
+            static_cast<std::uint64_t>(demoNow.dwLowDateTime);
+        constexpr std::uint64_t kMinuteTicks = 60ull * 10'000'000ull;
+        constexpr std::uint64_t kHourTicks = 60ull * kMinuteTicks;
+        constexpr std::uint64_t kDayTicks = 24ull * kHourTicks;
+        app.clipboard->Push(L"curl https://example.com -o data.bin",
+                            demoNowTicks - 60 * kDayTicks);
+        app.clipboard->Push(L"git rebase -i HEAD~3",
+                            demoNowTicks - 12 * kDayTicks);
+        app.clipboard->Push(L"#include <vector>", demoNowTicks - 3 * kDayTicks);
+        app.clipboard->Push(L"SELECT * FROM users WHERE active = 1",
+                            demoNowTicks - 2 * kHourTicks);
+        app.clipboard->Push(L"const auto x = std::make_optional(42);",
+                            demoNowTicks - 45 * kMinuteTicks);
+        app.clipboard->Push(L"https://github.com/hamzahraihan/tapir",
+                            demoNowTicks - 5 * kMinuteTicks);
         app.clipboardRevision = app.clipboard->revision();
     } else {
         app.configWatcher.start(app.settings);

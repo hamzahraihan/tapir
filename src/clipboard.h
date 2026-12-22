@@ -60,7 +60,9 @@ std::uint64_t RelativeTimeMsToNextChange(std::uint64_t filetime,
 // Absolute local label for a FILETIME entry timestamp: "HH:MM" when it
 // falls on the same local day as `nowFiletime`, else "DD Mon HH:MM"
 // (plus the year when it is not `nowFiletime`'s year, AE minors).
-// Empty for a zero timestamp. Converts FILETIME to local time; reads no
+// AV8: a zero timestamp reads "just now" - the same rule RelativeTime
+// applies to the row - so the row and the details footer never disagree
+// about the same entry. Converts FILETIME to local time; reads no
 // clipboard state and logs nothing.
 std::wstring AbsoluteTime(std::uint64_t filetime, std::uint64_t nowFiletime);
 
