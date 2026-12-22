@@ -1543,6 +1543,7 @@ void stopCompactTimer(AppState& app);
 // still never renders at idle (one wake per minute, only when a stamp can
 // tick). The one-shot timer re-arms from the next draw.
 void syncTimestampTimer(AppState& app, std::uint64_t nextStampMs);
+void syncCaretTimer(AppState& app); // AU9
 
 void draw(AppState& app) {
     if (app.gfx == nullptr) return;
@@ -1605,6 +1606,8 @@ void draw(AppState& app) {
         app.moreMenuOpen ? !app.moreFilter.value().empty()
                          : (!app.text.value().empty() && !emptyState);
     view.search.focused = app.focused;
+    // AU9: the blink's on phase (solid whenever the blink is not running).
+    view.search.caretVisible = app.caretVisible;
     view.search.glyph = glyph;
     view.search.ghost = app.moreMenuOpen ? L""
         : popup::ghostSuffix(app::ghostTitle(app), app.text.value());
@@ -1624,10 +1627,13 @@ void draw(AppState& app) {
         view.search.inactiveModeLabel = L"Clipboard";
         view.search.modeKey = L"Tab";
         view.search.activeModeIndex = app.appsMode ? 0 : 1;
-        // AJ11: the clear affordance exists exactly while there is a query
-        // to clear (the menu's filter field has its own Esc/Close path).
-        view.search.showClear = !app.text.value().empty();
     }
+    // AJ11/AU12: the clear affordance exists exactly while there is text to
+    // clear - the query, or the menu's filter (a filter matching nothing
+    // otherwise leaves only manual deletion or Esc, which closes the menu
+    // and discards it).
+    view.search.showClear =
+        !(app.moreMenuOpen ? app.moreFilter.value() : app.text.value()).empty();
     const details_layout::Widths widths = popupWidths(app);
     // AR6: the search row is the popup's top band and spans list + pane.
     view.search.widthDip = static_cast<float>(widths.listDip + widths.paneDip);
@@ -1885,6 +1891,7 @@ void draw(AppState& app) {
         }
     }
     syncTimestampTimer(app, nextStampMs);
+    syncCaretTimer(app);
 }
 
 // The visible half of a status sentence (#77): failures, did-nothing
@@ -2031,6 +2038,11 @@ constexpr UINT_PTR kIndexRebuildTimerId = 7;
 // "5 minutes ago") tick without a render loop - armed only while visible
 // and only when a drawn stamp is minute-granular.
 constexpr UINT_PTR kTimestampTimerId = 8;
+// AU9: one-shot caret blink step (same shape as the timestamp timer): armed
+// only while the caret can be seen, killed when it fires, re-armed by the
+// redraw it causes. Never a frame loop, never while hidden/unfocused/demo.
+constexpr UINT_PTR kCaretTimerId = 5;
+constexpr UINT kCaretBlinkMs = 530;
 constexpr UINT kFrameIntervalMs = 16;
 
 // Triggering-source tags stamped onto each rebuild (see indexwatch::formatRebuildLine).
@@ -2060,6 +2072,37 @@ void syncTimestampTimer(AppState& app, std::uint64_t nextStampMs) {
     if (SetTimer(app.popup, kTimestampTimerId, delay, nullptr) != 0) {
         app.timestampTimerActive = true;
     }
+}
+
+// AU9: arm the one-shot caret blink only while the caret can actually be
+// seen - popup visible, window focused, not a demo capture (demo stays
+// deterministic with a solid caret). Anything else kills it and leaves the
+// caret solid, so no timer runs while idle/hidden/unfocused.
+void syncCaretTimer(AppState& app) {
+    if (app.popup == nullptr) return;
+    const bool wanted = app.visible && app.focused && !app.demoMode;
+    if (!wanted) {
+        if (app.caretTimerActive) {
+            KillTimer(app.popup, kCaretTimerId);
+            app.caretTimerActive = false;
+        }
+        app.caretVisible = true;
+        return;
+    }
+    if (app.caretTimerActive) return;
+    if (SetTimer(app.popup, kCaretTimerId, kCaretBlinkMs, nullptr) != 0) {
+        app.caretTimerActive = true;
+    }
+}
+
+// AU9: input restarts the blink on its visible phase, so the caret is never
+// dark right after a keystroke or a click that moved it.
+void resetCaretBlink(AppState& app) {
+    if (app.caretTimerActive && app.popup != nullptr) {
+        KillTimer(app.popup, kCaretTimerId);
+        app.caretTimerActive = false;
+    }
+    app.caretVisible = true;
 }
 
 void flushHistory(AppState& app) {
@@ -2329,6 +2372,8 @@ void refreshMoreMenu(AppState& app) {
     ensureMenuVisible();
 }
 
+void onContentChanged(AppState& app);
+
 // AB1: `help` opens the chord-explanation list in the same menu surface.
 void openMoreMenu(AppState& app, bool help = false) {
     app.moreMenuOpen = true;
@@ -2341,12 +2386,16 @@ void openMoreMenu(AppState& app, bool help = false) {
     app.moreScrollOffset = 0;
     app.hoveredRow = -1;
     refreshMoreMenu(app);
+    // AU1: the height sync lives HERE so every caller gets it - the menu card
+    // plus its command bar is taller than the list, and the call-site syncs
+    // (cap click, help cap, demo probe) missed the right-click path entirely,
+    // clipping the bar below the window. onContentChanged draws and resizes.
+    onContentChanged(app);
     // A painted popup has no HMENU to raise the system menu events. Raise
     // the UIA events on the Menu element itself, then the structure change
     // and the first item's selection (uia-search-menu.md §6):
     //
     //   REORDER(CREATE/SHOW) -> MenuOpened -> Selection(item 1)
-    if (app.popup != nullptr) draw(app); // mutate -> draw -> notify
     notifyStructureChanged(app);
     notifyMenuOpened(app);
     notifyMenuItemSelected(app);
@@ -6561,11 +6610,8 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
             clearStatus(app);
             onContentChanged(app);
         } else {
+            // AU1: openMoreMenu syncs the menu height itself now.
             openMoreMenu(app);
-            // Blocker 2 (oracle): openMoreMenu only bare-draws; the
-            // menu height must sync or the card/bar clip below the
-            // fold (keyboard Ctrl+K reaches this via dispatchEditing).
-            onContentChanged(app);
         }
         break;
     case 3: {
@@ -6700,11 +6746,9 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
         // AF8: "?" Help cap opens the help list directly (one level,
         // instead of Ctrl+K then Help last). Hidden while the menu is
         // open, so a stale rect there is a no-op.
-        // Blocker 2 (oracle): sync height after openMoreMenu's bare
-        // draw or the help card + Enter Close bar clip below the fold.
+        // AU1: openMoreMenu syncs the help card height itself now.
         if (!app.moreMenuOpen) {
             openMoreMenu(app, /*help=*/true);
-            onContentChanged(app);
         }
         break;
     default:
@@ -6821,6 +6865,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_KEYDOWN:
         if (app) snapActive(*app);
+        if (app) resetCaretBlink(*app); // AU9: input restarts the blink lit
         // The status sentence clears on the next typed character (the
         // WM_CHAR insertion branch in handleEditingRaw), on a mode switch,
         // when Esc dismisses it (below), or on hide -- not on
@@ -6836,6 +6881,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         break;
     case WM_CHAR:
         if (app) snapActive(*app);
+        if (app) resetCaretBlink(*app); // AU9: typing keeps the caret lit
         // AH8: printable typing is a first intent. Control characters
         // (the WM_CHAR TranslateMessage synthesizes for keys like Esc)
         // are not text and must not drop the recall.
@@ -6856,6 +6902,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             app->composing = true;
             app->imeComposition.clear();
             app->imeCompositionCaret = 0;
+            resetCaretBlink(*app); // AU9: composition keeps the caret lit
             positionImeWindows(*app, hwnd);
         }
         return DefWindowProcW(hwnd, message, wParam, lParam);
@@ -6910,10 +6957,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float xDip = static_cast<float>(pt.x) / scale;
             const float yDip = static_cast<float>(pt.y) / scale;
             bool hand = false;
-            if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter) {
-                // AJ11: the clear-query button is a real click target.
+            if (app->gfx != nullptr && app->gfx->painter) {
+                // AJ11/AU12: the clear affordance is a real click target (the
+                // query's, or the menu filter's while the menu is open).
                 hand = app->gfx->painter->clearButtonAt(xDip, yDip);
-                if (!hand) {
+                if (!hand && !app->moreMenuOpen) {
                     // AG8d + AI11: BOTH pills are switch affordances while the
                     // query does not own focus; the active one is a plain no-op
                     // (no hand) when the query already has it.
@@ -7132,10 +7180,18 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 }
             }
             // AJ11: the clear button runs the ladder's clear step (the query
-            // empties, the popup stays up).
-            if (!app->moreMenuOpen && app->gfx != nullptr && app->gfx->painter &&
+            // empties, the popup stays up). AU12: in the menu it clears the
+            // FILTER instead - the menu stays open, unlike Esc.
+            if (app->gfx != nullptr && app->gfx->painter &&
                 app->gfx->painter->clearButtonAt(xDip, yDip)) {
-                clearQuery(*app);
+                if (app->moreMenuOpen) {
+                    app->moreFilter.clear();
+                    onContentChanged(*app);
+                    notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE,
+                                          kRootChildSearch);
+                } else {
+                    clearQuery(*app);
+                }
                 return 0;
             }
             // AG8d + AI11: the pills are the single mode-switch affordance -
@@ -7247,6 +7303,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     } else {
                         app->text.placeCaret(static_cast<std::size_t>(caretIdx));
                     }
+                    resetCaretBlink(*app); // AU9: a moved caret starts lit
                     SetFocus(hwnd);
                     draw(*app);
                 } else {
@@ -7398,6 +7455,20 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             KillTimer(hwnd, kTimestampTimerId);
             app->timestampTimerActive = false;
             draw(*app);
+        }
+        else if (app && wParam == kCaretTimerId) {
+            // AU9: one blink step; the redraw below re-arms it (one-shot
+            // chain) only while the caret is still visible and focused.
+            // A wake already queued when the blink was reset or stopped is
+            // stale - KillTimer does not retract it - so ignore it instead
+            // of flipping the caret dark right after a keystroke.
+            KillTimer(hwnd, kCaretTimerId);
+            const bool armed = app->caretTimerActive;
+            app->caretTimerActive = false;
+            if (armed) {
+                app->caretVisible = !app->caretVisible;
+                draw(*app);
+            }
         }
         else if (app && wParam == kReloadTimerId) {
             KillTimer(hwnd, kReloadTimerId);
@@ -7674,8 +7745,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         // hook. They never run outside --demo (tools/probe-uia.ps1).
         if (app && app->demoMode) {
             if (message == kProbeMenuOpenMessage) {
+                // AU1: openMoreMenu syncs the menu height itself now.
                 openMoreMenu(*app);
-                onContentChanged(*app);
             } else {
                 closeMoreMenu(*app);
                 onContentChanged(*app);
@@ -7966,6 +8037,9 @@ void show(AppState& app, bool animate) {
     }
     draw(app);
     app.visible = true;
+    // AU9: the draw above ran while still "hidden", so arm the blink now that
+    // the popup counts as visible (nothing runs in demo mode).
+    syncCaretTimer(app);
 
     // Prefetch icons for the visible rows before the show animation completes.
     // The worker runs off the UI thread; the top row gets the letter tile until
@@ -8064,6 +8138,11 @@ void hide(AppState& app) {
         KillTimer(app.popup, kTimestampTimerId); // AG8b: no ticks while hidden
         app.timestampTimerActive = false;
     }
+    if (app.popup != nullptr && app.caretTimerActive) {
+        KillTimer(app.popup, kCaretTimerId); // AU9: no blink while hidden
+        app.caretTimerActive = false;
+    }
+    app.caretVisible = true; // AU9: next show starts on the visible phase
     stopCompactTimer(app);
     app.compactAnimation.reset();
     if (app.gfx != nullptr) gfx::setVisualState(*app.gfx, 1.0f, 0.0f);

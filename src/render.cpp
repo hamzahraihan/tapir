@@ -20,9 +20,10 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 // The result-row title column starts 12 DIP past the icon tile (see
-// drawResultRow); the right inset is shared by the timestamp and the pin
-// marker (popup::resultRowRightInsetDip, scaled with the text factor) so
-// the right edge holds a value, never a type label.
+// drawResultRow); the right inset is the timestamp's rail (and the pin
+// marker's when it is the only trailing guest, AU13), from
+// popup::resultRowRightInsetDip scaled with the text factor, so the right
+// edge holds a value, never a type label.
 
 // One scrollbar weight everywhere (AO14): the result list, the details
 // pane and the More menu draw the same 4 DIP track + thumb, so the drag
@@ -577,7 +578,7 @@ void fillAccentPill(Impl& p, float left, float top, float bottom, float scale,
 }
 
 float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
-             ID2D1Brush* brushOverride = nullptr);
+             ID2D1Brush* brushOverride = nullptr, bool emphasized = false);
 
 // Segoe Fluent Icons code points, with Segoe MDL2 Assets fallbacks chosen where
 // the older font has the same glyph. No image assets and no D2D geometry needed.
@@ -699,17 +700,19 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                                 : textWidthCustom(p, p.modeFormat.Get(), inactive,
                                                   pillMeasure, pillH * scale) +
                                       scaledTextBoxDip(16.0f, p.textScale) * scale;
+    // AU5: the Tab hint draws as plain text (AI11), so it reserves only its
+    // text width - the old +12 DIP keycap padding left a dead tail after it.
     const float keyW = modeKey.empty()
                            ? 0.0f
                            : textWidth(p, tapir::util::TextFormatId::key, modeKey,
-                                       80.0f * scale, capH * scale) +
-                                 scaledTextBoxDip(12.0f, p.textScale) * scale;
-    // AJ11: the clear-query button is a square keycap-sized hit box drawn
+                                       80.0f * scale, capH * scale);
+    // AJ11: the clear-query button is a square keycap-sized control drawn
     // right after the query text, before the pills/Tab chip (AT8); it
     // participates in the AH12 yield chain (tab, clear, inactive, active)
     // so the query field keeps its legible minimum.
     const float clearBoxW = capH * scale;
-    const float clearGapW = 8.0f * scale;
+    // AU5: one gap between neighbouring search-row controls (clear/pills/Tab).
+    const float gapW = 8.0f * scale;
     // AD11: mode pills occupy FIXED slots (Apps left, Clipboard right)
     // in both modes, so a mode switch restyles a slot instead of
     // swapping pill positions. Slot widths measure each label in the
@@ -745,28 +748,49 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     float textW = 0.0f;
     const auto recomputeSearchSlots = [&]() {
         float pills = 0.0f;
+        int pillCount = 0;
         if (modePair) {
             if (showPairActive) {
                 pills += view.activeModeIndex == 0 ? appsSlotW : clipboardSlotW;
+                ++pillCount;
             }
             if (showPairInactive) {
                 pills += view.activeModeIndex == 0 ? clipboardSlotW : appsSlotW;
+                ++pillCount;
             }
         } else {
-            if (showActivePill) pills += activeW;
-            if (showInactivePill) pills += inactiveW;
+            if (showActivePill) {
+                pills += activeW;
+                ++pillCount;
+            }
+            if (showInactivePill) {
+                pills += inactiveW;
+                ++pillCount;
+            }
         }
+        // AU5: the same gap separates every pair of neighbouring controls -
+        // the two pills used to touch while only the Tab hint had air.
+        if (pillCount > 1) pills += gapW * static_cast<float>(pillCount - 1);
         slotW = pills + (showTabChip ? keyW : 0.0f) +
-                (showTabChip && pills > 0.0f ? 8.0f * scale : 0.0f) +
-                (showClear ? clearBoxW + clearGapW : 0.0f);
-        textW = width - textX - slotW - 12.0f * scale;
+                (showTabChip && pills > 0.0f ? gapW : 0.0f) +
+                (showClear ? clearBoxW + gapW : 0.0f);
+        // AU10: use the same 16 DIP right margin the final slot clamp below
+        // keeps, so the 48 DIP yield test measures the box the layout really
+        // gives the text (the old 12 DIP pad made the floor a 44 DIP box).
+        textW = width - textX - slotW - 16.0f * scale;
     };
     recomputeSearchSlots();
+    const auto textPaintDip = [&]() {
+        // AU2: the clear button paints beside the query (not in the slot
+        // group), so its box comes out of the text's paint width too - the
+        // query never runs under it. Its slot width above is unchanged.
+        return textW - (showClear ? clearBoxW + gapW : 0.0f);
+    };
     const auto starved = [&]() {
         // AP9: the 48 DIP floor is text, so it scales with the text factor
         // like every other search-row measure - at 2.0x the query keeps
         // room for ~4 characters before the inactive pill yields.
-        return textW < kMinSearchTextDip * p.textScale * scale;
+        return textPaintDip() < kMinSearchTextDip * p.textScale * scale;
     };
     if (starved()) { showTabChip = false; recomputeSearchSlots(); }
     if (starved()) { showClear = false; recomputeSearchSlots(); }
@@ -789,6 +813,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // existed, so the group always ended at 12 DIP.
     const float slotX = width - 16.0f * scale - slotW;
     if (slotX > textX) textW = std::min(textW, slotX - textX);
+    // AU2: the clear button paints beside the query, so the text draws into
+    // this reduced box (see textPaintDip) while its slot width stays
+    // reserved above.
+    const float textPaintW = std::max(0.0f, textPaintDip());
     // Y7.8: clear last draw's pill rects BEFORE the early return below,
     // so a too-narrow frame cannot leave stale pills clickable.
     p.modePillCount = 0;
@@ -850,16 +878,16 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // suffix to the full box, then trimmed it again under the ellipsis).
     const float ellipsisW =
         (textN > 0 && textFormat != nullptr)
-            ? measurePrefix(p, tapir::util::TextFormatId::text, L"\u2026", textW,
+            ? measurePrefix(p, tapir::util::TextFormatId::text, L"\u2026", textPaintW,
                             height, 1)
             : 0.0f;
-    const float ellipsisReserve = ellipsisW < textW ? ellipsisW : 0.0f;
+    const float ellipsisReserve = ellipsisW < textPaintW ? ellipsisW : 0.0f;
     // AQ1: the overflow test is the untrimmed full width. The old cached
     // gate measured a TRIMMED layout, which reports less than the box
     // exactly when the text overflows, so the window never engaged.
-    if (textN > 0 && textFormat != nullptr && searchWidthOf(shownText) > textW) {
+    if (textN > 0 && textFormat != nullptr && searchWidthOf(shownText) > textPaintW) {
         firstVisible = popup::caretWindowStart(
-            shownText, caretAt, textW - ellipsisReserve,
+            shownText, caretAt, textPaintW - ellipsisReserve,
             [&](std::size_t from, std::size_t count) {
                 return searchWidthOf(shownText.substr(from, count));
             });
@@ -875,7 +903,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     const auto relX = [&](std::size_t idx) {
         idx = popup::snapToCodePointBoundary(shownText, idx);
         if (idx <= firstVisible) return baseX;
-        const float drawnW = std::max(0.0f, textW - leadW);
+        const float drawnW = std::max(0.0f, textPaintW - leadW);
         // AS5: take the x from the DRAWN layout's own hit test instead of
         // summing logical prefix widths - a bidi run reverses visual order,
         // so prefix arithmetic puts the caret (and the selection wash) on
@@ -905,7 +933,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         // Fallback (no layout): the old logical-prefix measure.
         if (firstVisible == 0) {
             return textX + measurePrefix(p, tapir::util::TextFormatId::text, shownText,
-                                         textW, height, idx);
+                                         textPaintW, height, idx);
         }
         return baseX + std::min(
                            searchWidthOf(shownText.substr(firstVisible,
@@ -924,7 +952,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             shownText.empty()
                 ? layoutFor(p, tapir::util::TextFormatId::placeholder,
                             view.placeholder, textW, height, true)
-                : layoutFor(p, tapir::util::TextFormatId::text, visibleText, textW,
+                : layoutFor(p, tapir::util::TextFormatId::text, visibleText, textPaintW,
                             height, true);
         DWRITE_LINE_METRICS lineMetrics{};
         UINT32 lineCount = 0;
@@ -944,7 +972,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         p.caretText.assign(view.text);
         p.caretFirstVisible = firstVisible;
         p.caretTextXDip = textX / scale;
-        p.caretTextWDip = textW / scale;
+        p.caretTextWDip = textPaintW / scale;
         p.caretLeadDip = leadW / scale;
         p.caretSearchHeightDip = height / scale;
         p.caretGeomValid = true;
@@ -1000,9 +1028,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         drawSegment(p, tapir::util::TextFormatId::placeholder, p.muted.Get(),
                     placeholderShown, textX, 0.0f, textW, height);
     } else {
-        // AP13: the leading ellipsis marking a scrolled-off prefix.
+        // AP13: the leading ellipsis marking a scrolled-off prefix. AU14: it
+        // abbreviates the query, so it draws in the query's own foreground
+        // token, not the muted one.
         if (leadW > 0.0f) {
-            drawSegment(p, tapir::util::TextFormatId::text, p.muted.Get(), L"\u2026",
+            drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), L"\u2026",
                          textX, 0.0f, leadW + scale, height);
         }
         const std::size_t n = textN;
@@ -1020,7 +1050,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             const float x1 = std::min(xa, xb);
             const float x2 = std::max(xa, xb);
             drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(),
-                        visibleText, baseX, 0.0f, textW - leadW, height);
+                        visibleText, baseX, 0.0f, textPaintW - leadW, height);
             p.target->FillRectangle(D2D1::RectF(x1, lineTop, x2, lineBottom),
                                      p.selection.Get());
             // AT5: repaint the WHOLE visible line clipped to the wash, not
@@ -1032,7 +1062,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             drawSegment(p, tapir::util::TextFormatId::text,
                         p.selectionForeground.Get(), visibleText, baseX, 0.0f,
-                        textW - leadW, height);
+                        textPaintW - leadW, height);
             p.target->PopAxisAlignedClip();
         } else {
             // AA7.11: paint the selection wash UNDER the glyphs (the
@@ -1052,7 +1082,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                                          p.textSelection.Get());
             }
             drawSegment(p, tapir::util::TextFormatId::text, p.foreground.Get(), visibleText,
-                         baseX, 0.0f, textW - leadW, height);
+                         baseX, 0.0f, textPaintW - leadW, height);
         }
         if (composing && compositionEnd > compositionStart) {
             // AI9: underline the composition run (the drawn text shows it
@@ -1070,18 +1100,74 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         }
     }
 
+    float ghostDrawnW = 0.0f;
     if (!composing && !view.text.empty() && !view.ghost.empty() &&
         view.selection.first == view.selection.second && view.caret == view.text.size()) {
         const float caretX = relX(view.caret);
-        drawSegment(p, tapir::util::TextFormatId::text, p.ghostText.Get(), view.ghost, caretX, 0.0f,
-                     std::max(0.0f, textX + textW - caretX), height);
+        // AU2: while the clear button is shown it owns the space after the
+        // ghost, so the ghost is capped to end one gap before its rightmost
+        // possible spot - the two never overlap.
+        float ghostMaxW = std::max(0.0f, textX + textPaintW - caretX - scale);
+        if (showClear) {
+            ghostMaxW = std::min(
+                ghostMaxW, std::max(0.0f, slotX - gapW - clearBoxW - gapW -
+                                             caretX - scale));
+        }
+        // AU8: start the ghost one caret width right of the caret itself, so
+        // the caret no longer paints over the completion's first glyph.
+        ghostDrawnW = drawSegment(p, tapir::util::TextFormatId::text,
+                                  p.ghostText.Get(), view.ghost, caretX + scale,
+                                  0.0f, ghostMaxW, height);
     }
 
-    if (view.focused) {
+    // AU9: the caret hides on the blink's off phase (a one-shot timer in the
+    // window flips caretVisible only while visible, focused and not demo).
+    if (view.focused && view.caretVisible) {
         const float caretX = relX(caretAt);
         p.target->FillRectangle(D2D1::RectF(caretX, lineTop,
                                              caretX + scale, lineBottom),
                                  p.accent.Get());
+    }
+
+    // AU2: the clear-query button hugs the painted query instead of sitting at
+    // the row's far right (where an x read as window-close chrome, ~380 DIP
+    // from the text it clears). Its width stays reserved in slotW and in the
+    // AH12 yield chain above; the drawn box IS the hit rect (clearButtonAt
+    // reads exactly these stored fields, no expansion).
+    if (showClear) {
+        // The visible layout's measured right edge (plus any ghost completion
+        // past it), clamped to the paint box.
+        const float textRight =
+            baseX + std::min(searchWidthOf(visibleText),
+                             std::max(0.0f, textPaintW - leadW)) +
+            ghostDrawnW;
+        const float clearX =
+            popup::clearButtonLeftDip(textRight, slotX, clearBoxW, gapW);
+        const float boxTop = (height - clearBoxW) * 0.5f;
+        const D2D1_RECT_F box =
+            D2D1::RectF(clearX, boxTop, clearX + clearBoxW, boxTop + clearBoxW);
+        const bool clearHovered = pointerIn(p, box);
+        // AR2/AU2: a visible container at rest - the same surface chip a
+        // keycap wears - so the x reads as a button, not decoration; the
+        // hover swaps the fill and firms the outline on the same rect.
+        fillRounded(p, box, clearBoxW * 0.25f,
+                    clearHovered ? p.hover.Get() : p.surface.Get());
+        p.target->DrawRoundedRectangle(
+            D2D1::RoundedRect(box, clearBoxW * 0.25f, clearBoxW * 0.25f),
+            clearHovered ? p.hoverOutline.Get() : p.border.Get(), scale);
+        // AJ11/AO17: clear affordance on the icon font (the same glyph
+        // family as every other affordance), centered in its square box.
+        constexpr wchar_t kClearGlyph = 0xE894; // Segoe Fluent Icons "Clear"
+        const std::wstring_view clearGlyph(&kClearGlyph, 1);
+        const float markW = textWidth(p, tapir::util::TextFormatId::glyph, clearGlyph,
+                                      clearBoxW, clearBoxW);
+        drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(), clearGlyph,
+                    clearX + (clearBoxW - markW) * 0.5f, boxTop, clearBoxW, clearBoxW);
+        p.clearShown = true;
+        p.clearLeftDip = clearX / scale;
+        p.clearTopDip = boxTop / scale;
+        p.clearWidthDip = clearBoxW / scale;
+        p.clearHeightDip = clearBoxW / scale;
     }
 
     // AO18: the slot group starts at the 16 DIP right margin (slotX,
@@ -1093,62 +1179,21 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // the Apps/Clipboard pill pair is clickable; the menu's Actions pill
     // (inactive empty) stores nothing.
     p.modePillCount = 0;
-    p.modePillTopDip = pillTop / scale;
-    p.modePillHeightDip = pillH;
+    // AU11: the tested band is a 32 DIP minimum target around the drawn pill
+    // (the search row is tall enough), so a click just above or below the
+    // pill still switches mode. The pill itself paints unchanged.
+    const popup::HitRect pillBand =
+        popup::expandedHitRect(0.0f, pillTop / scale, 32.0f, pillH, 32.0f);
+    p.modePillTopDip = pillBand.top;
+    p.modePillHeightDip = pillBand.height;
     // AL5: whether any pill actually painted — the Tab chip's 8 DIP gap
     // is reserved in slotW only beside pills (recomputeSearchSlots), so
     // the painter must advance by it only in that case.
     bool drewPill = false;
-    // AT8: the clear-query button draws immediately right of the query text,
-    // BEFORE the pill group - an x at the row's far right read as a
-    // window-close, ~200 DIP from the text it clears. Its AH12 yield rank
-    // (tab, clear, inactive, active) is unchanged, and the Tab chip stays
-    // the rightmost hint (the ui-spec diagram's order).
-    if (showClear) {
-        // AJ11: explicit clear affordance. A square outline with the
-        // multiplication-sign glyph reads as a button (unlike the passive
-        // Tab text), and clicking it runs the Esc ladder's clear step
-        // without hiding the popup.
-        x += clearGapW;
-        const float boxTop = (height - clearBoxW) * 0.5f;
-        const D2D1_RECT_F box =
-            D2D1::RectF(x, boxTop, x + clearBoxW, boxTop + clearBoxW);
-        // AS7: the cue follows the TESTED target - clearButtonAt accepts the
-        // 32 DIP expanded square around the drawn box (AP11), so hovering
-        // just outside the keycap-sized box must light it too instead of
-        // showing a hand over an unhighlighted control.
-        const popup::HitRect clearHit = popup::expandedHitRect(
-            x / scale, boxTop / scale, clearBoxW / scale, clearBoxW / scale,
-            32.0f);
-        const bool clearHovered = pointerIn(
-            p, D2D1::RectF(clearHit.left * scale, clearHit.top * scale,
-                          (clearHit.left + clearHit.width) * scale,
-                          (clearHit.top + clearHit.height) * scale));
-        if (clearHovered && !p.highContrast) {
-            fillRounded(p, box, clearBoxW * 0.25f, p.hover.Get());
-        }
-        // AR2: the box is chrome, not a second control tier - stroke the same
-        // border token the mode pills use (the glyph stays muted), so it no
-        // longer out-outlines everything else in the row. AR8: it firms up to
-        // the hover outline while the pointer is on it.
-        p.target->DrawRoundedRectangle(
-            D2D1::RoundedRect(box, clearBoxW * 0.25f, clearBoxW * 0.25f),
-            clearHovered ? p.hoverOutline.Get() : p.border.Get(), scale);
-        // AJ11/AO17: clear affordance on the icon font (the same glyph
-        // family as every other affordance), centered in its square box.
-        constexpr wchar_t kClearGlyph = 0xE894; // Segoe Fluent Icons "Clear"
-        const std::wstring_view clearGlyph(&kClearGlyph, 1);
-        const float markW = textWidth(p, tapir::util::TextFormatId::glyph, clearGlyph,
-                                      clearBoxW, clearBoxW);
-        drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(), clearGlyph,
-                    x + (clearBoxW - markW) * 0.5f, boxTop, clearBoxW, clearBoxW);
-        p.clearShown = true;
-        p.clearLeftDip = x / scale;
-        p.clearTopDip = boxTop / scale;
-        p.clearWidthDip = clearBoxW / scale;
-        p.clearHeightDip = clearBoxW / scale;
-        x += clearBoxW;
-    }
+    // AU2: the clear button itself draws beside the query (above); its slot
+    // width stays reserved here so the pill group's anchor and the AH12
+    // yield rank (tab, clear, inactive, active) do not move.
+    if (showClear) x += clearBoxW + gapW;
     if (modePair) {
         // AD11: fixed slots — Apps always left, Clipboard always right;
         // the active slot restyles in place on a mode switch. Hit rects
@@ -1169,18 +1214,28 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             const bool isActive =
                 static_cast<std::size_t>(slot) == view.activeModeIndex;
             if (isActive ? !showPairActive : !showPairInactive) continue;
+            // AU5: the one gap constant separates the pair (mirrored in
+            // recomputeSearchSlots' pill sum).
+            if (drewPill) x += gapW;
             const float wdt = slotWidths[slot];
+            // AU11: store/light the expanded target, draw the pill as before.
+            const popup::HitRect hit = popup::expandedHitRect(
+                x / scale, pillTop / scale, wdt / scale, pillH, 32.0f);
             if (p.modePillCount < p.modePills.size()) {
-                p.modePills[p.modePillCount++] = {x / scale, wdt / scale, slot};
+                p.modePills[p.modePillCount++] = {hit.left, hit.width, slot};
             }
             const D2D1_RECT_F pill =
                 D2D1::RectF(x, pillTop, x + wdt, pillTop + pillH * scale);
+            const D2D1_RECT_F pillHit =
+                D2D1::RectF(hit.left * scale, hit.top * scale,
+                            (hit.left + hit.width) * scale,
+                            (hit.top + hit.height) * scale);
             // AR8: both pills are click targets - a hovered one gets the
             // same calm wash the result rows use, so the pointer state is
             // visible, not only the hand cursor. High contrast keeps its
             // system-color grounds untouched and cues with the outline only
             // (the hover brush is opaque surface there).
-            const bool hovered = pointerIn(p, pill);
+            const bool hovered = pointerIn(p, pillHit);
             const bool hoverWash = hovered && !p.highContrast;
             if (isActive) {
                 ID2D1Brush* pillTextBrush =
@@ -1234,6 +1289,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             x += activeW;
         }
         if (showInactivePill) {
+            if (drewPill) x += gapW; // AU5: one gap between neighbouring pills
             const D2D1_RECT_F pill = D2D1::RectF(x, pillTop, x + inactiveW,
                                                  pillTop + pillH * scale);
             const bool hovered = pointerIn(p, pill);
@@ -1258,12 +1314,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     if (showTabChip) {
         // AL5: advance past the Tab chip's own width as well as its gap,
         // or the clear box (and its hit rect) paints over the Tab hint.
-        // The 8 DIP gap mirrors slotW's pills-only reservation.
-        if (drewPill) x += 8.0f * scale;
+        // The gap mirrors slotW's pills-only reservation (AU5: same constant).
+        if (drewPill) x += gapW;
         // AI11: the Tab chip is a passive KEYBOARD hint, not a clickable cap
         // (AG8d) - draw it as plain muted text instead of a keycap box that
-        // looks like every clickable cap beside it. The width reservation is
-        // unchanged, so the AH12 yield order is untouched.
+        // looks like every clickable cap beside it. AU5: it reserves only its
+        // text width (no keycap padding), so the hint leaves no dead tail.
+        // The AH12 yield order is untouched.
         drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(), modeKey, x,
                     (height - capH * scale) * 0.5f, keyW, capH * scale);
         x += keyW;
@@ -1480,6 +1537,12 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
     } else {
         drawKindGlyph(p, row.kind, tile, scale);
     }
+    // AU15: one surface step with no edge let dark shell icons (Command
+    // Prompt) vanish into dark presets - the tile read as an empty square.
+    // The border token outlines it on every theme; drawn last so the icon
+    // never covers the edge.
+    p.target->DrawRoundedRectangle(
+        D2D1::RoundedRect(tile, 6.0f * scale, 6.0f * scale), p.border.Get(), scale);
 
     // AE3: the tile→title gap scales with the text tier like the tile.
     const float titleLeftDip =
@@ -1521,30 +1584,11 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
 
     // The marker is a shape, not a label: it sits on the title line so the
     // title stops short of it and nothing lands in the right label slot.
-    // Priority when pinned AND stamped on one baseline: the pin marker
-    // keeps the right-inset spot, the timestamp shifts left of it (right
-    // edge at marker.left - gap) and the title reserves stamp+gap on top
-    // of the marker reserve — neither glyph nor title collides.
     float titleW = textW;
     // AO3: the trailing column's inset scales with the text factor, the same
-    // helper the title reserve and pinMarkerLayout use, so the timestamp and
-    // the pin marker above it stop on one right edge at every factor.
-    float stampRightDip = width / scale - popup::resultRowRightInsetDip(p.textScale);
-    if (row.pinned) {
-        const popup::PinMarker marker =
-            popup::pinMarkerLayout(width / scale, titleLeftDip, factor);
-        if (marker.width > 0.0f) {
-            ID2D1Brush* pinBrush =
-                highContrast
-                    ? (row.selected ? p.selectionForeground.Get() : p.foreground.Get())
-                    : p.accent.Get();
-            drawPinGlyph(p, marker.left * scale, titleY,
-                         marker.width * scale,
-                         popup::pinGlyphHeightDip(factor) * scale, scale, pinBrush);
-            titleW = std::max(1.0f, (marker.titleRight - titleLeftDip) * scale);
-            if (stampOnTitle) stampRightDip = marker.left - 8.0f;
-        }
-    }
+    // helper the title reserve and pinMarkerLayout use. The timestamp always
+    // stops on this one rail; the pin moves around IT (AU13).
+    const float stampRightDip = width / scale - popup::resultRowRightInsetDip(p.textScale);
     // AR9: the stamp is a guest on the title/subtitle line - cap it so the
     // text column keeps the same 32 DIP * factor minimal run the pin marker
     // guarantees, and never start it left of the text column (it used to
@@ -1553,10 +1597,37 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         hasStamp ? popup::timestampColumnLayout(titleLeftDip, stampRightDip,
                                                 stampWDip, factor)
                  : popup::TimestampColumn{};
+    if (row.pinned) {
+        const popup::PinMarker marker =
+            popup::pinMarkerLayout(width / scale, titleLeftDip, factor);
+        if (marker.width > 0.0f) {
+            // AU13: when the timestamp shares the title line the pin sits
+            // just left of it instead of pushing the stamp 16 DIP off the
+            // shared right rail - a mixed list used to end its timestamps on
+            // two rails. Without a title-line stamp the marker keeps the
+            // right-inset slot.
+            const float pinLeftDip =
+                stampOnTitle && stamp.widthDip > 0.0f
+                    ? stamp.xDip - 8.0f - marker.width
+                    : marker.left;
+            ID2D1Brush* pinBrush =
+                highContrast
+                    ? (row.selected ? p.selectionForeground.Get() : p.foreground.Get())
+                    : p.accent.Get();
+            drawPinGlyph(p, pinLeftDip * scale, titleY,
+                         marker.width * scale,
+                         popup::pinGlyphHeightDip(factor) * scale, scale, pinBrush);
+            titleW = std::max(1.0f, (pinLeftDip - 8.0f - titleLeftDip) * scale);
+        }
+    }
     if (stampOnTitle) {
-        titleW = popup::titleWidthReservingTimestampDip(titleW / scale,
-                                                          stamp.widthDip, true) *
-                 scale;
+        // The title stops at whichever trailing guest comes first: the pin
+        // beside the stamp (AU13) or the stamp itself.
+        titleW = std::min(
+            titleW,
+            popup::titleWidthReservingTimestampDip(textW / scale, stamp.widthDip,
+                                                   true) *
+                scale);
     }
     drawHighlightedTitle(p, row, textX, titleY, titleW, titleBoxH * scale,
                          highContrast);
@@ -1593,7 +1664,7 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
 }
 
 float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
-             ID2D1Brush* brushOverride) {
+             ID2D1Brush* brushOverride, bool emphasized) {
     const float capHeight = popup::keycapHeightDip(p.textScale) * scale;
     // AC5: measure box scales with the text factor (160 DIP base).
     const float labelW = textWidth(p, tapir::util::TextFormatId::key, label,
@@ -1603,14 +1674,23 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
     // mirrors these exact terms — see estimatedCapBlockDip).
     const float capW = labelW + scaledTextBoxDip(12.0f, p.textScale) * scale;
     const D2D1_RECT_F capRect = D2D1::RectF(x, y, x + capW, y + capHeight);
-    fillRounded(p, capRect, 4.0f * scale, p.surface.Get());
+    // AU7: in HC the accent is corrected for text CONTRAST, so an accented
+    // primary cap read as the same light chip as every other cap. Emphasize
+    // structurally instead - the system highlight ground with highlight text,
+    // like the active mode pill - so "Enter is primary" survives the
+    // accessibility palette.
+    const bool hcEmphasis = emphasized && p.highContrast;
+    fillRounded(p, capRect, 4.0f * scale,
+                hcEmphasis ? p.selection.Get() : p.surface.Get());
     // AR8: every cap is clickable but looked identical under the pointer -
-    // give a hovered keycap the row-hover wash and its soft outline (the
-    // cue follows the keycap; the label beside it is plain text).
+    // give a hovered keycap the row-hover wash and its soft outline.
     // AS7: the hover cue follows the STORED hit rect (the whole cap block,
     // keycap + label, as clipped), not the keycap-only box: the hand and the
     // click already cover the block, so hovering its label half must light
     // the same extent. storeCap runs immediately before every keyCap call.
+    // AU3: the wash and outline paint over that same stored rect (clamped to
+    // the cap's line), not the keycap-only box - the label half of the
+    // target used to light nothing.
     D2D1_RECT_F cueRect = capRect;
     if (p.capCount > 0) {
         const Impl::CapHit& hit = p.caps[p.capCount - 1];
@@ -1619,15 +1699,17 @@ float keyCap(Impl& p, std::wstring_view label, float x, float y, float scale,
                              (hit.top + hit.height) * scale);
     }
     if (pointerIn(p, cueRect)) {
-        fillRounded(p, capRect, 4.0f * scale, p.hover.Get());
+        if (!hcEmphasis) fillRounded(p, cueRect, 4.0f * scale, p.hover.Get());
         p.target->DrawRoundedRectangle(
-            D2D1::RoundedRect(capRect, 4.0f * scale, 4.0f * scale),
+            D2D1::RoundedRect(cueRect, 4.0f * scale, 4.0f * scale),
             p.hoverOutline.Get(), scale);
     }
     drawSegment(p, tapir::util::TextFormatId::key,
-                brushOverride != nullptr ? brushOverride : p.key.Get(), label,
-                 x + scaledTextBoxDip(6.0f, p.textScale) * scale, y, labelW + scale,
-                 capHeight);
+                hcEmphasis ? p.selectionForeground.Get()
+                           : (brushOverride != nullptr ? brushOverride
+                                                       : p.key.Get()),
+                label, x + scaledTextBoxDip(6.0f, p.textScale) * scale, y,
+                labelW + scale, capHeight);
     return capW;
 }
 
@@ -2058,7 +2140,7 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
         emphasized ? p.accent.Get()
                    : (dimmed ? p.ghostText.Get()
                              : (subdued ? p.muted.Get() : nullptr));
-    const float capW = keyCap(p, key, x, capY, scale, keyBrush);
+    const float capW = keyCap(p, key, x, capY, scale, keyBrush, emphasized);
     const std::wstring_view text = trimLeading(label);
     if (text.empty()) return;
     const float labelW = textWidth(p, tapir::util::TextFormatId::label, text,
@@ -2413,18 +2495,41 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
             const float avail2 = line2Right - left2;
             if (avail2 > 0.0f) {
                 const float drawnBw = std::min(bw, avail2);
-                p.target->PushAxisAlignedClip(
-                    D2D1::RectF(left2, capY2, left2 + drawnBw,
-                                capY2 + capH * scale),
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                storeCap(left2, drawnBw, leftCaps[i].kind, 2);
-                drawActionBlock(p, leftCaps[i].key, leftCaps[i].label, left2, capY2,
-                                singleH, scale,
-                                bar.deleteDimmed && leftCaps[i].kind == 3,
-                                hasStatus && (leftCaps[i].kind == 4 ||
-                                              leftCaps[i].kind == 7 ||
-                                              leftCaps[i].kind == 9));
-                p.target->PopAxisAlignedClip();
+                // AU6: a cap that does not fit is never amputated mid-keycap
+                // (the typography rule asks every trimmed surface for `…`):
+                // it draws its keycap plus a fitted label, the keycap alone,
+                // or nothing at all - and when nothing draws, drawnCapLine
+                // stays 0 so the spoken hints drop it too.
+                const float keycapW = keycapWidthOf(leftCaps[i].key);
+                if (drawnBw >= keycapW) {
+                    std::wstring fitted;
+                    std::wstring_view label = leftCaps[i].label;
+                    if (drawnBw < bw) {
+                        const float labelAvail =
+                            drawnBw - keycapW -
+                            scaledTextBoxDip(6.0f, p.textScale) * scale;
+                        IDWriteTextFormat* labelFormat =
+                            formatFor(p, tapir::util::TextFormatId::label);
+                        if (labelAvail > 0.0f && labelFormat != nullptr) {
+                            fitted = fitToWidth(p, labelFormat,
+                                                trimLeading(leftCaps[i].label),
+                                                labelAvail, capH * scale, true);
+                        }
+                        label = fitted;
+                    }
+                    p.target->PushAxisAlignedClip(
+                        D2D1::RectF(left2, capY2, left2 + drawnBw,
+                                    capY2 + capH * scale),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    storeCap(left2, drawnBw, leftCaps[i].kind, 2);
+                    drawActionBlock(p, leftCaps[i].key, label, left2, capY2,
+                                    singleH, scale,
+                                    bar.deleteDimmed && leftCaps[i].kind == 3,
+                                    hasStatus && (leftCaps[i].kind == 4 ||
+                                                  leftCaps[i].kind == 7 ||
+                                                  leftCaps[i].kind == 9));
+                    p.target->PopAxisAlignedClip();
+                }
             }
             left2 += bw + 12.0f * scale;
         }
@@ -2490,9 +2595,10 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 storeCap(visibleLeft, clampedW, rightCaps[n].kind);
                 // AT3: the ellipsized branch is the primary by construction
                 // (ellipsizePrimary), so its surviving keycap keeps the
-                // accent emphasis.
+                // accent emphasis (AU7: structural highlight in HC).
                 const float drawnCapW =
-                    keyCap(p, rightCaps[n].key, xLine1, capY, scale, p.accent.Get());
+                    keyCap(p, rightCaps[n].key, xLine1, capY, scale,
+                           p.accent.Get(), true);
                 if (!fitted.empty()) {
                     drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
                                  fitted,
@@ -2559,8 +2665,16 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                         p, statusFormat, tail, 10000.0f * scale, singleH);
                     const float headBudget = available - tailW;
                     if (headBudget >= ellipsisW) {
+                        // AU4: below the measured floor width the fitted head
+                        // would cut inside "✕ first-word" and leave an
+                        // anonymous remedy tail exactly when the sentence is
+                        // hardest to read. Fit the floor prefix instead -
+                        // the ✕ and the verb survive beside the kept tail.
+                        const bool floorFits = available >= statusFloorW;
                         const std::wstring_view head =
-                            status.substr(0, status.size() - tail.size());
+                            floorFits
+                                ? status.substr(0, status.size() - tail.size())
+                                : popup::statusFloorPrefix(status);
                         shown = fitToWidth(p, statusFormat, head,
                                            headBudget, singleH, true);
                         shown.append(tail);
@@ -2739,14 +2853,12 @@ int Painter::modePillAt(float xDip, float yDip) const {
 
 bool Painter::clearButtonAt(float xDip, float yDip) const {
     if (!impl_ || !impl_->clearShown) return false;
-    // AP11: the drawn box stays keycap-sized, but the tested target is at
-    // least a 32 DIP square around it (the search row is tall enough that
-    // the square never leaves its band).
-    const popup::HitRect hit = popup::expandedHitRect(
-        impl_->clearLeftDip, impl_->clearTopDip, impl_->clearWidthDip,
-        impl_->clearHeightDip, 32.0f);
-    return xDip >= hit.left && xDip <= hit.left + hit.width &&
-           yDip >= hit.top && yDip <= hit.top + hit.height;
+    // AU2: the stored rect is the drawn box (the hover cue lights the same
+    // one) - no hidden expansion, so what the pointer sees is what clicks.
+    return xDip >= impl_->clearLeftDip &&
+           xDip <= impl_->clearLeftDip + impl_->clearWidthDip &&
+           yDip >= impl_->clearTopDip &&
+           yDip <= impl_->clearTopDip + impl_->clearHeightDip;
 }
 
 int Painter::capAt(float xDip, float yDip) const {

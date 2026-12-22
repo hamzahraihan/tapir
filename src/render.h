@@ -49,6 +49,10 @@ struct SearchRowView {
     std::size_t caret = 0;
     std::pair<std::size_t, std::size_t> selection{0, 0};
     bool focused = false;
+    // AU9: on phase of the caret blink (the window drives it with a one-shot
+    // timer only while visible, focused and not in demo mode; true = solid
+    // whenever the blink is not running).
+    bool caretVisible = true;
     // AF11(v): a filter is active (non-empty query/filter text) — the
     // search-row glyph tints to the accent so the state is visible in
     // the search row itself, not only in the command-bar funnel.
@@ -270,11 +274,12 @@ public:
 
     void draw(const PaletteView& view);
     // Mode (0=Apps, 1=Clipboard) whose search-row pill contains the DIP
-    // point, or -1. Rects are those of the most recent draw.
+    // point, or -1. Rects are the most recent draw's, expanded to a 32 DIP
+    // minimum target (AU11) while the pill paints unchanged.
     int modePillAt(float xDip, float yDip) const;
     // AJ11: whether the point is on the clear-query button of the most
-    // recent search-row draw (false when it was not drawn). AP11: the
-    // tested area is at least a 32 DIP square around the drawn box.
+    // recent search-row draw (false when it was not drawn). AU2: the tested
+    // rect is exactly the drawn box - what the pointer lights is what clicks.
     bool clearButtonAt(float xDip, float yDip) const;
     // AE4: caret index (code units, surrogate-snapped) for a click in
     // the search/query text area of the most recent draw, or -1 when

@@ -1382,6 +1382,20 @@ TEST_CASE("AP11 a small drawn box tests a target at least 32 DIP square") {
     CHECK(big.height == doctest::Approx(40.0f));
 }
 
+TEST_CASE("AU2 the clear button hugs the text but never crosses the reserved slots") {
+    using tapir::popup::clearButtonLeftDip;
+    constexpr float gap = 8.0f;
+    constexpr float clearW = 22.0f;
+    // Short query: one gap after the painted text.
+    CHECK(clearButtonLeftDip(110.0f, 466.0f, clearW, gap) == doctest::Approx(118.0f));
+    // Long query reaching the slots: pinned just left of the reserved group.
+    CHECK(clearButtonLeftDip(460.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
+    // Exactly at the boundary: the clamp wins (never right of the slots).
+    CHECK(clearButtonLeftDip(440.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
+    // Degenerate (text right of the group): still never inside the slots.
+    CHECK(clearButtonLeftDip(600.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
+}
+
 TEST_CASE("result row hit-testing accounts for inline section headers") {
     constexpr float search = 62.0f;
     constexpr float header = 28.0f;

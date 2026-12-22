@@ -123,6 +123,11 @@ struct AppState {
     // AG8b: the minute-aligned timestamp redraw timer is armed (only while
     // visible and only when a drawn relative stamp is minute-granular).
     bool timestampTimerActive = false;
+    // AU9: the caret blink is a one-shot timer chain armed only while the
+    // popup is visible and focused (never in demo captures, which keep a
+    // solid caret). caretVisible is the on phase the painter draws.
+    bool caretTimerActive = false;
+    bool caretVisible = true;
     // AH6: the one-time "only text is saved" notice already fired this run.
     bool nonTextNoticeShown = false;
     std::array<fuzzy::Result, kMaxResults> results{};
