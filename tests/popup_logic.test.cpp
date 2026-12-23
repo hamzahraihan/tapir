@@ -1181,6 +1181,20 @@ TEST_CASE("more-menu hit-testing tracks scaled top gap and row padding") {
     CHECK_EQ(moreMenuRowAtPoint(30.0f, search + 28.0f + row, width, 4, search, row, 0.0f, 16.0f, 12.0f), 1);
 }
 
+TEST_CASE("more-menu hit-testing follows the scaled side margin") {
+    // AY5: at textScale 2 the card margin is 32 DIP (commandBarMarginDip),
+    // so the row band starts at 36 DIP: a point that hits at the 16 DIP
+    // margin falls outside the card, and one at 40 still lands on row 0.
+    constexpr float search = 124.0f;
+    constexpr float row = 72.0f;
+    constexpr float width = 680.0f;
+    constexpr float margin2x = 32.0f;
+    CHECK_EQ(moreMenuRowAtPoint(20.0f, search + 14.0f, width, 4, search, row,
+                                0.0f, 8.0f, 6.0f, 0, 3, {}, 0.0f, margin2x), -1);
+    CHECK_EQ(moreMenuRowAtPoint(40.0f, search + 14.0f, width, 4, search, row,
+                                0.0f, 8.0f, 6.0f, 0, 3, {}, 0.0f, margin2x), 0);
+}
+
 TEST_CASE("wheel scrolling moves the offset independently of the selection") {
     // 20 rows, 8 visible: the offset range-clamps but never snaps back to
     // keep the selection (parked at 0) in view.
@@ -2309,6 +2323,33 @@ TEST_CASE("AB8 widths and insets scale with the text factor at factor 1 unchange
     CHECK_FALSE(tapir::popup::detailsFooterStacksColumns(180.0f));
     CHECK(tapir::popup::detailsFooterStacksColumns(179.0f));
     CHECK(tapir::popup::detailsFooterStacksColumns(120.0f));
+}
+
+TEST_CASE("AY7 hairline rules snap to whole device pixels") {
+    using tapir::popup::snapHairline;
+    // 96 DPI (scale 1.0): the edge rounds to a whole DIP, one DIP thick.
+    const auto at96 = snapHairline(10.4f, 1.0f);
+    CHECK_EQ(at96.start, doctest::Approx(10.0f));
+    CHECK_EQ(at96.thickness, doctest::Approx(1.0f));
+    // 144 DPI (150%): a whole pixel is 2/3 DIP, so a rule covering whole
+    // pixels is 4/3 DIP instead of straddling two at half intensity.
+    const auto at144 = snapHairline(10.0f, 1.5f);
+    CHECK_EQ(at144.start, doctest::Approx(10.0f));
+    CHECK_EQ(at144.thickness, doctest::Approx(4.0f / 3.0f));
+    const auto off144 = snapHairline(10.5f, 1.5f); // 15.75 px -> 16 px
+    CHECK_EQ(off144.start, doctest::Approx(32.0f / 3.0f));
+    // 192 DPI (200%): one DIP is already two whole pixels (14.6 px -> 15 px).
+    const auto at192 = snapHairline(7.3f, 2.0f);
+    CHECK_EQ(at192.start, doctest::Approx(7.5f));
+    CHECK_EQ(at192.thickness, doctest::Approx(1.0f));
+    // 120 DPI (125%): a whole pixel is thinner than a DIP.
+    const auto at120 = snapHairline(5.2f, 1.25f); // 6.5 px -> 7 px
+    CHECK_EQ(at120.start, doctest::Approx(5.6f));
+    CHECK_EQ(at120.thickness, doctest::Approx(0.8f));
+    // Degenerate scale degrades to the unsnapped 1 DIP rule.
+    const auto degenerate = snapHairline(9.5f, 0.0f);
+    CHECK_EQ(degenerate.start, doctest::Approx(9.5f));
+    CHECK_EQ(degenerate.thickness, doctest::Approx(1.0f));
 }
 
 TEST_CASE("AB8 pin marker layout uses the scaled right inset") {

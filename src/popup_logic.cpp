@@ -1361,15 +1361,15 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
                        float rowPaddingDip, std::size_t scrollOffset,
                        std::size_t visibleCount,
                        std::span<const bool> headerFlags,
-                       float captionRowHeightDip) noexcept {
-  constexpr float kMenuLeftDip = 16.0f;
-  constexpr float kMenuCardSidePaddingDip = 32.0f;
+                       float captionRowHeightDip, float sideMarginDip) noexcept {
   constexpr float kMenuRowInsetDip = 4.0f;
   constexpr float kMenuRowBottomInsetDip = 2.0f;
   if (rowCount == 0) return -1;
-  const float menuWidth = listWidthDip - kMenuCardSidePaddingDip;
-  const float left = kMenuLeftDip + kMenuRowInsetDip;
-  const float right = kMenuLeftDip + menuWidth - kMenuRowInsetDip;
+  // AY5: one side margin from the popup edge (the painter's scaled
+  // commandBarMarginDip), so the card and its hit bands agree with the bar.
+  const float menuWidth = listWidthDip - 2.0f * sideMarginDip;
+  const float left = sideMarginDip + kMenuRowInsetDip;
+  const float right = sideMarginDip + menuWidth - kMenuRowInsetDip;
   if (xDip < left || xDip >= right) return -1;
   // AC10/AD10: no fixed row-count cap — the help list hit-tests by the
   // same geometry as the action lists. AD10: `scrollOffset` is the menu
@@ -1565,6 +1565,16 @@ float resultRowRightInsetDip(float textScale) noexcept {
 
 float commandBarMarginDip(float textScale) noexcept {
   return scaledHeightDip(16.0f, textScale);
+}
+
+SnappedHairlineDip snapHairline(float edgeDip, float dpiScale) noexcept {
+  // AY7: round the leading edge to a device-pixel boundary and give the rule
+  // a whole number of device pixels, so a 1 DIP separator stays crisp at
+  // fractional DPI (150% = 1.5 px per DIP) instead of straddling two pixels.
+  if (!(dpiScale > 0.0f)) return SnappedHairlineDip{edgeDip, 1.0f};
+  const float startPx = std::round(edgeDip * dpiScale);
+  const float thicknessPx = std::max(1.0f, std::round(dpiScale));
+  return SnappedHairlineDip{startPx / dpiScale, thicknessPx / dpiScale};
 }
 
 float controlGapDip(float textScale) noexcept {

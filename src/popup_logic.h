@@ -779,7 +779,11 @@ int moreMenuRowAtPoint(float xDip, float yDip, float listWidthDip, std::size_t r
                        // (sectionHeaderHeightDip at this text factor; 0
                        // keeps the explanation pitch for older callers).
                        std::span<const bool> headerFlags = {},
-                       float captionRowHeightDip = 0.0f) noexcept;
+                       float captionRowHeightDip = 0.0f,
+                       // AY5: the card's side margin from the popup edge -
+                       // the same scaled commandBarMarginDip the painter
+                       // draws with (default = the 16 DIP factor-1.0 base).
+                       float sideMarginDip = 16.0f) noexcept;
 // AD10: how many menu rows fit in `availableDip` of row band (floor,
 // at least 1 when rows exist, never more than the total). A degenerate
 // row height returns the total (no viewport constraint).
@@ -871,6 +875,17 @@ float searchTextColumnDip(float textScale) noexcept;
 float resultTileLeftDip(float textScale) noexcept;
 float resultRowRightInsetDip(float textScale) noexcept;
 float commandBarMarginDip(float textScale) noexcept;
+// AY7: an axis-aligned hairline snapped to whole device pixels. Layout is in
+// DIPs while the target scales by dpi/96, so at 150% a 1 DIP rule straddles
+// two device pixels at half intensity and blurs. `start` is the snapped
+// leading edge and `thickness` a whole-pixel width (at least one pixel), both
+// in DIP. dpiScale is dpi/96 (1.0 at 96 DPI); a non-positive value degrades to
+// the unsnapped 1 DIP rule.
+struct SnappedHairlineDip {
+    float start;
+    float thickness;
+};
+SnappedHairlineDip snapHairline(float edgeDip, float dpiScale) noexcept;
 // AC5: fixed measure boxes and the section-header text indent, scaled by
 // the text factor (bases 120/160/320/300/28 DIP, identical at factor 1.0)
 // so a saturated box can never starve the painter's measure at 1.5x-2x

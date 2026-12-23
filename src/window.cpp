@@ -701,7 +701,9 @@ int menuRowAtPoint(const AppState& app, float xDip, float yDip) noexcept {
         popup::menuRowPitchDip(app.moreMenuHelp, scale),
         moreMenuNamesItem(app) ? caption : 0.0f, popup::menuTopGapDip(scale),
         popup::menuRowPaddingDip(scale), app.moreScrollOffset,
-        menuVisibleCountFor(app, app.moreCount), flags.span(), caption);
+        menuVisibleCountFor(app, app.moreCount), flags.span(), caption,
+        // AY5: the same scaled card margin the painter draws.
+        popup::commandBarMarginDip(scale));
 }
 
 // AE3: how many result rows fit the monitor work area once the fixed
@@ -2087,9 +2089,16 @@ void syncTimestampTimer(AppState& app, std::uint64_t nextStampMs) {
 // seen - popup visible, window focused, not a demo capture (demo stays
 // deterministic with a solid caret). Anything else kills it and leaves the
 // caret solid, so no timer runs while idle/hidden/unfocused.
+// AY6 (AX7 follow-through): a ranged selection hides the caret (the wash is
+// its stand-in) except during an IME composition, so the blink chain stops
+// there too instead of ticking for a caret that never draws. The active
+// field is the query, or the menu filter while the menu is open.
 void syncCaretTimer(AppState& app) {
     if (app.popup == nullptr) return;
-    const bool wanted = app.visible && app.focused && !app.demoMode;
+    const input::TextBuffer& field = app.moreMenuOpen ? app.moreFilter : app.text;
+    const bool caretWouldDraw =
+        app.composing || field.selection().first == field.selection().second;
+    const bool wanted = app.visible && app.focused && !app.demoMode && caretWouldDraw;
     if (!wanted) {
         if (app.caretTimerActive) {
             KillTimer(app.popup, kCaretTimerId);
@@ -4918,10 +4927,13 @@ private:
             const MenuHeaderFlags flags = menuHeaderFlags(app_);
             const float topDip = popup::searchRowHeightDip(textScale) +
                                  popup::menuTopGapDip(textScale);
-            *pxLeft = origin.x + static_cast<long>(std::lround(16.0f * scale));
+            // AY5: the card's side margin is the scaled command-bar margin
+            // (the painter and moreMenuRowAtPoint use the same value).
+            const float cardMargin = popup::commandBarMarginDip(textScale);
+            *pxLeft = origin.x + static_cast<long>(std::lround(cardMargin * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
-            *pcxWidth =
-                static_cast<long>(std::lround((listW - 32.0f) * scale));
+            *pcxWidth = static_cast<long>(
+                std::lround((listW - 2.0f * cardMargin) * scale));
             // AS1: the card is as tall as its mixed-height rows really are.
             *pcyHeight = static_cast<long>(std::lround(
                 ((moreMenuNamesItem(app_) ? popup::sectionHeaderHeightDip(textScale) : 0.0f) +
@@ -4954,10 +4966,13 @@ private:
                                                           index_ - app_.moreScrollOffset);
             // Same rect hit-testing uses (popup::moreMenuRowAtPoint): card
             // left inset by the 4-DIP row inset, width minus both insets.
-            *pxLeft = origin.x + static_cast<long>(std::lround(20.0f * scale));
+            // AY5: the card margin follows the text factor like the bar's.
+            const float cardMargin = popup::commandBarMarginDip(textScale);
+            *pxLeft = origin.x +
+                      static_cast<long>(std::lround((cardMargin + 4.0f) * scale));
             *pyTop = origin.y + static_cast<long>(std::lround(topDip * scale));
-            *pcxWidth =
-                static_cast<long>(std::lround(((listW - 32.0f) - 8.0f) * scale));
+            *pcxWidth = static_cast<long>(
+                std::lround((listW - 2.0f * cardMargin - 8.0f) * scale));
             *pcyHeight = static_cast<long>(std::lround(
                 popup::menuRowBandDip(
                     app_.moreMenuHelp,
