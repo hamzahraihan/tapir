@@ -57,9 +57,10 @@ struct SearchRowView {
     // search-row glyph tints to the accent so the state is visible in
     // the search row itself, not only in the command-bar funnel.
     bool filtered = false;
-    // AJ11: draw the visible clear-query button (the Esc ladder's clear step
-    // as an explicit click target) while the query is non-empty.
-    bool showClear = false;
+    // AJ11/AU12: draw the visible clear button of the More menu's filter
+    // field while the filter is non-empty. The query field has no clear
+    // button - its clear path is the Esc ladder (owner decision).
+    bool showFilterClear = false;
     wchar_t glyph = 0;
     // AR6: the search row is the popup's top band, so this is the FULL popup
     // width (list + details pane when the pane is open) - the list column is
@@ -228,7 +229,8 @@ struct PaletteView {
     bool acrylic = false;
     // AR4/AR8: pointer position (DIP) over the popup from the last pointer
     // move, (-1,-1) when outside or unknown. Drives hover cues for caps,
-    // mode pills, the clear button and the scroll thumbs; never layout.
+    // mode pills, the menu filter's clear button and the scroll thumbs;
+    // never layout.
     float pointerXDip = -1.0f;
     float pointerYDip = -1.0f;
     // AR4: a thumb being dragged reads accent, like a hover.
@@ -277,10 +279,11 @@ public:
     // point, or -1. Rects are the most recent draw's, expanded to a 32 DIP
     // minimum target (AU11) while the pill paints unchanged.
     int modePillAt(float xDip, float yDip) const;
-    // AJ11: whether the point is on the clear-query button of the most
-    // recent search-row draw (false when it was not drawn). AU2: the tested
-    // rect is exactly the drawn box - what the pointer lights is what clicks.
-    bool clearButtonAt(float xDip, float yDip) const;
+    // AJ11/AU12: whether the point is on the More menu filter's clear button
+    // from the most recent search-row draw (false when it was not drawn).
+    // AU2: the tested rect is exactly the drawn box - what the pointer lights
+    // is what clicks.
+    bool filterClearButtonAt(float xDip, float yDip) const;
     // AE4: caret index (code units, surrogate-snapped) for a click in
     // the search/query text area of the most recent draw, or -1 when
     // the point is outside the text box / search band. Uses the same

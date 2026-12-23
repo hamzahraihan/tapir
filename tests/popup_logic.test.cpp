@@ -1437,7 +1437,7 @@ TEST_CASE("mode pill hit-testing maps the search-row pill band to modes") {
 
 TEST_CASE("AP11 a small drawn box tests a target at least 32 DIP square") {
     using tapir::popup::expandedHitRect;
-    // The 22 DIP clear-query box grows to 32 DIP around its center.
+    // A 22 DIP drawn box grows to 32 DIP around its center.
     const auto small = expandedHitRect(100.0f, 20.0f, 22.0f, 22.0f, 32.0f);
     CHECK(small.left == doctest::Approx(95.0f));
     CHECK(small.top == doctest::Approx(15.0f));
@@ -1457,18 +1457,18 @@ TEST_CASE("AP11 a small drawn box tests a target at least 32 DIP square") {
     CHECK(big.height == doctest::Approx(40.0f));
 }
 
-TEST_CASE("AU2 the clear button hugs the text but never crosses the reserved slots") {
-    using tapir::popup::clearButtonLeftDip;
+TEST_CASE("AU2 the menu filter's clear button hugs the text but never crosses the reserved slots") {
+    using tapir::popup::filterClearLeftDip;
     constexpr float gap = 8.0f;
     constexpr float clearW = 22.0f;
-    // Short query: one gap after the painted text.
-    CHECK(clearButtonLeftDip(110.0f, 466.0f, clearW, gap) == doctest::Approx(118.0f));
-    // Long query reaching the slots: pinned just left of the reserved group.
-    CHECK(clearButtonLeftDip(460.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
+    // Short filter: one gap after the painted text.
+    CHECK(filterClearLeftDip(110.0f, 466.0f, clearW, gap) == doctest::Approx(118.0f));
+    // Long filter reaching the slots: pinned just left of the reserved group.
+    CHECK(filterClearLeftDip(460.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
     // Exactly at the boundary: the clamp wins (never right of the slots).
-    CHECK(clearButtonLeftDip(440.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
+    CHECK(filterClearLeftDip(440.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
     // Degenerate (text right of the group): still never inside the slots.
-    CHECK(clearButtonLeftDip(600.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
+    CHECK(filterClearLeftDip(600.0f, 466.0f, clearW, gap) == doctest::Approx(436.0f));
 }
 
 TEST_CASE("result row hit-testing accounts for inline section headers") {

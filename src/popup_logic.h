@@ -679,11 +679,12 @@ struct HitRect {
 };
 HitRect expandedHitRect(float left, float top, float width, float height,
                         float minTargetDip) noexcept;
-// AU2: left edge of the clear-query button. It hugs the painted text's right
-// edge (one gap), but never crosses into the slot group's reserved space, so
-// it cannot paint over the mode pills even though its width stays reserved
-// in the AH12 yield chain. The drawn box is the tested rect.
-float clearButtonLeftDip(float textRightDip, float slotLeftDip,
+// AU2: left edge of the More menu filter's clear button. It hugs the painted
+// text's right edge (one gap), but never crosses into the slot group's
+// reserved space, so it cannot paint over the menu's Actions pill even though
+// its width stays reserved in the yield chain. The drawn box is the tested
+// rect.
+float filterClearLeftDip(float textRightDip, float slotLeftDip,
                          float clearWidthDip, float gapDip) noexcept;
 // Proportional list scroll thumb within a track of `trackHeightDip`: shown
 // only when rows overflow (`visibleRows < totalRows`), sized by the visible

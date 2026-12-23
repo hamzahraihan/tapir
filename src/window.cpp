@@ -1632,12 +1632,13 @@ void draw(AppState& app) {
         view.search.modeKey = L"Tab";
         view.search.activeModeIndex = app.appsMode ? 0 : 1;
     }
-    // AJ11/AU12: the clear affordance exists exactly while there is text to
-    // clear - the query, or the menu's filter (a filter matching nothing
-    // otherwise leaves only manual deletion or Esc, which closes the menu
-    // and discards it).
-    view.search.showClear =
-        !(app.moreMenuOpen ? app.moreFilter.value() : app.text.value()).empty();
+    // AU12: the clear affordance belongs to the More menu's filter field -
+    // the query field has none (owner decision: the Esc ladder is its clear
+    // path). It exists exactly while the menu has filter text to clear (a
+    // filter matching nothing otherwise leaves only manual deletion or Esc,
+    // which closes the menu and discards it).
+    view.search.showFilterClear =
+        app.moreMenuOpen && !app.moreFilter.value().empty();
     const details_layout::Widths widths = popupWidths(app);
     // AR6: the search row is the popup's top band and spans list + pane.
     view.search.widthDip = static_cast<float>(widths.listDip + widths.paneDip);
@@ -2488,8 +2489,8 @@ int rowAtPoint(const AppState& app, int xPx, int yPx) noexcept {
 }
 
 // AR4/AR8: the hover-sensitive targets under a point (mode pill slot, cap
-// kind, clear button, list/details thumb). WM_MOUSEMOVE repaints only when
-// this set changes, so pointer motion alone never redraws the popup.
+// kind, menu filter clear button, list/details thumb). WM_MOUSEMOVE repaints
+// only when this set changes, so pointer motion alone never redraws the popup.
 struct PointerHoverKey {
     int pill = -1;
     int cap = -1;
@@ -2506,7 +2507,7 @@ PointerHoverKey pointerHoverAt(const AppState& app, float xDip, float yDip) {
     }
     const render::Painter& painter = *app.gfx->painter;
     key.pill = painter.modePillAt(xDip, yDip);
-    key.clear = painter.clearButtonAt(xDip, yDip);
+    key.clear = painter.filterClearButtonAt(xDip, yDip);
     key.cap = painter.capAt(xDip, yDip);
     const auto overThumb = [&](const render::ScrollThumbInfo& thumb) {
         // Same forgiving band the press hit-test uses (6 DIP each side).
@@ -6766,7 +6767,8 @@ void activateCap(HWND hwnd, AppState& app, int cap) {
 // (re-shown selected after an Esc hide) is cleared by the next Esc - the
 // explicit second intent - and only a further Esc hides.
 // AH8/AJ11: the explicit clear step shared by the Esc ladder's second
-// intent and the search row's clear button - never hides the popup.
+// intent - never hides the popup. The query has no clear button (owner
+// decision); the More menu filter's clear button is a separate path.
 void clearQuery(AppState& app) {
     app.text.clear();
     app.escRecallArmed = false;
@@ -6962,9 +6964,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const float yDip = static_cast<float>(pt.y) / scale;
             bool hand = false;
             if (app->gfx != nullptr && app->gfx->painter) {
-                // AJ11/AU12: the clear affordance is a real click target (the
-                // query's, or the menu filter's while the menu is open).
-                hand = app->gfx->painter->clearButtonAt(xDip, yDip);
+                // AU12: the menu filter's clear button is a real click target.
+                hand = app->gfx->painter->filterClearButtonAt(xDip, yDip);
                 if (!hand && !app->moreMenuOpen) {
                     // AG8d + AI11: BOTH pills are switch affordances while the
                     // query does not own focus; the active one is a plain no-op
@@ -7183,19 +7184,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     return 0;
                 }
             }
-            // AJ11: the clear button runs the ladder's clear step (the query
-            // empties, the popup stays up). AU12: in the menu it clears the
-            // FILTER instead - the menu stays open, unlike Esc.
+            // AU12: the More menu filter's clear button empties the filter
+            // and keeps the menu open (unlike Esc, which closes the menu and
+            // discards it). It exists only while the menu is open, so no
+            // query-clear branch is needed here.
             if (app->gfx != nullptr && app->gfx->painter &&
-                app->gfx->painter->clearButtonAt(xDip, yDip)) {
-                if (app->moreMenuOpen) {
-                    app->moreFilter.clear();
-                    onContentChanged(*app);
-                    notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE,
-                                          kRootChildSearch);
-                } else {
-                    clearQuery(*app);
-                }
+                app->gfx->painter->filterClearButtonAt(xDip, yDip)) {
+                app->moreFilter.clear();
+                onContentChanged(*app);
+                notifyAccessibleEvent(*app, EVENT_OBJECT_VALUECHANGE,
+                                      kRootChildSearch);
                 return 0;
             }
             // AG8d + AI11: the pills are the single mode-switch affordance -

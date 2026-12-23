@@ -172,8 +172,8 @@ struct Painter::Impl {
     float labelBaselineFromCenter = 0.0f;
     // AR4/AR8: the pointer position (px, client coordinates) of the frame
     // being drawn, or negative when the pointer is outside/unknown. Hover
-    // cues for caps, mode pills, the clear button and the scroll thumbs
-    // test against it; it never changes layout.
+    // cues for caps, mode pills, the menu filter's clear button and the
+    // scroll thumbs test against it; it never changes layout.
     float pointerX = -1.0f;
     float pointerY = -1.0f;
     // AR4: a thumb the window is dragging reads accent, like a hover.
@@ -203,13 +203,13 @@ struct Painter::Impl {
     std::size_t modePillCount = 0;
     float modePillTopDip = 0.0f;
     float modePillHeightDip = 0.0f;
-    // AJ11: clear-query button rect (DIP) from the most recent search-row
-    // draw; shown only while it was actually painted.
-    bool clearShown = false;
-    float clearLeftDip = 0.0f;
-    float clearTopDip = 0.0f;
-    float clearWidthDip = 0.0f;
-    float clearHeightDip = 0.0f;
+    // AJ11/AU12: the More menu filter's clear button rect (DIP) from the
+    // most recent search-row draw; shown only while it was actually painted.
+    bool filterClearShown = false;
+    float filterClearLeftDip = 0.0f;
+    float filterClearTopDip = 0.0f;
+    float filterClearWidthDip = 0.0f;
+    float filterClearHeightDip = 0.0f;
     // AE4 caret-at-point geometry from the most recent search-row draw.
     std::wstring caretText;
     std::size_t caretFirstVisible = 0;
@@ -738,10 +738,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                            ? 0.0f
                            : textWidth(p, tapir::util::TextFormatId::key, modeKey,
                                        80.0f * scale, capH * scale);
-    // AJ11: the clear-query button is a square keycap-sized control drawn
-    // right after the query text, before the pills/Tab chip (AT8); it
-    // participates in the AH12 yield chain (tab, clear, inactive, active)
-    // so the query field keeps its legible minimum.
+    // AJ11/AU12: the More menu filter's clear button is a square
+    // keycap-sized control drawn right after the filter text, before the
+    // Actions pill (AT8); it participates in the AH12 yield chain (clear,
+    // then the pill) so the filter field keeps its legible minimum.
     const float clearBoxW = capH * scale;
     // AU5: one gap between neighbouring search-row controls (clear/pills/Tab).
     // AW8: scaled with the text factor like the pill insets and keycap
@@ -771,9 +771,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // the whole row (the old early return then drew NOTHING - no query, no
     // pills, no chip). Yield the passive Tab chip first, then the inactive
     // pill, then the active pill, keeping a legible minimum for the text.
+    // The menu row has no Tab chip or mode pills: there the filter's clear
+    // button yields before its Actions pill.
     constexpr float kMinSearchTextDip = 48.0f;
     bool showTabChip = keyW > 0.0f;
-    bool showClear = view.showClear;
+    bool showFilterClear = view.showFilterClear;
     bool showPairActive = modePair;
     bool showPairInactive = modePair;
     bool showActivePill = !modePair && !active.empty();
@@ -807,7 +809,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         if (pillCount > 1) pills += gapW * static_cast<float>(pillCount - 1);
         slotW = pills + (showTabChip ? keyW : 0.0f) +
                 (showTabChip && pills > 0.0f ? gapW : 0.0f) +
-                (showClear ? clearBoxW + gapW : 0.0f);
+                (showFilterClear ? clearBoxW + gapW : 0.0f);
         // AU10: use the same 16 DIP right margin the final slot clamp below
         // keeps, so the 48 DIP yield test measures the box the layout really
         // gives the text (the old 12 DIP pad made the floor a 44 DIP box).
@@ -815,13 +817,13 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     };
     recomputeSearchSlots();
     const auto textPaintDip = [&]() {
-        // AU2: the clear button paints beside the query (not in the slot
-        // group), so its box comes out of the text's paint width too - the
-        // query never runs under it. Its slot width above is unchanged.
-        // AW10: a full gap on top of the box, matching where the clear
-        // button anchors (one gap right of the painted text) - reserving
-        // only the box let the last glyph and the caret touch it.
-        return textW - (showClear ? clearBoxW + 2.0f * gapW : 0.0f);
+        // AU2/AW10: the menu filter's clear button paints beside the text
+        // (not in the slot group), so its box plus one full gap comes out of
+        // the text's paint width too - the filter text never runs under it.
+        // Its slot width above is unchanged. The query field has no clear
+        // button, so it uses the full text box.
+        return textW -
+               (showFilterClear ? clearBoxW + 2.0f * gapW : 0.0f);
     };
     const auto starved = [&]() {
         // AP9: the 48 DIP floor is text, so it scales with the text factor
@@ -830,7 +832,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         return textPaintDip() < kMinSearchTextDip * p.textScale * scale;
     };
     if (starved()) { showTabChip = false; recomputeSearchSlots(); }
-    if (starved()) { showClear = false; recomputeSearchSlots(); }
+    if (starved()) { showFilterClear = false; recomputeSearchSlots(); }
     if (starved() && modePair) { showPairInactive = false; recomputeSearchSlots(); }
     if (starved()) { showInactivePill = false; recomputeSearchSlots(); }
     // AL9: the ACTIVE pill (the pair's active slot in modePair, the single
@@ -850,14 +852,14 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // existed, so the group always ended at 12 DIP.
     const float slotX = width - 16.0f * scale - slotW;
     if (slotX > textX) textW = std::min(textW, slotX - textX);
-    // AU2: the clear button paints beside the query, so the text draws into
-    // this reduced box (see textPaintDip) while its slot width stays
-    // reserved above.
+    // AU2: the menu filter's clear button paints beside the text, so the
+    // text draws into this reduced box (see textPaintDip) while its slot
+    // width stays reserved above.
     const float textPaintW = std::max(0.0f, textPaintDip());
     // Y7.8: clear last draw's pill rects BEFORE the early return below,
     // so a too-narrow frame cannot leave stale pills clickable.
     p.modePillCount = 0;
-    p.clearShown = false;
+    p.filterClearShown = false;
     p.caretGeomValid = false;
     if (textW <= 0.0f || width <= 0.0f || height <= 0.0f) return;
 
@@ -1143,25 +1145,19 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         }
     }
 
-    float ghostDrawnW = 0.0f;
     if (!composing && !view.text.empty() && !view.ghost.empty() &&
         view.selection.first == view.selection.second && view.caret == view.text.size()) {
         const float caretX = relX(view.caret);
-        // AU2: while the clear button is shown it owns the space after the
-        // ghost, so the ghost is capped to end one gap before its rightmost
-        // possible spot - the two never overlap.
-        float ghostMaxW = std::max(0.0f, textX + textPaintW - caretX - caretW);
-        if (showClear) {
-            ghostMaxW = std::min(
-                ghostMaxW, std::max(0.0f, slotX - gapW - clearBoxW - gapW -
-                                             caretX - caretW));
-        }
+        // AU2/AW10: the menu filter's clear button owns the space after its
+        // text, so the ghost is capped to the paint box - the two never
+        // overlap (the menu itself draws no ghost, window.cpp empties it).
+        const float ghostMaxW = std::max(0.0f, textX + textPaintW - caretX - caretW);
         // AU8: start the ghost one caret width right of the caret itself, so
         // the caret no longer paints over the completion's first glyph.
         // AV6: the caret width follows the text factor.
-        ghostDrawnW = drawSegment(p, tapir::util::TextFormatId::text,
-                                  p.ghostText.Get(), view.ghost, caretX + caretW,
-                                  0.0f, ghostMaxW, height);
+        drawSegment(p, tapir::util::TextFormatId::text,
+                    p.ghostText.Get(), view.ghost, caretX + caretW,
+                    0.0f, ghostMaxW, height);
     }
 
     // AU9: the caret hides on the blink's off phase (a one-shot timer in the
@@ -1173,20 +1169,19 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                                  p.accent.Get());
     }
 
-    // AU2: the clear-query button hugs the painted query instead of sitting at
-    // the row's far right (where an x read as window-close chrome, ~380 DIP
-    // from the text it clears). Its width stays reserved in slotW and in the
-    // AH12 yield chain above; the drawn box IS the hit rect (clearButtonAt
-    // reads exactly these stored fields, no expansion).
-    if (showClear) {
-        // The visible layout's measured right edge (plus any ghost completion
-        // past it), clamped to the paint box.
+    // AU2/AU12: the More menu filter's clear button hugs the painted filter
+    // text instead of sitting at the row's far right (where an x read as
+    // window-close chrome, ~380 DIP from the text it clears). Its width stays
+    // reserved in slotW and in the AH12 yield chain above; the drawn box IS
+    // the hit rect (filterClearButtonAt reads exactly these stored fields, no
+    // expansion). The query field has no such button (owner decision).
+    if (showFilterClear) {
+        // The visible layout's measured right edge, clamped to the paint box.
         const float textRight =
             baseX + std::min(searchWidthOf(visibleText),
-                             std::max(0.0f, textPaintW - leadW)) +
-            ghostDrawnW;
+                             std::max(0.0f, textPaintW - leadW));
         const float clearX =
-            popup::clearButtonLeftDip(textRight, slotX, clearBoxW, gapW);
+            popup::filterClearLeftDip(textRight, slotX, clearBoxW, gapW);
         const float boxTop = (height - clearBoxW) * 0.5f;
         const D2D1_RECT_F box =
             D2D1::RectF(clearX, boxTop, clearX + clearBoxW, boxTop + clearBoxW);
@@ -1207,11 +1202,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
                                       clearBoxW, clearBoxW);
         drawSegment(p, tapir::util::TextFormatId::glyph, p.muted.Get(), clearGlyph,
                     clearX + (clearBoxW - markW) * 0.5f, boxTop, clearBoxW, clearBoxW);
-        p.clearShown = true;
-        p.clearLeftDip = clearX / scale;
-        p.clearTopDip = boxTop / scale;
-        p.clearWidthDip = clearBoxW / scale;
-        p.clearHeightDip = clearBoxW / scale;
+        p.filterClearShown = true;
+        p.filterClearLeftDip = clearX / scale;
+        p.filterClearTopDip = boxTop / scale;
+        p.filterClearWidthDip = clearBoxW / scale;
+        p.filterClearHeightDip = clearBoxW / scale;
     }
 
     // AO18: the slot group starts at the 16 DIP right margin (slotX,
@@ -1234,10 +1229,10 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     // is reserved in slotW only beside pills (recomputeSearchSlots), so
     // the painter must advance by it only in that case.
     bool drewPill = false;
-    // AU2: the clear button itself draws beside the query (above); its slot
-    // width stays reserved here so the pill group's anchor and the AH12
-    // yield rank (tab, clear, inactive, active) do not move.
-    if (showClear) x += clearBoxW + gapW;
+    // AU2/AU12: the menu filter's clear button draws beside the filter text
+    // (above); its slot width stays reserved here so the pill group's anchor
+    // and the yield rank (clear, then the Actions pill) do not move.
+    if (showFilterClear) x += clearBoxW + gapW;
     if (modePair) {
         // AD11: fixed slots — Apps always left, Clipboard always right;
         // the active slot restyles in place on a mode switch. Hit rects
@@ -1354,8 +1349,7 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
         }
     }
     if (showTabChip) {
-        // AL5: advance past the Tab chip's own width as well as its gap,
-        // or the clear box (and its hit rect) paints over the Tab hint.
+        // AL5: advance past the Tab chip's own width as well as its gap.
         // The gap mirrors slotW's pills-only reservation (AU5: same constant).
         if (drewPill) x += gapW;
         // AI11: the Tab chip is a passive KEYBOARD hint, not a clickable cap
@@ -3000,14 +2994,14 @@ int Painter::modePillAt(float xDip, float yDip) const {
                                  impl_->modePills.data(), impl_->modePillCount));
 }
 
-bool Painter::clearButtonAt(float xDip, float yDip) const {
-    if (!impl_ || !impl_->clearShown) return false;
+bool Painter::filterClearButtonAt(float xDip, float yDip) const {
+    if (!impl_ || !impl_->filterClearShown) return false;
     // AU2: the stored rect is the drawn box (the hover cue lights the same
     // one) - no hidden expansion, so what the pointer sees is what clicks.
-    return xDip >= impl_->clearLeftDip &&
-           xDip <= impl_->clearLeftDip + impl_->clearWidthDip &&
-           yDip >= impl_->clearTopDip &&
-           yDip <= impl_->clearTopDip + impl_->clearHeightDip;
+    return xDip >= impl_->filterClearLeftDip &&
+           xDip <= impl_->filterClearLeftDip + impl_->filterClearWidthDip &&
+           yDip >= impl_->filterClearTopDip &&
+           yDip <= impl_->filterClearTopDip + impl_->filterClearHeightDip;
 }
 
 int Painter::capAt(float xDip, float yDip) const {

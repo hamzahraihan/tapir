@@ -1185,9 +1185,9 @@ HitRect expandedHitRect(float left, float top, float width, float height,
   return HitRect{left, top, width, height};
 }
 
-float clearButtonLeftDip(float textRightDip, float slotLeftDip,
+float filterClearLeftDip(float textRightDip, float slotLeftDip,
                          float clearWidthDip, float gapDip) noexcept {
-  // AU2: beside the query when it fits, else pinned just left of the slots.
+  // AU2: beside the filter text when it fits, else pinned just left of the slots.
   const float besideText = textRightDip + gapDip;
   const float beforeSlots = slotLeftDip - gapDip - clearWidthDip;
   return std::min(besideText, beforeSlots);
