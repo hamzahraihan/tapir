@@ -277,8 +277,13 @@ public:
     void draw(const PaletteView& view);
     // Mode (0=Apps, 1=Clipboard) whose search-row pill contains the DIP
     // point, or -1. Rects are the most recent draw's, expanded to a 32 DIP
-    // minimum target (AU11) while the pill paints unchanged.
+    // minimum target (AU11) while the pill paints unchanged; the hover cue
+    // tracks the drawn pill, not the band (AX6).
     int modePillAt(float xDip, float yDip) const;
+    // AX6: mode whose DRAWN pill contains the DIP point, or -1. This is the
+    // hover cue's extent (what the wash/outline lights); modePillAt keeps the
+    // 32 DIP minimum click/hand band.
+    int modePillCueAt(float xDip, float yDip) const;
     // AJ11/AU12: whether the point is on the More menu filter's clear button
     // from the most recent search-row draw (false when it was not drawn).
     // AU2: the tested rect is exactly the drawn box - what the pointer lights

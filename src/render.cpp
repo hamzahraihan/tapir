@@ -203,6 +203,12 @@ struct Painter::Impl {
     std::size_t modePillCount = 0;
     float modePillTopDip = 0.0f;
     float modePillHeightDip = 0.0f;
+    // AX6: the DRAWN pill rects (DIP) beside the 32 DIP band above - the
+    // hover cue tracks these, while clicks and the hand cursor keep the
+    // band. Same count as modePills.
+    std::array<popup::ModePillHit, 3> modePillCues{};
+    float modePillCueTopDip = 0.0f;
+    float modePillCueHeightDip = 0.0f;
     // AJ11/AU12: the More menu filter's clear button rect (DIP) from the
     // most recent search-row draw; shown only while it was actually painted.
     bool filterClearShown = false;
@@ -1162,7 +1168,11 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
 
     // AU9: the caret hides on the blink's off phase (a one-shot timer in the
     // window flips caretVisible only while visible, focused and not demo).
-    if (view.focused && view.caretVisible) {
+    // AX7: a ranged selection is the caret's stand-in - drawing both put the
+    // accent caret on the selection wash (re-shown kept query, Ctrl+A). A
+    // live composition keeps its caret: its wash maps to the splice point.
+    if (view.focused && view.caretVisible &&
+        (composing || view.selection.first == view.selection.second)) {
         const float caretX = relX(caretAt);
         p.target->FillRectangle(D2D1::RectF(caretX, lineTop,
                                              caretX + caretW, lineBottom),
@@ -1220,11 +1230,16 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
     p.modePillCount = 0;
     // AU11: the tested band is a 32 DIP minimum target around the drawn pill
     // (the search row is tall enough), so a click just above or below the
-    // pill still switches mode. The pill itself paints unchanged.
+    // pill still switches mode. AX6: the band is for clicks and the hand
+    // cursor; the hover cue itself tracks the drawn pill.
     const popup::HitRect pillBand =
         popup::expandedHitRect(0.0f, pillTop / scale, 32.0f, pillH, 32.0f);
     p.modePillTopDip = pillBand.top;
     p.modePillHeightDip = pillBand.height;
+    // AX6: the drawn pill's own rect drives the hover cue (the band above
+    // only the click/hand target).
+    p.modePillCueTopDip = pillTop / scale;
+    p.modePillCueHeightDip = pillH;
     // AL5: whether any pill actually painted — the Tab chip's 8 DIP gap
     // is reserved in slotW only beside pills (recomputeSearchSlots), so
     // the painter must advance by it only in that case.
@@ -1261,20 +1276,23 @@ void drawSearchRow(Impl& p, const SearchRowView& view, float scale) {
             const popup::HitRect hit = popup::expandedHitRect(
                 x / scale, pillTop / scale, wdt / scale, pillH, 32.0f);
             if (p.modePillCount < p.modePills.size()) {
-                p.modePills[p.modePillCount++] = {hit.left, hit.width, slot};
+                // AU11: the band is the click/hand target; AX6: the cue
+                // tracks the drawn pill, so both rects are stored.
+                p.modePills[p.modePillCount] = {hit.left, hit.width, slot};
+                p.modePillCues[p.modePillCount] = {x / scale, wdt / scale, slot};
+                ++p.modePillCount;
             }
             const D2D1_RECT_F pill =
                 D2D1::RectF(x, pillTop, x + wdt, pillTop + pillH * scale);
-            const D2D1_RECT_F pillHit =
-                D2D1::RectF(hit.left * scale, hit.top * scale,
-                            (hit.left + hit.width) * scale,
-                            (hit.top + hit.height) * scale);
             // AR8: both pills are click targets - a hovered one gets the
             // same calm wash the result rows use, so the pointer state is
             // visible, not only the hand cursor. High contrast keeps its
             // system-color grounds untouched and cues with the outline only
             // (the hover brush is opaque surface there).
-            const bool hovered = pointerIn(p, pillHit);
+            // AX6: the cue tracks the DRAWN pill, while the stored hit rect
+            // above (and the hand cursor) keep the 32 DIP band - the wash
+            // and outline never promise a bigger pill than the one painted.
+            const bool hovered = pointerIn(p, pill);
             const bool hoverWash = hovered && !p.highContrast;
             if (isActive) {
                 ID2D1Brush* pillTextBrush =
@@ -1498,20 +1516,39 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
             layout) {
             DWRITE_TEXT_METRICS metrics{};
             if (SUCCEEDED(layout->GetMetrics(&metrics))) {
-                const bool fits =
-                    metrics.widthIncludingTrailingWhitespace <= maxW + 0.5f;
-                if (fits) {
-                    applyMatchRanges(layout.Get());
-                } else {
+                const auto trimAndDraw = [&]() {
                     DWRITE_TRIMMING trimming{};
                     trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
                     layout->SetTrimming(&trimming,
                                         trimmingSignFor(p, titleFormat));
+                    layout->SetMaxWidth(maxW);
+                    p.target->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(),
+                                              bodyBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    return maxW;
+                };
+                if (metrics.widthIncludingTrailingWhitespace <= maxW + 0.5f) {
+                    applyMatchRanges(layout.Get());
+                    // AX3: bold matched runs widen the layout, so the fit
+                    // verdict is only trustworthy when re-read after the
+                    // ranges are applied.
+                    DWRITE_TEXT_METRICS styled{};
+                    if (SUCCEEDED(layout->GetMetrics(&styled)) &&
+                        styled.widthIncludingTrailingWhitespace <= maxW + 0.5f) {
+                        layout->SetMaxWidth(maxW);
+                        p.target->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(),
+                                                  bodyBrush,
+                                                  D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        return std::min(styled.widthIncludingTrailingWhitespace, maxW);
+                    }
+                    // AX3/AW2: the bold ranges overflowed the box. Drop them
+                    // and trim this SAME layout - never fall through to the
+                    // segmented draw, which repaints a bidi title in logical
+                    // order left-to-right.
+                    const DWRITE_TEXT_RANGE all{0, static_cast<UINT32>(row.title.size())};
+                    layout->SetDrawingEffect(nullptr, all);
+                    layout->SetFontWeight(titleFormat->GetFontWeight(), all);
                 }
-                layout->SetMaxWidth(maxW);
-                p.target->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(),
-                                          bodyBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                return std::min(metrics.widthIncludingTrailingWhitespace, maxW);
+                return trimAndDraw();
             }
         }
         const int tailMode =
@@ -1531,9 +1568,16 @@ float drawHighlightedTitle(Impl& p, const ResultRowView& row, float x, float y,
             if (SUCCEEDED(layout->GetMetrics(&metrics)) &&
                 metrics.widthIncludingTrailingWhitespace <= maxW + 0.5f) {
                 applyMatchRanges(layout.Get());
-                p.target->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(),
-                                          bodyBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                return std::min(metrics.widthIncludingTrailingWhitespace, maxW);
+                // AX3: the bold ranges widen the layout; only draw the one-
+                // layout version when it still fits, else fall through to
+                // the segmented truncating path below.
+                DWRITE_TEXT_METRICS styled{};
+                if (SUCCEEDED(layout->GetMetrics(&styled)) &&
+                    styled.widthIncludingTrailingWhitespace <= maxW + 0.5f) {
+                    p.target->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(),
+                                              bodyBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    return std::min(styled.widthIncludingTrailingWhitespace, maxW);
+                }
             }
         }
     }
@@ -1729,7 +1773,8 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
                              popup::pinGlyphHeightDip(factor) * scale, scale,
                              pinBrush);
                 titleW =
-                    std::max(1.0f, (pinLeftDip - 8.0f - titleLeftDip) * scale);
+                    std::max(1.0f, (pinLeftDip - scaledTextBoxDip(8.0f, factor) -
+                                   titleLeftDip) * scale);
             }
         }
     }
@@ -1739,7 +1784,7 @@ void drawResultRow(Impl& p, const ResultRowView& row, float y, float width,
         titleW = std::min(
             titleW,
             popup::titleWidthReservingTimestampDip(textW / scale, stamp.widthDip,
-                                                   true) *
+                                                   true, factor) *
                 scale);
     }
     drawHighlightedTitle(p, row, textX, titleY, titleW, titleBoxH * scale,
@@ -2242,6 +2287,18 @@ void drawDetailsPane(Impl& p, const DetailsView& view, float x, float y, float w
     }
 }
 
+// AX2/AW7: the primary cap's one emphasis brush. The accent is an emphasis
+// only while it out-contrasts the muted secondary keys on the keycap ground;
+// in light presets a dark accent can measure below muted, so foreground (the
+// strongest text token) takes over there. One helper so the full and the
+// ellipsized primary branches cannot disagree.
+ID2D1Brush* emphasisKeyBrush(Impl& p) {
+    return tapir::render::accentOutContrastsMuted(
+               p.colors.accent, p.colors.muted, p.colors.surface)
+               ? p.accent.Get()
+               : p.foreground.Get();
+}
+
 void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
                      float x, float capY, float height, float scale,
                      bool dimmed = false, bool subdued = false,
@@ -2261,10 +2318,7 @@ void drawActionBlock(Impl& p, std::wstring_view key, std::wstring_view label,
     // muted, so foreground (the strongest text token) takes over there.
     ID2D1Brush* const keyBrush =
         emphasized
-            ? (tapir::render::accentOutContrastsMuted(
-                       p.colors.accent, p.colors.muted, p.colors.surface)
-                   ? p.accent.Get()
-                   : p.foreground.Get())
+            ? emphasisKeyBrush(p)
             : (dimmed ? p.disabledText.Get()
                       : (subdued ? p.muted.Get() : nullptr));
     const float capW = keyCap(p, key, x, capY, scale, keyBrush, emphasized);
@@ -2734,10 +2788,12 @@ void drawCommandBar(Impl& p, const CommandBarView& bar, std::wstring_view status
                 storeCap(visibleLeft, clampedW, rightCaps[n].kind);
                 // AT3: the ellipsized branch is the primary by construction
                 // (ellipsizePrimary), so its surviving keycap keeps the
-                // accent emphasis (AU7: structural highlight in HC).
+                // bar's one emphasis (AU7: structural highlight in HC).
+                // AX2: the same accent-vs-foreground decision as the full
+                // primary block (AW7), never the accent unconditionally.
                 const float drawnCapW =
                     keyCap(p, rightCaps[n].key, xLine1, capY, scale,
-                           p.accent.Get(), true);
+                           emphasisKeyBrush(p), true);
                 if (!fitted.empty()) {
                     drawSegment(p, tapir::util::TextFormatId::label, p.muted.Get(),
                                  fitted,
@@ -2992,6 +3048,16 @@ int Painter::modePillAt(float xDip, float yDip) const {
     return popup::modePillAt(xDip, yDip, impl_->modePillTopDip, impl_->modePillHeightDip,
                              std::span<const popup::ModePillHit>(
                                  impl_->modePills.data(), impl_->modePillCount));
+}
+
+int Painter::modePillCueAt(float xDip, float yDip) const {
+    if (!impl_) return -1;
+    // AX6: the drawn pill, not the expanded band - this is the extent the
+    // hover wash/outline paints, so the repaint key must follow it.
+    return popup::modePillAt(xDip, yDip, impl_->modePillCueTopDip,
+                             impl_->modePillCueHeightDip,
+                             std::span<const popup::ModePillHit>(
+                                 impl_->modePillCues.data(), impl_->modePillCount));
 }
 
 bool Painter::filterClearButtonAt(float xDip, float yDip) const {
@@ -3333,9 +3399,19 @@ void Painter::draw(const PaletteView& view) {
             // the chevron hugs the row's edge band, clear of the
             // title/subtitle lines, and is clipped to the edge row's rect so
             // it can never paint into a neighbouring row.
-            if (!anySelectedVisible && view.rowCount > 0 && view.totalRowCount > 0 &&
-                view.selectedRow < view.totalRowCount) {
-                const bool above = view.selectedRow < view.firstVisibleRow;
+            // AX4: the hover pill sits on the same right edge (16..12 DIP from
+            // it) and the chevron's right arm reaches it, so the cue yields
+            // while its edge row is the hovered row instead of painting
+            // across the pill.
+            const bool selectedOffscreen =
+                !anySelectedVisible && view.rowCount > 0 &&
+                view.totalRowCount > 0 &&
+                view.selectedRow < view.totalRowCount;
+            const bool above = view.selectedRow < view.firstVisibleRow;
+            const bool edgeRowHovered =
+                selectedOffscreen &&
+                view.rows[above ? 0 : view.rowCount - 1].hovered;
+            if (selectedOffscreen && !edgeRowHovered) {
                 const float edgeTop = above ? firstRowTop : y - rowHeight;
                 const float cx = listWidth - 18.0f * scale;
                 // AQ10: the apex sat exactly on the clip edge, so the 3 DIP

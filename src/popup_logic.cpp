@@ -463,6 +463,14 @@ float iconTileSizeDip(float textScale) noexcept {
     return scaledHeightDip(32.0f, textScale);
 }
 
+unsigned iconPixelSize(float textScale, unsigned dpi) noexcept {
+    // The tile's device pixels: 32 DIP x text factor x DPI/96. Kept in step
+    // with iconTileSizeDip so the bitmap is never upscaled into its tile.
+    const float dip = 32.0f * textScale;
+    const float px = dip * static_cast<float>(dpi == 0 ? 96 : dpi) / 96.0f;
+    return px < 1.0f ? 1u : static_cast<unsigned>(std::lround(px));
+}
+
 float searchGlyphBoxDip(float textScale) noexcept {
     return scaledHeightDip(20.0f, textScale);
 }
@@ -1759,10 +1767,13 @@ bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexc
 
 float titleWidthReservingTimestampDip(float baseTitleWidthDip,
                                       float timestampWidthDip,
-                                      bool timestampOnTitleLine) noexcept {
+                                      bool timestampOnTitleLine,
+                                      float textScale) noexcept {
+  // AX5: the gap scales with the text factor like the stamp, pin and every
+  // neighbouring measure (a fixed 8 DIP read cramped at 200% text).
   const float reserve =
       (timestampOnTitleLine && timestampWidthDip > 0.0f)
-          ? timestampWidthDip + kTimestampTitleGapDip
+          ? timestampWidthDip + scaledHeightDip(kTimestampTitleGapDip, textScale)
           : 0.0f;
   return std::max(1.0f, baseTitleWidthDip - reserve);
 }
@@ -1775,7 +1786,8 @@ TimestampColumn timestampColumnLayout(float titleLeftDip, float stampRightDip,
   const float kMinTitleWidthDip = 32.0f * textScale;
   const float availableDip = stampRightDip - titleLeftDip;
   const float maxStampDip =
-      std::max(0.0f, availableDip - kMinTitleWidthDip - kTimestampTitleGapDip);
+      std::max(0.0f, availableDip - kMinTitleWidthDip -
+                        scaledHeightDip(kTimestampTitleGapDip, textScale));
   TimestampColumn column;
   column.widthDip = std::min(std::max(0.0f, stampWidthDip), maxStampDip);
   column.xDip = std::max(titleLeftDip, stampRightDip - column.widthDip);
@@ -1785,7 +1797,7 @@ TimestampColumn timestampColumnLayout(float titleLeftDip, float stampRightDip,
 PinMarker pinMarkerLayout(float listWidthDip, float titleLeftDip,
                           float textScale) noexcept {
   const float kMarkerSizeDip = pinMarkerWidthDip(textScale);
-  constexpr float kTitleGapDip = 8.0f;
+  const float kTitleGapDip = scaledHeightDip(8.0f, textScale);
   // The marker also carries the pinned state the Pin/Unpin cap names, so
   // it yields only when the title cannot keep even a minimal run (32 DIP,
   // a few characters before the tail-ellipsis) — not vanished at 80 DIP
@@ -1807,8 +1819,9 @@ float pinLeftBesideStampDip(float stampLeftDip, float markerWidthDip,
   // alone, but together (320 DIP at 2x text) they could leave the title a
   // single glyph. The pin is the marker, not content: when the title run
   // before it would fall below the same 32 DIP * factor minimum, it drops
-  // (returns 0) instead of crushing the title.
-  constexpr float kTitleGapDip = 8.0f;
+  // (returns 0) instead of crushing the title. AX5: the title gap scales
+  // with the text factor like the marker.
+  const float kTitleGapDip = scaledHeightDip(8.0f, textScale);
   const float left = stampLeftDip - kTitleGapDip - markerWidthDip;
   if (left - kTitleGapDip - titleLeftDip < 32.0f * textScale) return 0.0f;
   return left;

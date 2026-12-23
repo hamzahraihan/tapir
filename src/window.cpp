@@ -1793,7 +1793,11 @@ void draw(AppState& app) {
             rows[i].subtitle = appSubtitle(*found);
             rows[i].letterTile = true;
             if (view.listVisible && app.gfx != nullptr && app.gfx->iconLoader) {
-                rows[i].icon = app.gfx->iconLoader->Get(found->iconKey, app.dpi).Get();
+                rows[i].icon = app.gfx->iconLoader
+                                   ->Get(found->iconKey,
+                                         popup::iconPixelSize(
+                                             render::textScaleFactor(), app.dpi))
+                                   .Get();
             }
         } else {
             const clipboard::Entry* entry = app::clipboardEntryAtRow(app, i);
@@ -2506,7 +2510,9 @@ PointerHoverKey pointerHoverAt(const AppState& app, float xDip, float yDip) {
         return key;
     }
     const render::Painter& painter = *app.gfx->painter;
-    key.pill = painter.modePillAt(xDip, yDip);
+    // AX6: the pill entry keys the repaint on the DRAWN pill (the hover cue's
+    // extent); the 32 DIP band stays the click/hand target in modePillAt.
+    key.pill = painter.modePillCueAt(xDip, yDip);
     key.clear = painter.filterClearButtonAt(xDip, yDip);
     key.cap = painter.capAt(xDip, yDip);
     const auto overThumb = [&](const render::ScrollThumbInfo& thumb) {
@@ -6551,7 +6557,8 @@ void primeVisibleRowIcons(AppState& app) {
         if (found == nullptr || found->iconKey.empty()) continue;
         keys.push_back(found->iconKey);
     }
-    app.gfx->iconLoader->PrimeKeys(std::move(keys), app.dpi);
+    app.gfx->iconLoader->PrimeKeys(
+        std::move(keys), popup::iconPixelSize(render::textScaleFactor(), app.dpi));
 }
 
 // Command-bar cap clicks route through the same handlers the keys call:

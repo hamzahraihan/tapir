@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -81,6 +82,19 @@ class Cache {
   std::size_t maxEntries_;
   std::uint64_t clock_ = 0;
 };
+
+// AX1: the icon cache key carries the requested pixel size, so a text-size or
+// monitor-DPI change re-misses every entry and the shell bitmap is
+// re-extracted at the size it is actually drawn at (a name-only key stretched
+// the old bitmap, soft icons exactly when text was enlarged). A unit
+// separator keeps names that already contain digits unambiguous.
+inline std::wstring IconCacheKey(std::wstring_view parsingName,
+                                 unsigned pixels) {
+  std::wstring key(parsingName);
+  key.push_back(L'\x1f');
+  key.append(std::to_wstring(pixels));
+  return key;
+}
 
 template <typename CacheT>
 std::vector<std::wstring> MissingKeys(const CacheT& cache,

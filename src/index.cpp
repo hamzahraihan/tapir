@@ -872,8 +872,8 @@ struct HIconGuard {
 // a failed image factory): a 32bpp DIB section filled with an opaque neutral
 // background with the SIID_APPLICATION stock icon drawn on top, so the tile is
 // never blank and the premultiplied-alpha conversion downstream stays lossless.
-HBITMAP GenericApplicationIcon(unsigned dpi) {
-  const int px = std::max(1, 32 * static_cast<int>(dpi) / 96);
+HBITMAP GenericApplicationIcon(unsigned pixels) {
+  const int px = std::max(1, static_cast<int>(pixels));
 
   SHSTOCKICONINFO info{};
   info.cbSize = sizeof(info);
@@ -892,8 +892,8 @@ HBITMAP GenericApplicationIcon(unsigned dpi) {
   dib.bmiHeader.biBitCount = 32;
   dib.bmiHeader.biCompression = BI_RGB;
 
-  void* pixels = nullptr;
-  HBITMAP bitmap = ::CreateDIBSection(nullptr, &dib, DIB_RGB_COLORS, &pixels,
+  void* bits = nullptr;
+  HBITMAP bitmap = ::CreateDIBSection(nullptr, &dib, DIB_RGB_COLORS, &bits,
                                       nullptr, 0);
   if (bitmap == nullptr) return nullptr;
   HBitmapGuard guard{bitmap};
@@ -994,8 +994,8 @@ Loader::~Loader() {
   }
 }
 
-ComPtr<ID2D1Bitmap> Loader::Get(std::wstring_view parsingName, unsigned dpi) {
-  const std::wstring cacheKey(parsingName);
+ComPtr<ID2D1Bitmap> Loader::Get(std::wstring_view parsingName, unsigned pixels) {
+  const std::wstring cacheKey = IconCacheKey(parsingName, pixels);
   if (ComPtr<ID2D1Bitmap>* cached = cache_.Find(cacheKey)) return *cached;
   if (!target_) return {};
 
@@ -1007,7 +1007,9 @@ ComPtr<ID2D1Bitmap> Loader::Get(std::wstring_view parsingName, unsigned dpi) {
     const bool alreadyQueued =
         std::any_of(queue_.begin(), queue_.end(),
                     [&](const Request& request) { return request.key == cacheKey; });
-    if (!alreadyQueued) queue_.push_back(Request{cacheKey, dpi});
+    if (!alreadyQueued) {
+      queue_.push_back(Request{cacheKey, std::wstring(parsingName), pixels});
+    }
     cv_.notify_one();
   }
   return {};
@@ -1034,45 +1036,46 @@ void Loader::TrimCacheTo(std::size_t keep) {
   cache_.EvictOldestTo(keep);
 }
 
-void Loader::PrimeKeys(std::vector<std::wstring> keys, unsigned dpi) {
+void Loader::PrimeKeys(std::vector<std::wstring> keys, unsigned pixels) {
   if (!target_ || keys.empty()) return;
-  std::vector<std::wstring> toQueue;
+  std::vector<Request> toQueue;
   toQueue.reserve(keys.size());
-  for (const std::wstring& key : keys) {
-    if (key.empty()) continue;
+  for (const std::wstring& name : keys) {
+    if (name.empty()) continue;
     // cache_ is UI-thread-only; no lock needed.
+    const std::wstring key = IconCacheKey(name, pixels);
     if (cache_.Contains(key)) continue;
-    toQueue.push_back(key);
+    toQueue.push_back(Request{key, name, pixels});
   }
   if (toQueue.empty()) return;
   std::lock_guard<std::mutex> lock(mutex_);
-  for (std::wstring& key : toQueue) {
+  for (Request& request : toQueue) {
     const bool alreadyQueued =
         std::any_of(queue_.begin(), queue_.end(),
-                    [&](const Request& r) { return r.key == key; });
+                    [&](const Request& r) { return r.key == request.key; });
     if (alreadyQueued) continue;
     // Record a pending empty bitmap so a subsequent Get() does not re-request.
-    cache_.Put(key, ComPtr<ID2D1Bitmap>{});
-    queue_.push_back(Request{std::move(key), dpi});
+    cache_.Put(request.key, ComPtr<ID2D1Bitmap>{});
+    queue_.push_back(std::move(request));
   }
   if (!queue_.empty()) cv_.notify_one();
 }
 
-HBITMAP Loader::Extract(std::wstring_view parsingName, unsigned dpi) {
+HBITMAP Loader::Extract(std::wstring_view parsingName, unsigned pixels) {
   const std::wstring path(parsingName);
-  if (path.empty()) return GenericApplicationIcon(dpi);
+  if (path.empty()) return GenericApplicationIcon(pixels);
   ComPtr<IShellItem> item;
   if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr,
                                          IID_PPV_ARGS(&item)))) {
-    return GenericApplicationIcon(dpi);
+    return GenericApplicationIcon(pixels);
   }
   ComPtr<IShellItemImageFactory> factory;
-  if (FAILED(item.As(&factory))) return GenericApplicationIcon(dpi);
+  if (FAILED(item.As(&factory))) return GenericApplicationIcon(pixels);
 
-  const int px = std::max(1, 32 * static_cast<int>(dpi) / 96);
+  const int px = std::max(1, static_cast<int>(pixels));
   HBITMAP raw = nullptr;
   if (FAILED(factory->GetImage(SIZE{px, px}, SIIGBF_ICONONLY, &raw))) {
-    return GenericApplicationIcon(dpi);
+    return GenericApplicationIcon(pixels);
   }
   // Guard raw for the remainder of Extract (the failure path would release it);
   // transfer ownership to the caller so the guard no-ops on release.
@@ -1096,7 +1099,7 @@ void Loader::Worker() {
     queue_.pop_front();
     lock.unlock();
     const auto t0 = std::chrono::steady_clock::now();
-    HBITMAP bitmap = Extract(request.key, request.dpi);
+    HBITMAP bitmap = Extract(request.parsingName, request.pixels);
     const auto t1 = std::chrono::steady_clock::now();
     if (probeEnabled) {
       const double ms =

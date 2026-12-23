@@ -170,6 +170,20 @@ TEST_CASE("icons: MissingKeys returns empty for empty input") {
   CHECK(MissingKeys(cache, empty).empty());
 }
 
+TEST_CASE("icons: the cache key carries the requested pixel size") {
+  const std::wstring name = L"shell:AppsFolder\\Microsoft.VisualStudioCode";
+  const std::wstring at32 = tapir::icons::IconCacheKey(name, 32);
+  const std::wstring at64 = tapir::icons::IconCacheKey(name, 64);
+  // AX1: a text-size or DPI change re-misses instead of stretching the old
+  // bitmap into the scaled tile.
+  CHECK(at32 != at64);
+  CHECK_EQ(at32, name + L'\x1f' + L"32");
+  CHECK_EQ(tapir::icons::IconCacheKey(name, 32), at32);
+  // The separator keeps a name that already ends in digits unambiguous.
+  CHECK(tapir::icons::IconCacheKey(L"app1", 2) !=
+        tapir::icons::IconCacheKey(L"app", 12));
+}
+
 TEST_CASE("icons: scrolling loads only the newly visible keys") {
   Cache<int> cache(8);
   const std::wstring first[] = {L"a", L"b", L"c", L"d"};

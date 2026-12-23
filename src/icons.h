@@ -44,8 +44,11 @@ class Loader {
 
   // UI thread only. Cache hit returns the bitmap; a miss records a pending
   // empty bitmap, queues background extraction, and returns an empty ComPtr.
+  // AX1: `pixels` is the square edge the icon is drawn at (the caller derives
+  // it from the text factor and DPI); it is part of the cache key, so a size
+  // change re-misses instead of stretching an old bitmap.
   Microsoft::WRL::ComPtr<ID2D1Bitmap> Get(std::wstring_view parsingName,
-                                          unsigned dpi);
+                                          unsigned pixels);
 
   // UI thread only. Converts and caches every HBITMAP the worker finished.
   void DrainReady();
@@ -57,13 +60,15 @@ class Loader {
   // UI thread only. Enqueues shell extraction for each key that is not yet in
   // the cache and not already queued. No I/O on the calling thread. Safe to
   // call in a batch (keystroke storm coalesces naturally because already-queued
-  // keys are skipped).
-  void PrimeKeys(std::vector<std::wstring> keys, unsigned dpi);
+  // keys are skipped). `pixels` is the extraction size, the same one Get is
+  // called with (it is part of the cache key).
+  void PrimeKeys(std::vector<std::wstring> keys, unsigned pixels);
 
  private:
   struct Request {
-    std::wstring key;
-    unsigned dpi;
+    std::wstring key;         // cache key: parsing name + pixel size (AX1)
+    std::wstring parsingName; // shell item to extract
+    unsigned pixels;
   };
   struct Ready {
     std::wstring key;
@@ -71,7 +76,7 @@ class Loader {
   };
 
   // Worker thread only. Performs the shell image extraction for one request.
-  HBITMAP Extract(std::wstring_view parsingName, unsigned dpi);
+  HBITMAP Extract(std::wstring_view parsingName, unsigned pixels);
   // Worker thread entry. Blocks on a condition variable; no polling.
   void Worker();
 

@@ -1728,12 +1728,30 @@ TEST_CASE("W10 glyph boxes scale with the text factor and are identical at 1.0")
     CHECK_EQ(tapir::popup::pinMarkerWidthDip(1.5f), 24.0f);
     CHECK_EQ(tapir::popup::pinMarkerWidthDip(2.0f), 32.0f);
     // The pin marker layout consumes the scaled width: at factor 2 the
-    // marker is 32 DIP wide and the title stops 8 DIP before it.
+    // marker is 32 DIP wide and the title stops 16 DIP before it (AX5: the
+    // title gap scales with the text factor too).
     const auto scaled = tapir::popup::pinMarkerLayout(680.0f, 68.0f, 2.0f);
     CHECK_EQ(scaled.width, doctest::Approx(32.0f));
     // AB8: the right inset scales too (32 DIP at factor 2).
     CHECK_EQ(scaled.left, doctest::Approx(680.0f - 32.0f - 32.0f));
-    CHECK_EQ(scaled.titleRight + 8.0f, doctest::Approx(scaled.left));
+    CHECK_EQ(scaled.titleRight + 16.0f, doctest::Approx(scaled.left));
+}
+
+TEST_CASE("AX1 icon extraction size follows the text factor and the monitor DPI") {
+    using tapir::popup::iconPixelSize;
+    CHECK_EQ(iconPixelSize(1.0f, 96), 32u);
+    CHECK_EQ(iconPixelSize(1.5f, 96), 48u);
+    CHECK_EQ(iconPixelSize(2.0f, 96), 64u);
+    CHECK_EQ(iconPixelSize(1.0f, 144), 48u);
+    CHECK_EQ(iconPixelSize(1.5f, 144), 72u);
+    CHECK_EQ(iconPixelSize(2.0f, 192), 128u);
+    // At 96 DPI the extracted square matches the drawn tile exactly, so the
+    // shell bitmap is never upscaled into it.
+    CHECK_EQ(static_cast<float>(iconPixelSize(1.5f, 96)),
+             tapir::popup::iconTileSizeDip(1.5f));
+    // Degenerate inputs clamp to a 1 px square; a zero DPI reads as 96.
+    CHECK_EQ(iconPixelSize(0.0f, 96), 1u);
+    CHECK_EQ(iconPixelSize(1.0f, 0), 32u);
 }
 
 TEST_CASE("W2 single-line clipboard title reserves the timestamp width") {
@@ -1751,6 +1769,9 @@ TEST_CASE("W2 single-line clipboard title reserves the timestamp width") {
              doctest::Approx(500.0f));
     CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(50.0f, 600.0f, true),
              doctest::Approx(1.0f));
+    // AX5: the gap scales with the text factor (16 DIP at 2x), not fixed 8.
+    CHECK_EQ(tapir::popup::titleWidthReservingTimestampDip(500.0f, 60.0f, true, 2.0f),
+             doctest::Approx(500.0f - 60.0f - 16.0f));
 }
 
 TEST_CASE("AR9 timestamp column caps at a minimal title run and never starts left of it") {
@@ -1762,13 +1783,14 @@ TEST_CASE("AR9 timestamp column caps at a minimal title run and never starts lef
     CHECK_EQ(fits.widthDip, doctest::Approx(60.0f));
     CHECK_EQ(fits.xDip, doctest::Approx(stampRight - 60.0f));
     // An over-wide stamp is capped so the text column keeps 32 DIP * factor
-    // (the pin marker's floor) plus the 8 DIP title gap.
+    // (the pin marker's floor) plus the title gap, which scales too (AX5:
+    // 16 DIP at 2x).
     const auto capped = timestampColumnLayout(textLeft, stampRight, 220.0f, 2.0f);
     CHECK_EQ(capped.widthDip,
              doctest::Approx(stampRight - textLeft - 32.0f * 2.0f -
-                             tapir::popup::kTimestampTitleGapDip));
+                             2.0f * tapir::popup::kTimestampTitleGapDip));
     CHECK_EQ(capped.xDip, doctest::Approx(textLeft + 32.0f * 2.0f +
-                                          tapir::popup::kTimestampTitleGapDip));
+                                          2.0f * tapir::popup::kTimestampTitleGapDip));
     CHECK(capped.xDip + capped.widthDip <= stampRight);
     // No room for the floor: the stamp is dropped instead of overlapping.
     const auto none = timestampColumnLayout(100.0f, 150.0f, 60.0f, 2.0f);
@@ -1787,9 +1809,10 @@ TEST_CASE("AW1 pin beside the stamp yields instead of crushing the title") {
     // Tight at 2x: the stamp already capped itself at the title floor, so
     // the 32 DIP pin would leave only 24 DIP of title - it drops instead.
     CHECK_EQ(pinLeftBesideStampDip(140.0f, 32.0f, titleLeft, 2.0f), 0.0f);
-    // Exactly the floor (64 DIP at 2x) keeps the pin.
-    CHECK_EQ(pinLeftBesideStampDip(180.0f, 32.0f, titleLeft, 2.0f),
-             doctest::Approx(140.0f));
+    // Exactly the floor (64 DIP at 2x) keeps the pin; the title gap is 16
+    // DIP at 2x (AX5), so the stamp must start that much further right.
+    CHECK_EQ(pinLeftBesideStampDip(196.0f, 32.0f, titleLeft, 2.0f),
+             doctest::Approx(148.0f));
 }
 
 TEST_CASE("Y1 untailed status fit backs off to a word boundary") {
@@ -2293,7 +2316,8 @@ TEST_CASE("AB8 pin marker layout uses the scaled right inset") {
     // titleRight = 680 - inset - markerWidth - 8 DIP title gap.
     CHECK_EQ(at1.titleRight, doctest::Approx(680.0f - 16.0f - 16.0f - 8.0f));
     const auto at2 = tapir::popup::pinMarkerLayout(680.0f, 100.0f, 2.0f);
-    CHECK_EQ(at2.titleRight, doctest::Approx(680.0f - 32.0f - 32.0f - 8.0f));
+    // AX5: the title gap scales with the factor too (16 DIP at 2x).
+    CHECK_EQ(at2.titleRight, doctest::Approx(680.0f - 32.0f - 32.0f - 16.0f));
     CHECK_EQ(at2.width, doctest::Approx(32.0f));
 }
 

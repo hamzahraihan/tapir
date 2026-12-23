@@ -246,6 +246,11 @@ float detailsFooterBoxDip(float textScale) noexcept;
 float detailsPaneChromeDip(bool hasFooter, float textScale) noexcept;
 float detailsPaneMinTextHeightDip(float textScale) noexcept;
 float iconTileSizeDip(float textScale) noexcept;
+// AX1: square pixel edge the shell icon is extracted at for the icon tile:
+// the 32 DIP base times the text factor and the monitor DPI, rounded. The
+// icon cache keys on this size, so a text-size or DPI change re-extracts
+// instead of stretching the old bitmap into the scaled tile.
+unsigned iconPixelSize(float textScale, unsigned dpi) noexcept;
 // Clear-all arm-and-confirm: the second invocation executes only while
 // still armed with the identical unpinned count (the caller disarms on
 // any status-clearing event; a changed count re-arms instead).
@@ -964,7 +969,8 @@ bool tryAcceptGhost(input::TextBuffer& text, std::wstring_view completion) noexc
 // skipped, the letter is upper-cased, and an empty name falls back to '?'.
 wchar_t letterTileInitial(std::wstring_view name) noexcept;
 
-// Gap kept between a title and a same-baseline timestamp (W2).
+// Gap kept between a title and a same-baseline timestamp (W2). Base value:
+// consumers scale it with the text factor like every neighbouring measure.
 inline constexpr float kTimestampTitleGapDip = 8.0f;
 // Title width after reserving a timestamp that rides the title baseline
 // (single-line clipboard rows): the title gives up the stamp width plus
@@ -972,12 +978,14 @@ inline constexpr float kTimestampTitleGapDip = 8.0f;
 // timestamp rides the subtitle line instead, the title is untouched.
 float titleWidthReservingTimestampDip(float baseTitleWidthDip,
                                       float timestampWidthDip,
-                                      bool timestampOnTitleLine) noexcept;
+                                      bool timestampOnTitleLine,
+                                      float textScale = 1.0f) noexcept;
 // AR9: the timestamp's drawn column on a result row, in DIP. The stamp is a
 // guest on the title/subtitle line: its width is capped so the text column
 // keeps the same 32 DIP x textScale minimal run the pin marker guarantees
-// (plus kTimestampTitleGapDip), and it never starts left of the text column.
-// A zero width means the row is too narrow to show the stamp at all.
+// (plus the text-scaled kTimestampTitleGapDip), and it never starts left of
+// the text column. A zero width means the row is too narrow to show the stamp
+// at all.
 struct TimestampColumn {
     float xDip = 0.0f;
     float widthDip = 0.0f;
